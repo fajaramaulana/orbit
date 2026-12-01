@@ -657,7 +657,7 @@ func TestLoopTerminationSummariesAndDirectTurnLine(t *testing.T) {
 			t.Fatal("expected 1-line efficiency InfoMsg for DIRECT turn")
 		}
 
-		// ASK turn with BOROS usage should emit LWarn with Saran.
+		// ASK turn with BOROS usage should emit LWarn with Tip.
 		h.e.runFunc = func(_ context.Context, opts runner.Options, _ func(runner.Event)) (runner.Result, error) {
 			return runner.Result{
 				ConversationID: "conv-ask",
@@ -675,12 +675,12 @@ func TestLoopTerminationSummariesAndDirectTurnLine(t *testing.T) {
 
 		foundAskBoros := false
 		for _, m := range drainMsgs(h.msgs) {
-			if im, ok := m.(InfoMsg); ok && im.Level == LWarn && strings.Contains(im.Text, EfficiencyBoros) && strings.Contains(im.Text, "Saran:") {
+			if im, ok := m.(InfoMsg); ok && im.Level == LWarn && strings.Contains(im.Text, EfficiencyBoros) && strings.Contains(im.Text, "Tip:") {
 				foundAskBoros = true
 			}
 		}
 		if !foundAskBoros {
-			t.Fatal("expected LWarn 1-line BOROS InfoMsg with Saran for ASK turn")
+			t.Fatal("expected LWarn 1-line BOROS InfoMsg with Tip for ASK turn")
 		}
 	})
 }

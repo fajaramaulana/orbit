@@ -604,7 +604,7 @@ func (e *Engine) codeStep(ctx context.Context, iter int) error {
 	plan := runner.TruncateMiddle(s.ReadDoc("PLAN.md"), capPlan)
 	goalSec := goalSection(s)
 	origTaskSec := originalTaskSection(s)
-	specSec := specExtraSection(s, spec)
+	specSec := specExtraSection(spec)
 	conventions := LoadRepoConventionsForTask(e.Repo(), s.Task)
 	guardSec := FormatGuardrailsPrompt(cfg.EffectiveGuardrails(e.Repo()))
 	condensed := e.condensedCoderPrompt(s, iter, spec, plan, "")
@@ -731,7 +731,7 @@ func originalTaskSection(s *Session) string {
 	return "# ORIGINAL USER REQUEST (VERBATIM — MUST SATISFY 100%)\n" + runner.TruncateMiddle(strings.TrimSpace(s.Task), capOrigTask)
 }
 
-func specExtraSection(s *Session, spec string) string {
+func specExtraSection(spec string) string {
 	trimmed := strings.TrimSpace(spec)
 	if trimmed == "" {
 		return ""
@@ -755,7 +755,7 @@ func (e *Engine) condensedCoderPrompt(s *Session, iter int, spec, plan, bashCtx 
 		bashCtx,
 		goalSection(s),
 		originalTaskSection(s),
-		specExtraSection(s, spec),
+		specExtraSection(spec),
 		"# PLAN.md (APPROVED)\n"+plan,
 		fmt.Sprintf("# CURRENT STATUS (COMPACTION HANDOFF — iteration %d/%d)\n%s", iter, s.MaxIter, handoff),
 		"# INSTRUCTIONS\nContinue from the current working tree without repeating failed approaches above, fix the latest feedback, and satisfy 100% of the ORIGINAL USER REQUEST and PLAN. Do not commit.")
@@ -816,7 +816,7 @@ func (e *Engine) reviewStep(ctx context.Context, iter int) (string, string, erro
 		e.pinnedFilesSection(),
 		goalSec,
 		originalTaskSection(s),
-		specExtraSection(s, specDoc),
+		specExtraSection(specDoc),
 		"# PLAN.md\n"+runner.TruncateMiddle(s.ReadDoc("PLAN.md"), capPlan),
 		"# GATE 1 RESULT (local verifier): PASS",
 		diffHeader+"```diff\n"+runner.TruncateMiddle(diffBody, capDiff)+"\n```"+diffNote,

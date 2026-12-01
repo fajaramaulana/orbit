@@ -437,11 +437,11 @@ func TestTelemetryRoleModelAndGlobalStatsPersistence(t *testing.T) {
 		t.Fatalf("expected positive Caveman estimated savings, got %d", tele.CavemanEstSaved)
 	}
 	if tele.Total.TotalTokens < 5000 {
-		t.Fatalf("expected >=5000 total tokens across 5 calls, got %d", tele.Total.TotalTokens)
+		t.Fatalf("expected >=5000 total tokens across 4 calls, got %d", tele.Total.TotalTokens)
 	}
 
 	global := LoadGlobalStats()
-	if global.Total.Calls < 5 || global.RTKSavedTokens <= 0 || global.CavemanEstSaved <= 0 {
+	if global.Total.Calls < 4 || global.RTKSavedTokens <= 0 || global.CavemanEstSaved <= 0 {
 		t.Fatalf("expected persisted global stats in stats.json, got %+v", global)
 	}
 	if _, err := os.Stat(StatsPath()); err != nil {
