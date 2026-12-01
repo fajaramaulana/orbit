@@ -106,7 +106,7 @@ func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) er
 		e.emit(PhaseMsg{Phase: PhaseIdle, Title: title})
 
 		var sections []string
-		sections = append(sections, e.repoContext(), LoadRepoConventions(e.Repo()), e.pinnedFilesSection(), modeInstr)
+		sections = append(sections, e.repoContext(), LoadRepoConventions(e.Repo()), FormatGuardrailsPrompt(cfg.EffectiveGuardrails(e.Repo())), e.pinnedFilesSection(), modeInstr)
 		if s := e.session(); s != nil {
 			if spec := strings.TrimSpace(s.ReadDoc("SPEC.md")); spec != "" {
 				sections = append(sections, "# SPEC.md\n"+spec)
@@ -150,6 +150,15 @@ func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) er
 		res, err := e.runAgent(ctx, run)
 		if err != nil {
 			return err
+		}
+		if mode == ModeDirect {
+			if repo := e.Repo(); repo.IsGit {
+				if _, violations := EnforcePostTurnGitGuard(repo.Root, "", cfg.EffectiveGuardrails(repo)); len(violations) > 0 {
+					e.RefreshRepo()
+					e.info(LError, "🛡 Post-Turn Git Guard triggered — auto-reverted protected file(s): %s", strings.Join(violations, ", "))
+				}
+			}
+			e.runLifecycleHook(ctx, HookPostCode, StatusSuccess)
 		}
 		if res.ConversationID != "" {
 			e.mu.Lock()

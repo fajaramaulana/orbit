@@ -30,6 +30,7 @@ var builtinCommands = []CommandDef{
 	{Name: "/tree", Description: "Visual session hierarchy picker (parent -> fork)", Category: "Session"},
 	{Name: "/fork", Args: "[name]", Description: "Duplicate the active session into a new fork", Category: "Session"},
 	{Name: "/rewind", Args: "[iter]", Description: "Restore working tree to a pre-iteration git snapshot", Category: "Session"},
+	{Name: "/revert", Args: "<path>", Description: "Revert a single changed file to snapshot/HEAD without losing other edits", Category: "Session", NeedsArgs: true},
 	{Name: "/rename", Args: "<name>", Description: "Assign a friendly name to the active session", Category: "Session", NeedsArgs: true},
 	{Name: "/export", Args: "[path.md]", Description: "Export session summary to a Markdown file", Category: "Session"},
 	{Name: "/quit", Aliases: []string{"/exit", "/q"}, Description: "Exit safely", Category: "Session"},
@@ -67,6 +68,7 @@ var builtinCommands = []CommandDef{
 	{Name: "/config", Description: "Show global config.toml location & summary", Category: "System"},
 	{Name: "/reload", Description: "Reload config.toml, repo conventions & custom commands", Category: "System"},
 	{Name: "/status", Description: "Show session runtime status & herdr status file", Category: "System"},
+	{Name: "/stats", Description: "Show token, call & duration telemetry by role/model + RTK/Caveman savings", Category: "System"},
 	{Name: "/hotkeys", Description: "Show all keyboard shortcuts", Category: "System"},
 	{Name: "/help", Aliases: []string{"/h", "/?"}, Description: "Show full help", Category: "System"},
 }

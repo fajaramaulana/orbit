@@ -1,0 +1,62 @@
+# Changelog
+
+All notable changes to `orbit` are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- **Environment Diagnostics (`orbit doctor`):** Validates `~/.config/orbit/config.toml` TOML syntax, checks `agy` binary/version/auth connectivity, validates `heavy_model`/`fast_model`/`heavy_chain`/`fast_chain` against `agy models`, checks `git`, `$EDITOR`, optional utilities (`xclip`/`wl-paste`, `notify-send`), git repo status, detected/overridden verifier, and local rules (`AGENTS.md`/`CLAUDE.md`). Supports `--json` and exits `1` when any `[FAIL]` check occurs.
+- **Safety Guardrails (`protected_paths` & `blocked_commands`):** Configurable globally and per-repo in `config.toml`; injected into planner, coder, and reviewer prompts; verified against generated `PLAN.md`; enforced via Post-Turn Git Guard that automatically reverts modified protected files and fails iteration verification.
+- **Lifecycle Hooks (`[hooks]` & `[repos."<path>".hooks]`):** Shell hooks for `pre_verify`, `post_code`, `on_done`, and `on_fail` receiving `ORBIT_SESSION_ID`, `ORBIT_REPO`, `ORBIT_STATUS`, `ORBIT_ITERATION`, and `ORBIT_GOAL`. Non-zero `pre_verify` exits fail verification with hook error output.
+- **Headless CI Upgrades (`orbit run`):** Non-TTY stdin pipe support as prompt context, `--output json` (progress routed to stderr, single valid JSON object printed to stdout), and deterministic exit codes (`0` success/approve, `1` error, `2` max_iter/unverified, `3` rate-limited/paused).
+- **Interactive Diff & Selective Revert:** `/revert <path>` slash command with fuzzy changed-file autocomplete, plus navigable file list and `r`/`x` + confirmation revert in the TUI Diff tab without discarding the entire iteration.
+- **Token & Cost Telemetry (`/stats` & `orbit stats`):** Tracks calls, input/output/thinking/total tokens, and duration per role (`interviewer`, `planner`, `coder`, `reviewer`) and per model in session state and `~/.local/share/orbit/stats.json`, including RTK and Caveman estimated token savings.
+- **Cross-Repo Session Browser (`orbit sessions`):** Scans `~/.local/share/orbit/sessions/*/*` with optional filter query and `--json` output, printing repo paths, session IDs, status, goals, timestamps, and ready-to-run resume commands.
+- **Changed-Files-Aware Monorepo Verifier:** Detects multi-module repositories (`go.mod`, `package.json`, `composer.json`, `pyproject.toml`) and runs verification only for modules modified in `git diff`, falling back to root verification when root config files change.
+- **CI, GoReleaser & Community Docs:** Added `.github/workflows/ci.yml` (`CLEAN_TOS`, `gofmt`, `go vet`, `golangci-lint`, `go test -race -count=1 ./...`), `.goreleaser.yaml`, `.github/workflows/release.yml`, `CONTRIBUTING.md`, `CHANGELOG.md`, and GitHub issue/PR templates.
+
+## [0.6.0] - 2026-12-01
+
+### Added
+- Initial public open-source release of `orbit`.
+- Full-screen `omp`-inspired Bubble Tea TUI with top phase strip, 2-column Welcome Card, bordered prompt editor, and powerline footer.
+- Guided Goal Wizard (`/guided-goal`, `/goal`), live subagent telemetry (`/subagent`, `/parallel`, `/agents`), native MCP manager (`/mcp`), and git worktree helper (`/worktree`).
+- RTK-style CLI output compression (`/compress` / `/rtk`), Caveman output mode (`/caveman`), and `agy --effort` support (`/effort`).
+- Headless runner (`orbit run`) and `herdr` / `tmux` runtime status integration.
+
+## [0.5.0] - 2026-11-18
+
+### Added
+- Token optimization stack: RTK output compressor, Caveman terse output prompts, and auto-compaction (`COMPACT.md`) at configurable context thresholds.
+- Persistent file pinning (`/pin`, `/unpin`), smart context mentions (`@file`, `@diff`, `@staged`, `@verify`), and visual `/context` breakdown bar.
+- Per-repo persistent correction rules via `/remember` stored outside the target repository.
+
+## [0.4.0] - 2026-11-04
+
+### Added
+- Multi-mode execution (`LOOP`, `DIRECT`, `ASK`) with `Shift+Tab` switching and immediate mid-turn steering (`Alt+S` / `/steer`).
+- Session branching & navigation: `/fork`, `/tree`, `/rename`, `/export`, and pre-iteration non-destructive git snapshots with `/rewind`.
+- Inline shell execution (`!cmd` attaches output to context; `!!cmd` runs locally) and reverse history search (`Ctrl+R`).
+
+## [0.3.0] - 2026-10-20
+
+### Added
+- Model fallback chains (`heavy_chain`, `fast_chain`) with automatic rate-limit failover and quota-saving heavy/fast escalation policy.
+- Stuck-loop watchdog for repeated identical verifier errors and repetitive tool-call loops.
+- Custom user slash commands loaded from `~/.config/orbit/commands/*.md` and hot reload via `/reload`.
+
+## [0.2.0] - 2026-10-05
+
+### Added
+- Local zero-quota auto-detected verifier supporting Go, Rust, PHP/Laravel, Node/TypeScript, Python, and Makefile targets, plus per-repo `verify_cmd` overrides.
+- Independent reviewer gate (`VERDICT: APPROVE` / `REQUEST_CHANGES`) with automated feedback loop back to the coder phase.
+- External `$EDITOR` support (`Ctrl+G`) and clipboard image paste (`Ctrl+V`).
+
+## [0.1.0] - 2026-09-15
+
+### Added
+- Core 5-phase autonomous engineering loop (`DISCOVERY → PLAN → CODE → VERIFY → REVIEW`) wrapping the official `agy` CLI via `--output-format stream-json`.
+- Zero-repo-clutter architecture with embedded system prompts (`//go:embed`), global TOML configuration, and external session storage.
+- Initial Bubble Tea TUI with Stream, Plan, and Diff viewport tabs.

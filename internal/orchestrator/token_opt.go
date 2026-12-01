@@ -211,9 +211,7 @@ func (e *Engine) compressIfEnabled(cmd, raw string) string {
 	}
 	out, saved := CompressOutput(cmd, raw)
 	if saved > 0 {
-		e.mu.Lock()
-		e.savedBytes += saved
-		e.mu.Unlock()
+		e.recordRTKSavings(saved)
 	}
 	return out
 }

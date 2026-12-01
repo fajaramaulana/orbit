@@ -146,7 +146,11 @@ func runStep(parent context.Context, dir string, st Step, h Hooks, lw *safeLogWr
 	defer cancel()
 	start := time.Now()
 	cmd := exec.Command("sh", "-c", st.Cmd)
-	cmd.Dir = dir
+	if strings.TrimSpace(st.Dir) != "" {
+		cmd.Dir = st.Dir
+	} else {
+		cmd.Dir = dir
+	}
 	cmd.Stdin = nil
 	cmd.Env = append(os.Environ(), "CI=true", "NO_COLOR=1", "TERM=dumb")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

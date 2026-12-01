@@ -357,6 +357,9 @@ func (m *Model) renderInput() string {
 		}
 	}
 
+	if m.diffConfirmRevert != "" {
+		return m.renderDiffConfirmBar(w)
+	}
 	inputView := m.renderOMPEditorBox(max(10, m.width))
 	if m.vpSearch.active {
 		if vs := m.renderViewportSearch(w); vs != "" {
@@ -366,6 +369,11 @@ func (m *Model) renderInput() string {
 	if m.histSearch.active {
 		if hs := m.renderHistorySearch(w); hs != "" {
 			return hs + "\n" + inputView
+		}
+	}
+	if m.revertPop.active {
+		if rp := m.renderRevertPopup(w); rp != "" {
+			return rp + "\n" + inputView
 		}
 	}
 	if m.slash.active {

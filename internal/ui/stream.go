@@ -323,31 +323,48 @@ func (m *Model) refreshDiffView() {
 		sb.WriteString(sDim.Render(ln))
 		sb.WriteByte('\n')
 	}
-	sb.WriteByte('\n')
-	if strings.TrimSpace(m.diff) == "" {
-		sb.WriteString(sDim.Render("  (no diff against HEAD)"))
-	}
-	for ln := range strings.SplitSeq(m.diff, "\n") {
-		ln = expandTabs(ln)
-		if lipgloss.Width(ln) > w {
-			ln = truncStr(ln, w)
+
+	if len(m.diffFiles) > 0 {
+		if m.diffCursor < 0 {
+			m.diffCursor = 0
 		}
-		switch {
-		case strings.HasPrefix(ln, "diff --git"):
-			sb.WriteByte('\n')
-			sb.WriteString(sWarn.Bold(true).Render(ln))
-		case strings.HasPrefix(ln, "+++"), strings.HasPrefix(ln, "---"), strings.HasPrefix(ln, "index "):
-			sb.WriteString(sDim.Render(ln))
-		case strings.HasPrefix(ln, "@@"):
-			sb.WriteString(sInfo.Render(ln))
-		case strings.HasPrefix(ln, "+"):
-			sb.WriteString(sOK.UnsetBold().Render(ln))
-		case strings.HasPrefix(ln, "-"):
-			sb.WriteString(sFail.UnsetBold().Render(ln))
-		default:
-			sb.WriteString(ln)
+		if m.diffCursor >= len(m.diffFiles) {
+			m.diffCursor = len(m.diffFiles) - 1
 		}
 		sb.WriteByte('\n')
+		sb.WriteString(sAccent.Render(fmt.Sprintf("  Changed Files (%d)", len(m.diffFiles))))
+		sb.WriteString(sDim.Render("  ↑/↓ or j/k select · r/x revert selected file"))
+		sb.WriteByte('\n')
+		for i, cf := range m.diffFiles {
+			prefix := "    "
+			pathStr := cf.Path
+			if i == m.diffCursor {
+				prefix = "  " + sSel.Render("❯ ")
+				pathStr = sSel.Render(cf.Path)
+			}
+			line := prefix + renderDiffStatusBadge(cf.Status) + " " + pathStr
+			sb.WriteString(truncStr(line, max(12, w)))
+			sb.WriteByte('\n')
+		}
+
+		sel := m.diffFiles[m.diffCursor]
+		sb.WriteByte('\n')
+		sb.WriteString(sFaint.Render("  ─── " + sel.Path + " ───"))
+		sb.WriteByte('\n')
+		fileDiff := extractFileDiff(m.diff, m.repo.Root, sel.Path)
+		if strings.TrimSpace(fileDiff) != "" {
+			renderDiffLines(&sb, fileDiff, w)
+		} else {
+			sb.WriteString(sDim.Render("  (binary or empty diff for " + sel.Path + ")"))
+			sb.WriteByte('\n')
+		}
+	} else {
+		sb.WriteByte('\n')
+		if strings.TrimSpace(m.diff) == "" {
+			sb.WriteString(sDim.Render("  (no diff against HEAD)"))
+		} else {
+			renderDiffLines(&sb, m.diff, w)
+		}
 	}
 	vp := &m.vps[tabDiff]
 	off := vp.YOffset

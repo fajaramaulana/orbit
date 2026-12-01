@@ -64,6 +64,7 @@ type Engine struct {
 	tokens          int
 	lastInputTokens int
 	savedBytes      int
+	telemetry       SessionTelemetry
 	lastVerifyOut   string
 	sleepFunc       func(ctx context.Context, d time.Duration) error
 	runFunc         func(ctx context.Context, o runner.Options, onEvent func(runner.Event)) (runner.Result, error)
@@ -535,6 +536,7 @@ func (e *Engine) handleJobError(err error) {
 	case errors.Is(err, ErrRateLimited):
 		e.pause(StatusPaused, "rate limit / quota exhausted")
 		e.info(LWarn, "⏸  Rate limit / quota detected — loop PAUSED and checkpoint saved. Continue later with /resume.")
+		e.runLifecycleHook(e.root, HookOnFail, StatusPaused)
 		e.awaitMode(AwaitIdle, "")
 	case errors.Is(err, context.Canceled):
 		if inst, ok := e.consumeImmediateSteer(); ok && e.root.Err() == nil {
@@ -565,6 +567,7 @@ func (e *Engine) handleJobError(err error) {
 			if sess != nil && sess.Status != StatusSuccess {
 				e.pause(StatusPaused, err.Error())
 				e.info(LDim, "Checkpoint saved — run /resume to retry.")
+				e.runLifecycleHook(e.root, HookOnFail, StatusPaused)
 			}
 			e.displayPhase(PhaseIdle)
 			e.awaitMode(AwaitIdle, "")
@@ -861,6 +864,8 @@ func (e *Engine) runAgentOnce(ctx context.Context, a agentRun) (runner.Result, e
 		}
 		e.mu.Unlock()
 	}
+	usedModel := firstNonEmptyStr(res.Model, a.model)
+	e.recordTelemetry(a.role, usedModel, res.Usage, res.Duration, cfg.Caveman)
 	e.finishAgent(agentID, err == nil, tok, res.Duration)
 	if !a.quiet {
 		e.mu.Lock()

@@ -251,6 +251,144 @@ func gitOutRaw(dir string, extraEnv []string, args ...string) (string, error) {
 	return string(out), err
 }
 
+// ChangedFile represents a modified, staged, deleted, or untracked file in git.
+type ChangedFile struct {
+	Path   string `json:"path"`
+	Status string `json:"status"` // M, A, D, R, ??, etc.
+}
+
+// GitChangedFiles lists all modified, staged, deleted, and untracked files
+// (repo-root relative, sorted by path) using `git status --porcelain -z -uall`.
+func GitChangedFiles(dir string) []ChangedFile {
+	raw, err := gitOutRaw(dir, nil, "status", "--porcelain=v1", "-z", "-uall")
+	if err != nil || raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, "\x00")
+	seen := map[string]bool{}
+	var out []ChangedFile
+	for i := 0; i < len(parts); i++ {
+		entry := parts[i]
+		if len(entry) < 4 {
+			continue
+		}
+		xy := entry[:2]
+		path := entry[3:]
+		if xy[0] == 'R' || xy[0] == 'C' || xy[1] == 'R' || xy[1] == 'C' {
+			// Next NUL-delimited entry is the original path; skip it.
+			i++
+		}
+		path = filepath.ToSlash(strings.TrimSpace(path))
+		if path == "" || seen[path] {
+			continue
+		}
+		seen[path] = true
+		st := normalizeGitStatus(xy)
+		out = append(out, ChangedFile{Path: path, Status: st})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
+
+func normalizeGitStatus(xy string) string {
+	if xy == "??" {
+		return "??"
+	}
+	if strings.Contains(xy, "D") {
+		return "D"
+	}
+	if strings.Contains(xy, "R") {
+		return "R"
+	}
+	if strings.Contains(xy, "A") {
+		return "A"
+	}
+	if strings.Contains(xy, "M") {
+		return "M"
+	}
+	return strings.TrimSpace(xy)
+}
+
+// GitDiffFile returns the working-tree diff for a single file (or a preview if untracked).
+func GitDiffFile(dir, relPath string) string {
+	relPath = filepath.ToSlash(strings.TrimSpace(relPath))
+	if relPath == "" {
+		return ""
+	}
+	if out, err := gitOut(dir, "-c", "color.ui=never", "diff", "HEAD", "--no-ext-diff", "--", relPath); err == nil && strings.TrimSpace(out) != "" {
+		return out
+	}
+	if out, err := gitOut(dir, "-c", "color.ui=never", "diff", "--no-ext-diff", "--", relPath); err == nil && strings.TrimSpace(out) != "" {
+		return out
+	}
+	// Might be an untracked file: preview its content.
+	full := filepath.Join(dir, filepath.FromSlash(relPath))
+	st, err := os.Stat(full)
+	if err != nil || st.IsDir() || st.Size() > 64*1024 {
+		return ""
+	}
+	data, err := os.ReadFile(full)
+	if err != nil || !utf8.Valid(data) {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "diff --git a/%s b/%s\nnew file (untracked)\n--- /dev/null\n+++ b/%s\n", relPath, relPath, relPath)
+	for _, ln := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
+		b.WriteByte('+')
+		b.WriteString(ln)
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// RevertFile restores a single file inside repoRoot to snapshotHash (when non-empty)
+// or HEAD without modifying HEAD, git log, or other files in the working tree.
+func RevertFile(repoRoot, relPath, snapshotHash string) error {
+	cleanRel := normalizeRelPath(relPath)
+	if cleanRel == "" {
+		return errors.New("empty file path")
+	}
+	absRoot, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return err
+	}
+	absTarget := filepath.Clean(filepath.Join(absRoot, filepath.FromSlash(cleanRel)))
+	relCheck, err := filepath.Rel(absRoot, absTarget)
+	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("path %q escapes repository root", relPath)
+	}
+	gitPath := filepath.ToSlash(relCheck)
+
+	source := "HEAD"
+	if strings.TrimSpace(snapshotHash) != "" {
+		source = strings.TrimSpace(snapshotHash)
+	}
+	// Check if gitPath exists in the target commit/snapshot.
+	if _, err := gitOut(absRoot, "cat-file", "-e", source+":"+gitPath); err == nil {
+		if source == "HEAD" {
+			if _, rerr := gitOut(absRoot, "restore", "--source=HEAD", "--staged", "--worktree", "--", gitPath); rerr != nil {
+				if _, cerr := gitOut(absRoot, "checkout", "HEAD", "--", gitPath); cerr != nil {
+					return fmt.Errorf("failed to revert %s from HEAD: %w", gitPath, rerr)
+				}
+			}
+			return nil
+		}
+		_, _ = gitOut(absRoot, "reset", "-q", "HEAD", "--", gitPath)
+		if _, rerr := gitOut(absRoot, "restore", "--source="+source, "--worktree", "--", gitPath); rerr != nil {
+			return fmt.Errorf("failed to restore %s from snapshot %s: %w", gitPath, short(source), rerr)
+		}
+		return nil
+	}
+
+	// File did not exist in source commit/snapshot — unstage (if staged) and remove from worktree.
+	_, _ = gitOut(absRoot, "rm", "--cached", "-f", "--ignore-unmatch", "--", gitPath)
+	if err := os.Remove(absTarget); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("failed to remove %s: %w", gitPath, err)
+	}
+	pruneEmptyParents(filepath.Dir(absTarget), absRoot)
+	return nil
+}
+
 // ListRepoFiles returns non-ignored files in dir (ignoring .git/, vendor/,
 // node_modules/), sorted alphabetically and capped at 5000 entries.
 func ListRepoFiles(dir string, isGit bool) []string {

@@ -232,7 +232,20 @@ func (e *Engine) activeVerifyPlan() verifier.Plan {
 			return verifier.DetectWithOverride(e.Repo().Cwd, cmd)
 		}
 	}
-	return e.VerifyPlan()
+	vp := e.VerifyPlan()
+	for _, st := range vp.Stacks {
+		if st == "custom" {
+			return vp
+		}
+	}
+	repo := e.Repo()
+	if override := e.Config().VerifyCmdForRepo(repo); override != "" {
+		return verifier.DetectWithOverride(repo.Cwd, override)
+	}
+	if len(verifier.SubModules(repo.Cwd)) > 0 {
+		return verifier.DetectForChanges(repo.Cwd, "")
+	}
+	return vp
 }
 
 // ActiveGoalPath returns the path to the active session's GOAL.md (if any).

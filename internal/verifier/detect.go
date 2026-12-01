@@ -18,6 +18,7 @@ type Step struct {
 	Name string // e.g. "gofmt", "go vet", "go test"
 	Kind string // format | lint | test
 	Cmd  string // executed with `sh -c`
+	Dir  string // optional working directory override (used for monorepo sub-modules)
 }
 
 // Plan is the detected verification pipeline.
@@ -94,21 +95,21 @@ func DetectWithOverride(dir, overrideCmd string) Plan {
 	if has(dir, "go.mod") {
 		p.Stacks = append(p.Stacks, "Go")
 		langSteps = append(langSteps,
-			Step{"gofmt", "format", gofmtCheck},
-			Step{"go vet", "lint", "go vet ./..."},
+			Step{Name: "gofmt", Kind: "format", Cmd: gofmtCheck},
+			Step{Name: "go vet", Kind: "lint", Cmd: "go vet ./..."},
 		)
 		if hasTool("golangci-lint") {
-			langSteps = append(langSteps, Step{"golangci-lint", "lint", "golangci-lint run ./..."})
+			langSteps = append(langSteps, Step{Name: "golangci-lint", Kind: "lint", Cmd: "golangci-lint run ./..."})
 		}
-		langSteps = append(langSteps, Step{"go test", "test", "go test ./..."})
+		langSteps = append(langSteps, Step{Name: "go test", Kind: "test", Cmd: "go test ./..."})
 	}
 
 	// ---- Rust
 	if has(dir, "Cargo.toml") {
 		p.Stacks = append(p.Stacks, "Rust")
-		langSteps = append(langSteps, Step{"cargo fmt", "format", "cargo fmt --all -- --check"})
-		langSteps = append(langSteps, Step{"cargo clippy", "lint", "cargo clippy --all-targets -- -D warnings"})
-		langSteps = append(langSteps, Step{"cargo test", "test", "cargo test"})
+		langSteps = append(langSteps, Step{Name: "cargo fmt", Kind: "format", Cmd: "cargo fmt --all -- --check"})
+		langSteps = append(langSteps, Step{Name: "cargo clippy", Kind: "lint", Cmd: "cargo clippy --all-targets -- -D warnings"})
+		langSteps = append(langSteps, Step{Name: "cargo test", Kind: "test", Cmd: "cargo test"})
 	}
 
 	// ---- PHP / Laravel
@@ -119,20 +120,20 @@ func DetectWithOverride(dir, overrideCmd string) Plan {
 			p.Stacks = append(p.Stacks, "PHP")
 		}
 		if has(dir, "vendor/bin/pint") {
-			langSteps = append(langSteps, Step{"pint", "format", "vendor/bin/pint --test"})
+			langSteps = append(langSteps, Step{Name: "pint", Kind: "format", Cmd: "vendor/bin/pint --test"})
 		} else if has(dir, "vendor/bin/php-cs-fixer") {
-			langSteps = append(langSteps, Step{"php-cs-fixer", "format", "vendor/bin/php-cs-fixer fix --dry-run --diff"})
+			langSteps = append(langSteps, Step{Name: "php-cs-fixer", Kind: "format", Cmd: "vendor/bin/php-cs-fixer fix --dry-run --diff"})
 		}
 		if has(dir, "vendor/bin/phpstan") {
-			langSteps = append(langSteps, Step{"phpstan", "lint", "vendor/bin/phpstan analyse --no-progress"})
+			langSteps = append(langSteps, Step{Name: "phpstan", Kind: "lint", Cmd: "vendor/bin/phpstan analyse --no-progress"})
 		}
 		switch {
 		case has(dir, "artisan"):
-			langSteps = append(langSteps, Step{"artisan test", "test", "php artisan test"})
+			langSteps = append(langSteps, Step{Name: "artisan test", Kind: "test", Cmd: "php artisan test"})
 		case has(dir, "vendor/bin/pest"):
-			langSteps = append(langSteps, Step{"pest", "test", "vendor/bin/pest"})
+			langSteps = append(langSteps, Step{Name: "pest", Kind: "test", Cmd: "vendor/bin/pest"})
 		case has(dir, "vendor/bin/phpunit"):
-			langSteps = append(langSteps, Step{"phpunit", "test", "vendor/bin/phpunit"})
+			langSteps = append(langSteps, Step{Name: "phpunit", Kind: "test", Cmd: "vendor/bin/phpunit"})
 		}
 	}
 
@@ -155,12 +156,12 @@ func DetectWithOverride(dir, overrideCmd string) Plan {
 			p.Stacks = append(p.Stacks, "Make")
 		}
 		if mk["lint"] {
-			langSteps = replaceKind(langSteps, "lint", Step{"make lint", "lint", "make lint"})
+			langSteps = replaceKind(langSteps, "lint", Step{Name: "make lint", Kind: "lint", Cmd: "make lint"})
 		}
 		if mk["test"] {
-			langSteps = replaceKind(langSteps, "test", Step{"make test", "test", "make test"})
+			langSteps = replaceKind(langSteps, "test", Step{Name: "make test", Kind: "test", Cmd: "make test"})
 		} else if mk["check"] && len(langSteps) == 0 {
-			langSteps = append(langSteps, Step{"make check", "test", "make check"})
+			langSteps = append(langSteps, Step{Name: "make check", Kind: "test", Cmd: "make check"})
 		}
 	}
 
@@ -276,21 +277,21 @@ func nodeSteps(dir string) (string, []Step) {
 	var steps []Step
 	for _, s := range []string{"format:check", "fmt:check", "prettier:check"} {
 		if _, ok := pj.Scripts[s]; ok {
-			steps = append(steps, Step{s, "format", run(s)})
+			steps = append(steps, Step{Name: s, Kind: "format", Cmd: run(s)})
 			break
 		}
 	}
 	if _, ok := pj.Scripts["lint"]; ok {
-		steps = append(steps, Step{"lint", "lint", run("lint")})
+		steps = append(steps, Step{Name: "lint", Kind: "lint", Cmd: run("lint")})
 	}
 	for _, s := range []string{"typecheck", "type-check", "tsc"} {
 		if _, ok := pj.Scripts[s]; ok {
-			steps = append(steps, Step{s, "lint", run(s)})
+			steps = append(steps, Step{Name: s, Kind: "lint", Cmd: run(s)})
 			break
 		}
 	}
 	if t, ok := pj.Scripts["test"]; ok && !strings.Contains(t, "no test specified") {
-		steps = append(steps, Step{"test", "test", "CI=true " + run("test")})
+		steps = append(steps, Step{Name: "test", Kind: "test", Cmd: "CI=true " + run("test")})
 	}
 	return label, steps
 }
@@ -310,23 +311,23 @@ func pythonSteps(dir string) []Step {
 	}
 	var steps []Step
 	if r, ok := bin("ruff"); ok {
-		steps = append(steps, Step{"ruff format", "format", r + " format --check ."})
-		steps = append(steps, Step{"ruff", "lint", r + " check ."})
+		steps = append(steps, Step{Name: "ruff format", Kind: "format", Cmd: r + " format --check ."})
+		steps = append(steps, Step{Name: "ruff", Kind: "lint", Cmd: r + " check ."})
 	} else if b, ok := bin("black"); ok {
-		steps = append(steps, Step{"black", "format", b + " --check ."})
+		steps = append(steps, Step{Name: "black", Kind: "format", Cmd: b + " --check ."})
 		if f, ok := bin("flake8"); ok {
-			steps = append(steps, Step{"flake8", "lint", f})
+			steps = append(steps, Step{Name: "flake8", Kind: "lint", Cmd: f})
 		}
 	} else if f, ok := bin("flake8"); ok {
-		steps = append(steps, Step{"flake8", "lint", f})
+		steps = append(steps, Step{Name: "flake8", Kind: "lint", Cmd: f})
 	}
 	if m, ok := bin("mypy"); ok && (has(dir, "mypy.ini") || fileContains(filepath.Join(dir, "pyproject.toml"), "[tool.mypy]")) {
-		steps = append(steps, Step{"mypy", "lint", m + " ."})
+		steps = append(steps, Step{Name: "mypy", Kind: "lint", Cmd: m + " ."})
 	}
 	if pt, ok := bin("pytest"); ok {
-		steps = append(steps, Step{"pytest", "test", pt + " -q"})
+		steps = append(steps, Step{Name: "pytest", Kind: "test", Cmd: pt + " -q"})
 	} else if py, ok := bin("python3"); ok {
-		steps = append(steps, Step{"unittest", "test", py + " -m unittest discover -q"})
+		steps = append(steps, Step{Name: "unittest", Kind: "test", Cmd: py + " -m unittest discover -q"})
 	}
 	return steps
 }

@@ -22,10 +22,21 @@ import (
 // outside a git working tree.
 var ErrNotGitRepo = errors.New("this directory is not a git repository")
 
+// HooksConfig configures lifecycle shell hooks in config.toml ([hooks] or [repos."...".hooks]).
+type HooksConfig struct {
+	PreVerify string `toml:"pre_verify,omitempty" json:"pre_verify,omitempty"`
+	PostCode  string `toml:"post_code,omitempty" json:"post_code,omitempty"`
+	OnDone    string `toml:"on_done,omitempty" json:"on_done,omitempty"`
+	OnFail    string `toml:"on_fail,omitempty" json:"on_fail,omitempty"`
+}
+
 // RepoConfig holds per-repository overrides stored in global config.toml
 // so the target repository stays 100% clutter-free.
 type RepoConfig struct {
-	VerifyCmd string `toml:"verify_cmd" json:"verify_cmd,omitempty"`
+	VerifyCmd       string      `toml:"verify_cmd" json:"verify_cmd,omitempty"`
+	ProtectedPaths  []string    `toml:"protected_paths,omitempty" json:"protected_paths,omitempty"`
+	BlockedCommands []string    `toml:"blocked_commands,omitempty" json:"blocked_commands,omitempty"`
+	Hooks           HooksConfig `toml:"hooks,omitempty" json:"hooks,omitempty"`
 }
 
 // Config is user-level configuration stored in ~/.config/orbit/config.toml
@@ -49,6 +60,9 @@ type Config struct {
 	Caveman         string                `toml:"caveman,omitempty" json:"caveman,omitempty"` // off | lite | full | ultra
 	TokenCompress   bool                  `toml:"token_compress" json:"token_compress"`       // RTK-style CLI output compression
 	Effort          string                `toml:"effort,omitempty" json:"effort,omitempty"`   // "" | low | medium | high | xhigh | max
+	ProtectedPaths  []string              `toml:"protected_paths,omitempty" json:"protected_paths,omitempty"`
+	BlockedCommands []string              `toml:"blocked_commands,omitempty" json:"blocked_commands,omitempty"`
+	Hooks           HooksConfig           `toml:"hooks,omitempty" json:"hooks,omitempty"`
 	Repos           map[string]RepoConfig `toml:"repos,omitempty" json:"repos,omitempty"`
 }
 
@@ -72,6 +86,8 @@ func DefaultConfig() Config {
 		Caveman:         CavemanFull,
 		TokenCompress:   true,
 		Effort:          "",
+		ProtectedPaths:  []string{".env", ".env.*", "secrets/**"},
+		BlockedCommands: []string{"rm -rf /", "DROP TABLE", "terraform apply", "kubectl delete"},
 		Repos:           map[string]RepoConfig{},
 	}
 }
@@ -92,24 +108,87 @@ func (c Config) IterDelay() time.Duration {
 	return time.Duration(c.IterDelaySec) * time.Second
 }
 
-// VerifyCmdForRepo returns a configured verify_cmd for repo.Cwd or repo.Root.
-func (c Config) VerifyCmdForRepo(r RepoInfo) string {
+// repoConfigFor returns the matching RepoConfig for repo.Cwd or repo.Root.
+func (c Config) repoConfigFor(r RepoInfo) (RepoConfig, bool) {
 	if len(c.Repos) == 0 {
-		return ""
+		return RepoConfig{}, false
 	}
 	for _, key := range []string{r.Cwd, r.Root} {
 		if key == "" {
 			continue
 		}
-		if rc, ok := c.Repos[key]; ok && strings.TrimSpace(rc.VerifyCmd) != "" {
-			return strings.TrimSpace(rc.VerifyCmd)
+		if rc, ok := c.Repos[key]; ok {
+			return rc, true
 		}
 		clean := filepath.Clean(key)
-		if rc, ok := c.Repos[clean]; ok && strings.TrimSpace(rc.VerifyCmd) != "" {
-			return strings.TrimSpace(rc.VerifyCmd)
+		if rc, ok := c.Repos[clean]; ok {
+			return rc, true
 		}
 	}
+	return RepoConfig{}, false
+}
+
+// VerifyCmdForRepo returns a configured verify_cmd for repo.Cwd or repo.Root.
+func (c Config) VerifyCmdForRepo(r RepoInfo) string {
+	if rc, ok := c.repoConfigFor(r); ok && strings.TrimSpace(rc.VerifyCmd) != "" {
+		return strings.TrimSpace(rc.VerifyCmd)
+	}
 	return ""
+}
+
+// EffectiveGuardrails merges global and per-repo protected_paths and blocked_commands.
+func (c Config) EffectiveGuardrails(r RepoInfo) Guardrails {
+	var paths, cmds []string
+	seenP := map[string]bool{}
+	seenC := map[string]bool{}
+	addP := func(items []string) {
+		for _, it := range items {
+			it = strings.TrimSpace(it)
+			if it != "" && !seenP[it] {
+				seenP[it] = true
+				paths = append(paths, it)
+			}
+		}
+	}
+	addC := func(items []string) {
+		for _, it := range items {
+			it = strings.TrimSpace(it)
+			if it != "" && !seenC[it] {
+				seenC[it] = true
+				cmds = append(cmds, it)
+			}
+		}
+	}
+	addP(c.ProtectedPaths)
+	addC(c.BlockedCommands)
+	if rc, ok := c.repoConfigFor(r); ok {
+		addP(rc.ProtectedPaths)
+		addC(rc.BlockedCommands)
+	}
+	return Guardrails{
+		ProtectedPaths:  paths,
+		BlockedCommands: cmds,
+	}
+}
+
+// EffectiveHooks returns merged lifecycle hooks (per-repo overrides global per event).
+func (c Config) EffectiveHooks(r RepoInfo) HooksConfig {
+	h := c.Hooks
+	if rc, ok := c.repoConfigFor(r); ok {
+		if strings.TrimSpace(rc.Hooks.PreVerify) != "" {
+			h.PreVerify = strings.TrimSpace(rc.Hooks.PreVerify)
+		}
+		if strings.TrimSpace(rc.Hooks.PostCode) != "" {
+			h.PostCode = strings.TrimSpace(rc.Hooks.PostCode)
+		}
+		if strings.TrimSpace(rc.Hooks.OnDone) != "" {
+			h.OnDone = strings.TrimSpace(rc.Hooks.OnDone)
+		}
+		if strings.TrimSpace(rc.Hooks.OnFail) != "" {
+			h.OnFail = strings.TrimSpace(rc.Hooks.OnFail)
+		}
+	}
+	return h
 }
 
 // EffectiveHeavyChain returns the deduplicated fallback chain for heavy roles,
@@ -242,26 +321,55 @@ func ExportsDir() string {
 	return filepath.Join(DataDir(), "exports")
 }
 
+// StatsPath returns ~/.local/share/orbit/stats.json.
+func StatsPath() string {
+	return filepath.Join(DataDir(), "stats.json")
+}
+
 func legacyConfigPath() string { return filepath.Join(DataDir(), "config.json") }
 
 // LoadConfig reads ~/.config/orbit/config.toml (creating a default file on
 // first run if missing), then applies environment variable overrides.
 func LoadConfig() Config {
+	c, _ := LoadConfigWithErr(true)
+	return c
+}
+
+// LoadConfigWithErr loads ~/.config/orbit/config.toml and returns any TOML
+// syntax error. When createIfMissing is false, no default config is written.
+func LoadConfigWithErr(createIfMissing bool) (Config, error) {
 	c := DefaultConfig()
 	cfgPath := ConfigPath()
+	var decodeErr error
 	if _, err := os.Stat(cfgPath); err == nil {
 		// Clear default chains so explicit empty/custom lists from TOML win cleanly.
+		defProtected := c.ProtectedPaths
+		defBlocked := c.BlockedCommands
 		c.HeavyChain = nil
 		c.FastChain = nil
 		c.HeavyModel = ""
 		c.FastModel = ""
-		_, _ = toml.DecodeFile(cfgPath, &c)
+		c.ProtectedPaths = nil
+		c.BlockedCommands = nil
+		md, derr := toml.DecodeFile(cfgPath, &c)
+		if derr != nil {
+			decodeErr = derr
+		} else {
+			if !md.IsDefined("protected_paths") {
+				c.ProtectedPaths = defProtected
+			}
+			if !md.IsDefined("blocked_commands") {
+				c.BlockedCommands = defBlocked
+			}
+		}
 	} else {
 		if b, err := os.ReadFile(legacyConfigPath()); err == nil {
 			_ = json.Unmarshal(b, &c)
 		}
 		c.normalize()
-		_ = SaveConfig(c)
+		if createIfMissing {
+			_ = SaveConfig(c)
+		}
 	}
 	if v := os.Getenv("ORBIT_HEAVY"); v != "" {
 		c.HeavyModel = v
@@ -276,7 +384,7 @@ func LoadConfig() Config {
 		c.SkipPermissions = true
 	}
 	c.normalize()
-	return c
+	return c, decodeErr
 }
 
 // SaveConfig persists c to ~/.config/orbit/config.toml.

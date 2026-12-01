@@ -41,8 +41,11 @@ type (
 	engineMsg  struct{ m orchestrator.Msg }
 	engineDone struct{}
 	tickMsg    time.Time
-	diffMsg    struct{ diff, stat string }
-	modelsMsg  struct {
+	diffMsg    struct {
+		diff, stat string
+		files      []orchestrator.ChangedFile
+	}
+	modelsMsg struct {
 		models [][2]string
 		err    error
 	}
@@ -77,11 +80,15 @@ type Model struct {
 	goalDoc, spec, plan string
 	planDirty           bool
 	diff, diffStat      string
+	diffFiles           []orchestrator.ChangedFile
+	diffCursor          int
+	diffConfirmRevert   string
 
 	picker           *picker
 	goalWiz          *goalWizard
 	at               atPopup
 	slash            slashPopup
+	revertPop        revertPopup
 	histSearch       historySearch
 	vpSearch         viewportSearch
 	repoFiles        []string
@@ -200,6 +207,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.histIdx = -1
 				cmds = append(cmds, m.updateAtPopup())
 				m.updateSlashPopup()
+				m.updateRevertPopup()
 			}
 		}
 
@@ -225,7 +233,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case diffMsg:
-		m.diff, m.diffStat = msg.diff, msg.stat
+		m.diff, m.diffStat, m.diffFiles = msg.diff, msg.stat, msg.files
+		if m.diffCursor >= len(m.diffFiles) {
+			m.diffCursor = max(0, len(m.diffFiles)-1)
+		}
 		m.refreshDiffView()
 
 	case modelsMsg:
@@ -259,6 +270,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // ---- keys ------------------------------------------------------------------
 
 func (m *Model) handleKey(k tea.KeyMsg) (tea.Cmd, bool) {
+	if cmd, handled := m.handleDiffTabKey(k); handled {
+		return cmd, true
+	}
 	if cmd, handled := m.handleViewportSearchKey(k); handled {
 		return cmd, true
 	}
@@ -266,6 +280,9 @@ func (m *Model) handleKey(k tea.KeyMsg) (tea.Cmd, bool) {
 		return cmd, true
 	}
 	if cmd, handled := m.handleGlobalKey(k); handled {
+		return cmd, true
+	}
+	if cmd, handled := m.handleRevertPopupKey(k); handled {
 		return cmd, true
 	}
 	if cmd, handled := m.handleAtPopupKey(k); handled {
@@ -286,6 +303,11 @@ func (m *Model) handleKey(k tea.KeyMsg) (tea.Cmd, bool) {
 func (m *Model) handleGlobalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 	switch k.String() {
 	case "ctrl+c":
+		if m.revertPop.active {
+			m.revertPop.dismissed = m.ta.Value()
+			m.revertPop.active = false
+			return nil, true
+		}
 		if m.slash.active {
 			m.slash.dismissed = m.ta.Value()
 			m.slash.active = false
@@ -373,6 +395,13 @@ func (m *Model) handleGlobalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 }
 
 func (m *Model) handleTabKey() tea.Cmd {
+	if m.revertPop.active {
+		chosen := m.revertPop.matches[m.revertPop.cursor].Path
+		m.ta.SetValue("/revert " + chosen)
+		m.ta.CursorEnd()
+		m.revertPop.active = false
+		return nil
+	}
 	if m.slash.active {
 		m.applySelectedSlash(false)
 		return nil
@@ -631,8 +660,13 @@ func (m *Model) switchTab(t int) tea.Cmd {
 
 func (m *Model) loadDiff() tea.Cmd {
 	dir := m.repo.Cwd
+	eng := m.eng
 	return func() tea.Msg {
-		return diffMsg{diff: orchestrator.GitDiff(dir), stat: orchestrator.GitDiffStat(dir)}
+		return diffMsg{
+			diff:  orchestrator.GitDiff(dir),
+			stat:  orchestrator.GitDiffStat(dir),
+			files: eng.ChangedFiles(),
+		}
 	}
 }
 

@@ -162,6 +162,7 @@ func (e *Engine) NewTask() error {
 	e.directConv = ""
 	e.askConv = ""
 	e.lastInputTokens = 0
+	e.telemetry = SessionTelemetry{}
 	e.mu.Unlock()
 	e.resetRateLimits()
 	e.emit(ClearMsg{})
@@ -188,6 +189,55 @@ func (e *Engine) SetModels(heavy, fast string) error {
 
 // Sessions lists resumable sessions for this repo.
 func (e *Engine) Sessions() []*Session { return ListSessions(e.Repo(), true) }
+
+// ChangedFiles returns currently modified/staged/deleted/untracked files in the git repo.
+func (e *Engine) ChangedFiles() []ChangedFile {
+	repo := e.Repo()
+	if !repo.IsGit {
+		return nil
+	}
+	return GitChangedFiles(repo.Root)
+}
+
+// RevertFile restores a single changed file to the latest session snapshot (or
+// HEAD if no snapshot exists or forceHead is requested via "--head <path>")
+// without discarding other edits or resetting the iteration.
+func (e *Engine) RevertFile(arg string) (string, error) {
+	if e.Busy() {
+		return "", ErrBusy
+	}
+	repo := e.Repo()
+	if !repo.IsGit {
+		return "", ErrNotGitRepo
+	}
+	arg = strings.TrimSpace(arg)
+	forceHead := false
+	if strings.HasPrefix(arg, "--head ") {
+		forceHead = true
+		arg = strings.TrimSpace(strings.TrimPrefix(arg, "--head "))
+	}
+	if arg == "" {
+		return "", errors.New("usage: /revert <path>")
+	}
+	snapHash := ""
+	source := "HEAD"
+	if !forceHead {
+		if s := e.session(); s != nil && len(s.Snapshots) > 0 {
+			last := s.Snapshots[len(s.Snapshots)-1]
+			snapHash = last.Hash
+			source = fmt.Sprintf("snapshot iter %d (%s)", last.Iter, short(last.Hash))
+		}
+	}
+	if err := RevertFile(repo.Root, arg, snapHash); err != nil {
+		return "", err
+	}
+	e.RefreshRepo()
+	if s := e.session(); s != nil {
+		s.AppendTimeline("REVERT_FILE path=%s source=%s", arg, source)
+	}
+	e.emitStatus()
+	return source, nil
+}
 
 // Snapshots returns recorded pre-iteration git snapshots for the active session.
 func (e *Engine) Snapshots() []SnapshotMeta {
@@ -301,6 +351,11 @@ func (e *Engine) Resume(id string) error {
 		e.execMode = s.ExecMode
 	}
 	e.pinnedFiles = append([]string(nil), s.PinnedFiles...)
+	if s.Telemetry != nil {
+		e.telemetry = s.Telemetry.Clone()
+	} else {
+		e.telemetry = SessionTelemetry{}
+	}
 	e.mu.Unlock()
 	e.resetRateLimits()
 	e.emit(ClearMsg{})

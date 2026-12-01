@@ -67,43 +67,44 @@ type IterAttempt struct {
 
 // Session is the persisted checkpoint (state.json).
 type Session struct {
-	ID              string         `json:"id"`
-	Name            string         `json:"name,omitempty"`
-	ParentID        string         `json:"parent_id,omitempty"`
-	ExecMode        ExecMode       `json:"exec_mode,omitempty"`
-	RepoCwd         string         `json:"repo_cwd"`
-	Task            string         `json:"task"`
-	Goal            *GoalContract  `json:"goal,omitempty"`
-	Phase           Phase          `json:"phase"`
-	Status          string         `json:"status"`
-	PauseReason     string         `json:"pause_reason,omitempty"`
-	MaxIter         int            `json:"max_iter"`
-	CompletedIter   int            `json:"completed_iter"`
-	CurrentIter     int            `json:"current_iter"`
-	ResumeAt        string         `json:"resume_at,omitempty"` // "" | "review"
-	ConvInterviewer string         `json:"conv_interviewer,omitempty"`
-	ConvPlanner     string         `json:"conv_planner,omitempty"`
-	ConvCoder       string         `json:"conv_coder,omitempty"`
-	CoderConvIter   int            `json:"coder_conv_iter,omitempty"` // iteration that opened ConvCoder
-	ForceReset      bool           `json:"force_reset,omitempty"`
-	FastFails       int            `json:"fast_fails"`
-	LastFailure     string         `json:"last_failure,omitempty"` // verify | review | coder_error
-	LastFeedback    string         `json:"last_feedback,omitempty"`
-	LastErrHash     string         `json:"last_err_hash,omitempty"`
-	SameErrCount    int            `json:"same_err_count,omitempty"`
-	ToolLoopCount   int            `json:"tool_loop_count,omitempty"`
-	CompactionNote  string         `json:"compaction_note,omitempty"`
-	VerifyStatus    string         `json:"verify_status"`
-	Verdict         string         `json:"verdict"`
-	LastModel       string         `json:"last_model,omitempty"`
-	Discovery       []Message      `json:"discovery"`
-	PinnedFiles     []string       `json:"pinned_files,omitempty"`
-	Snapshots       []SnapshotMeta `json:"snapshots,omitempty"`
-	Attempts        []IterAttempt  `json:"attempts,omitempty"`
-	CreatedAt       time.Time      `json:"created_at"`
-	UpdatedAt       time.Time      `json:"updated_at"`
-	TotalTokens     int            `json:"total_tokens"`
-	LastInputTokens int            `json:"last_input_tokens,omitempty"`
+	ID              string            `json:"id"`
+	Name            string            `json:"name,omitempty"`
+	ParentID        string            `json:"parent_id,omitempty"`
+	ExecMode        ExecMode          `json:"exec_mode,omitempty"`
+	RepoCwd         string            `json:"repo_cwd"`
+	Task            string            `json:"task"`
+	Goal            *GoalContract     `json:"goal,omitempty"`
+	Phase           Phase             `json:"phase"`
+	Status          string            `json:"status"`
+	PauseReason     string            `json:"pause_reason,omitempty"`
+	MaxIter         int               `json:"max_iter"`
+	CompletedIter   int               `json:"completed_iter"`
+	CurrentIter     int               `json:"current_iter"`
+	ResumeAt        string            `json:"resume_at,omitempty"` // "" | "review"
+	ConvInterviewer string            `json:"conv_interviewer,omitempty"`
+	ConvPlanner     string            `json:"conv_planner,omitempty"`
+	ConvCoder       string            `json:"conv_coder,omitempty"`
+	CoderConvIter   int               `json:"coder_conv_iter,omitempty"` // iteration that opened ConvCoder
+	ForceReset      bool              `json:"force_reset,omitempty"`
+	FastFails       int               `json:"fast_fails"`
+	LastFailure     string            `json:"last_failure,omitempty"` // verify | review | coder_error
+	LastFeedback    string            `json:"last_feedback,omitempty"`
+	LastErrHash     string            `json:"last_err_hash,omitempty"`
+	SameErrCount    int               `json:"same_err_count,omitempty"`
+	ToolLoopCount   int               `json:"tool_loop_count,omitempty"`
+	CompactionNote  string            `json:"compaction_note,omitempty"`
+	VerifyStatus    string            `json:"verify_status"`
+	Verdict         string            `json:"verdict"`
+	LastModel       string            `json:"last_model,omitempty"`
+	Discovery       []Message         `json:"discovery"`
+	PinnedFiles     []string          `json:"pinned_files,omitempty"`
+	Snapshots       []SnapshotMeta    `json:"snapshots,omitempty"`
+	Attempts        []IterAttempt     `json:"attempts,omitempty"`
+	CreatedAt       time.Time         `json:"created_at"`
+	UpdatedAt       time.Time         `json:"updated_at"`
+	TotalTokens     int               `json:"total_tokens"`
+	LastInputTokens int               `json:"last_input_tokens,omitempty"`
+	Telemetry       *SessionTelemetry `json:"telemetry,omitempty"`
 
 	dir string
 }

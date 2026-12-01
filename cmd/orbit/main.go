@@ -18,8 +18,17 @@ import (
 var version = "0.6.0"
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "run" {
-		os.Exit(runHeadless(os.Args[2:]))
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "run":
+			os.Exit(runHeadless(os.Args[2:]))
+		case "doctor":
+			os.Exit(runDoctorCLI(os.Args[2:]))
+		case "stats":
+			os.Exit(runStatsCLI(os.Args[2:]))
+		case "sessions":
+			os.Exit(runSessionsCLI(os.Args[2:]))
+		}
 	}
 	var (
 		dirFlag        = flag.String("dir", "", "working directory (default: current directory)")
@@ -33,7 +42,12 @@ func main() {
 	)
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "orbit v%s — Interactive Agentic Coding TUI (wrapping official `agy` CLI)\n\n", version)
-		fmt.Fprintf(os.Stderr, "Usage:\n  orbit [flags] [initial task prompt]\n  orbit run [flags] <prompt>   (headless / non-interactive mode)\n\nFlags:\n")
+		fmt.Fprintf(os.Stderr, "Usage:\n"+
+			"  orbit [flags] [initial task prompt]       interactive TUI\n"+
+			"  orbit run [flags] [prompt]                headless / CI runner (--output json, stdin pipe)\n"+
+			"  orbit doctor [--json] [-dir <path>]       environment & config diagnostics\n"+
+			"  orbit stats [--json] [-dir <path>]        token & cost telemetry breakdown\n"+
+			"  orbit sessions [--json] [filter query]    cross-repo saved sessions browser\n\nFlags:\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()

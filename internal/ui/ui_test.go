@@ -423,7 +423,7 @@ func TestSlashPopupAndRegistry(t *testing.T) {
 	}
 
 	// Typing "/" opens slash popup; Tab completes, Enter executes /status.
-	m.ta.SetValue("/stat")
+	m.ta.SetValue("/statu")
 	m.ta.CursorEnd()
 	m.updateSlashPopup()
 	if !m.slash.active || len(m.slash.matches) == 0 || m.slash.matches[0].Name != "/status" {

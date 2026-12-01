@@ -82,6 +82,11 @@ func (m *Model) runCommand(text string) tea.Cmd {
 	case "/status":
 		m.showStatus()
 		return m.switchTab(tabStream)
+	case "/stats":
+		m.showStats()
+		return m.switchTab(tabStream)
+	case "/revert":
+		return m.cmdRevert(rest)
 	case "/context":
 		m.showContext()
 		return m.switchTab(tabStream)

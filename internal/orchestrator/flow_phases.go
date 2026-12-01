@@ -177,10 +177,12 @@ func (e *Engine) planPhase(ctx context.Context, feedback string) error {
 	prevPlan := s.ReadDoc("PLAN.md")
 
 	conventions := LoadRepoConventions(e.Repo())
-	full := prompts.Compose(prompts.Planner, e.repoContext(), conventions,
+	guardrails := cfg.EffectiveGuardrails(e.Repo())
+	guardSec := FormatGuardrailsPrompt(guardrails)
+	full := prompts.Compose(prompts.Planner, e.repoContext(), conventions, guardSec,
 		goalSec, "# SPEC.md\n"+runner.TruncateMiddle(spec, capSpec))
 	if feedback != "" {
-		full = prompts.Compose(prompts.Planner, e.repoContext(), conventions,
+		full = prompts.Compose(prompts.Planner, e.repoContext(), conventions, guardSec,
 			goalSec,
 			"# SPEC.md\n"+runner.TruncateMiddle(spec, capSpec),
 			"# PREVIOUS PLAN\n"+runner.TruncateMiddle(prevPlan, capPlan),
@@ -204,6 +206,14 @@ func (e *Engine) planPhase(ctx context.Context, feedback string) error {
 	}
 	goalDoc := s.ReadDoc("GOAL.md")
 	autoApprove := s.Goal != nil && s.Goal.AutoApprove && feedback == ""
+	if violations := CheckPlanGuardrails(plan, guardrails); len(violations) > 0 {
+		s.AppendTimeline("GUARDRAIL_PLAN violations=%d", len(violations))
+		e.info(LWarn, "🛡 Safety Guardrail violation(s) detected in PLAN.md:\n  - %s", strings.Join(violations, "\n  - "))
+		if autoApprove {
+			autoApprove = false
+			e.info(LWarn, "🛡 Auto-approve blocked due to Safety Guardrail warning — review or revise PLAN.md first.")
+		}
+	}
 	e.update(func(s *Session) {
 		s.ConvPlanner = firstNonEmptyStr(res.ConversationID, s.ConvPlanner)
 		s.Phase = PhasePlan
@@ -263,6 +273,44 @@ func (e *Engine) loop(ctx context.Context) error {
 				}
 				return err
 			}
+
+			// ---- Post-Turn Git Guard (protected_paths enforcement)
+			if repo := e.Repo(); repo.IsGit {
+				guardrails := cfg.EffectiveGuardrails(repo)
+				snapHash := e.snapshotHashForIter(iter)
+				if _, violations := EnforcePostTurnGitGuard(repo.Root, snapHash, guardrails); len(violations) > 0 {
+					e.RefreshRepo()
+					if cur := e.session(); cur != nil {
+						cur.AppendTimeline("GUARDRAIL_POST_CODE iter=%d violations=%d", iter, len(violations))
+					}
+					e.info(LError, "🛡 Post-Turn Git Guard triggered — auto-reverted protected file(s): %s", strings.Join(violations, ", "))
+					guardStep := verifier.Step{Name: "safety-guardrail", Kind: "guardrail", Cmd: "protected_paths guard"}
+					guardRes := verifier.StepResult{
+						Step:     guardStep,
+						ExitCode: 1,
+						Output:   "Safety Guardrail violation: protected path(s) were modified and auto-reverted:\n- " + strings.Join(violations, "\n- ") + "\n\nNEVER modify protected_paths. Fix your changes without touching protected files.",
+					}
+					e.emit(VerifyStartMsg{Step: guardStep})
+					e.emit(VerifyEndMsg{Result: guardRes})
+					e.mu.Lock()
+					e.verify = "FAIL"
+					e.lastVerifyOut = guardRes.Output
+					if e.sess != nil {
+						e.sess.VerifyStatus = "FAIL"
+						_ = e.sess.Save()
+					}
+					e.mu.Unlock()
+					e.emitStatus()
+					guardRep := verifier.Report{Results: []verifier.StepResult{guardRes}}
+					if paused := e.handleVerifyFailure(iter, cfg, guardRep); paused {
+						return nil
+					}
+					continue
+				}
+			}
+
+			// ---- Lifecycle hook: post_code
+			e.runLifecycleHook(ctx, HookPostCode, StatusRunning)
 		}
 
 		// ---- Phase 4, gate 1: local verifier (0 quota)
@@ -334,7 +382,21 @@ func (e *Engine) finishMaxIter(maxIter, nextExtra int) {
 	e.displayPhase(PhaseIdle)
 	e.info(LError, "✗ MAX_ITER (%d) reached without APPROVE. Check /diff. /resume adds %d more iterations.", maxIter, nextExtra)
 	e.emit(MarkdownMsg{Body: "```\n" + GitDiffStat(e.Repo().Cwd) + "\n```"})
+	e.runLifecycleHook(e.root, HookOnFail, StatusMaxIter)
 	e.awaitMode(AwaitIdle, "")
+}
+
+func (e *Engine) snapshotHashForIter(iter int) string {
+	s := e.session()
+	if s == nil {
+		return ""
+	}
+	for i := len(s.Snapshots) - 1; i >= 0; i-- {
+		if s.Snapshots[i].Iter == iter {
+			return s.Snapshots[i].Hash
+		}
+	}
+	return ""
 }
 
 func (e *Engine) capturePreIterSnapshot(iter int) {
@@ -392,6 +454,7 @@ func (e *Engine) handleVerifyFailure(iter int, cfg Config, rep verifier.Report) 
 	if sameCount >= 3 {
 		e.pause(StatusPaused, fmt.Sprintf("watchdog: identical verifier error %dx (%s) — needs user guidance", sameCount, errHash))
 		e.info(LError, "🛑 WATCHDOG: Identical verifier error %dx in a row (hash %s). Loop PAUSED — provide guidance or /rewind then /resume.", sameCount, errHash)
+		e.runLifecycleHook(e.root, HookOnFail, StatusPaused)
 		e.awaitMode(AwaitIdle, "")
 		return true
 	}
@@ -464,6 +527,7 @@ func (e *Engine) codeStep(ctx context.Context, iter int) error {
 	plan := runner.TruncateMiddle(s.ReadDoc("PLAN.md"), capPlan)
 	goalSec := goalSection(s)
 	conventions := LoadRepoConventions(e.Repo())
+	guardSec := FormatGuardrailsPrompt(cfg.EffectiveGuardrails(e.Repo()))
 	condensed := e.condensedCoderPrompt(s, iter, spec, plan, "")
 	var prompt, conv string
 	switch {
@@ -472,7 +536,7 @@ func (e *Engine) codeStep(ctx context.Context, iter int) error {
 		if s.LastFeedback != "" {
 			extra = "\n\n" + s.LastFeedback
 		}
-		prompt = prompts.Compose(prompts.Coder, e.repoContext(), conventions,
+		prompt = prompts.Compose(prompts.Coder, e.repoContext(), conventions, guardSec,
 			e.pinnedFilesSection(),
 			e.consumeBashContexts(),
 			goalSec,
@@ -551,6 +615,7 @@ func (e *Engine) handleCoderFailure(ctx context.Context, iter int, model string,
 		if loops >= 2 {
 			e.pause(StatusPaused, "watchdog: repeated tool loop 2x — needs user guidance")
 			e.info(LError, "🛑 WATCHDOG: Repeated tool-call loop detected %dx. Loop PAUSED — provide guidance or /rewind then /resume.", loops)
+			e.runLifecycleHook(e.root, HookOnFail, StatusPaused)
 			e.awaitMode(AwaitIdle, "")
 			return errWatchdogPause
 		}
@@ -576,7 +641,8 @@ func (e *Engine) handleCoderFailure(ctx context.Context, iter int, model string,
 
 func (e *Engine) condensedCoderPrompt(s *Session, iter int, spec, plan, bashCtx string) string {
 	handoff := BuildCompactionHandoff(s, e.Repo().Cwd)
-	return prompts.Compose(prompts.Coder, e.repoContext(), LoadRepoConventions(e.Repo()),
+	guardSec := FormatGuardrailsPrompt(e.Config().EffectiveGuardrails(e.Repo()))
+	return prompts.Compose(prompts.Coder, e.repoContext(), LoadRepoConventions(e.Repo()), guardSec,
 		e.pinnedFilesSection(),
 		bashCtx,
 		goalSection(s),
@@ -597,7 +663,8 @@ func (e *Engine) reviewStep(ctx context.Context, iter int) (string, string, erro
 		diffNote = "\n(diff truncated — run `git diff` directly for the full output)"
 	}
 	goalSec := goalSection(s)
-	prompt := prompts.Compose(prompts.Reviewer, e.repoContext(), LoadRepoConventions(repo),
+	guardSec := FormatGuardrailsPrompt(cfg.EffectiveGuardrails(repo))
+	prompt := prompts.Compose(prompts.Reviewer, e.repoContext(), LoadRepoConventions(repo), guardSec,
 		e.pinnedFilesSection(),
 		goalSec,
 		"# SPEC.md\n"+runner.TruncateMiddle(s.ReadDoc("SPEC.md"), capSpec),
@@ -632,6 +699,34 @@ func (e *Engine) reviewStep(ctx context.Context, iter int) (string, string, erro
 }
 
 func (e *Engine) runVerifier(ctx context.Context, logName string) verifier.Report {
+	// Lifecycle hook: pre_verify (non-zero exit fails verification immediately)
+	if hr := e.runLifecycleHook(ctx, HookPreVerify, StatusRunning); hr != nil && !hr.OK() {
+		st := verifier.Step{Name: "hook:pre_verify", Kind: "hook", Cmd: hr.Cmd}
+		sr := verifier.StepResult{
+			Step:     st,
+			ExitCode: hr.ExitCode,
+			Output:   hr.Output,
+			Duration: hr.Duration,
+			Err:      hr.Err,
+		}
+		if sr.ExitCode == 0 {
+			sr.ExitCode = 1
+		}
+		e.emit(VerifyStartMsg{Step: st})
+		e.emit(VerifyEndMsg{Result: sr})
+		rep := verifier.Report{Results: []verifier.StepResult{sr}}
+		e.mu.Lock()
+		e.verify = "FAIL"
+		e.lastVerifyOut = rep.FailureLog(capFeedback)
+		if e.sess != nil {
+			e.sess.VerifyStatus = "FAIL"
+			_ = e.sess.Save()
+		}
+		e.mu.Unlock()
+		e.emitStatus()
+		return rep
+	}
+
 	var logF *os.File
 	if s := e.session(); s != nil {
 		if f, err := os.OpenFile(s.LogPath(logName), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644); err == nil {
@@ -722,6 +817,7 @@ func (e *Engine) success(iter int) {
 		oneLineStr(s.Task, 80), iter, s.MaxIter, dur, s.TotalTokens, stat)
 	_ = s.WriteDoc("SUMMARY.md", summary)
 	s.AppendTimeline("SUCCESS iter=%d", iter)
+	e.runLifecycleHook(e.root, HookOnDone, StatusSuccess)
 	e.emit(MarkdownMsg{Body: summary})
 	e.awaitMode(AwaitIdle, "")
 }

@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Clean-ToS, Lint & Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: CLEAN_TOS check (forbid net/http, oauth, googleapis)
+        run: |
+          set -euo pipefail
+          imports=$(go list -f '{{range .Imports}}{{.}}{{"\n"}}{{end}}{{range .TestImports}}{{.}}{{"\n"}}{{end}}' ./cmd/... ./internal/...)
+          if echo "$imports" | grep -E '^(net/http|.*oauth.*|.*googleapis.*)$'; then
+            echo "CLEAN_TOS VIOLATION: forbidden package imported in cmd/ or internal/"
+            exit 1
+          fi
+          if grep -rnE '^\s*([a-zA-Z0-9_.]+\s+)?"(net/http|[^"]*oauth[^"]*|[^"]*googleapis[^"]*)"' internal/ cmd/; then
+            echo "CLEAN_TOS VIOLATION: forbidden import literal found in internal/ or cmd/"
+            exit 1
+          fi
+          echo "CLEAN_TOS check passed."
+
+      - name: Check gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+          echo "gofmt OK"
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: latest
+
+      - name: Run unit tests (with race detector)
+        run: go test -race -count=1 ./...
