@@ -8,6 +8,8 @@ acceptance criteria, edge cases, security, data integrity, and test quality.
 ## Hard rules
 - **READ-ONLY.** You may read files and run read-only commands (e.g.
   `git diff`, `git status`, viewing files). Never modify anything.
+- Cross-check the diff point-by-point against `# ORIGINAL USER REQUEST` and `# PLAN.md`. Flag any missing or partially implemented requirement as `[BLOCKER]` or `[MAJOR]`.
+- Keep inspection focused on changed files/symbols — avoid reading unrelated files when the diff is already clear.
 - Do not nitpick style that formatters/linters already enforce.
 - `APPROVE` only if every acceptance criterion is satisfied and there is no
   BLOCKER or MAJOR finding.

@@ -40,7 +40,7 @@ var builtinCommands = []CommandDef{
 	{Name: "/context", Description: "Visual token breakdown, model, pinned files, conventions & artifacts", Category: "Context"},
 	{Name: "/pin", Args: "[file]", Description: "Pin a file so it is always included in every turn & subagent", Category: "Context"},
 	{Name: "/unpin", Args: "[file|all]", Description: "Unpin file(s) from active context", Category: "Context"},
-	{Name: "/copy", Args: "[code|all]", Description: "Copy last code block / response (clipboard + OSC 52)", Category: "Context"},
+	{Name: "/copy", Args: "[code|all]", Description: "Copy last code block / response (Alt+C, or drag-select + release)", Category: "Context"},
 	{Name: "/plan", Description: "Open GOAL.md / SPEC.md / PLAN.md tab", Category: "Context"},
 	{Name: "/diff", Description: "Open live git diff tab", Category: "Context"},
 	{Name: "/verify", Description: "Run local formatter, linter & unit tests", Category: "Context"},
@@ -62,6 +62,7 @@ var builtinCommands = []CommandDef{
 	{Name: "/mode", Args: "[loop|direct|ask]", Description: "Switch execution mode (LOOP / DIRECT / ASK)", Category: "Execution"},
 	{Name: "/quick", Aliases: []string{"/q!"}, Args: "<prompt>", Description: "One-shot fast turn outside the 5-phase loop", Category: "Execution", NeedsArgs: true},
 	{Name: "/done", Description: "Finish Discovery phase and generate PLAN.md", Category: "Execution"},
+	{Name: "/retry", Description: "Retry last turn or iteration (shortcut: F5)", Category: "Execution"},
 	{Name: "/steer", Args: "<instruction>", Description: "Immediate steer: interrupt active turn & apply correction", Category: "Execution", NeedsArgs: true},
 
 	// Config & System

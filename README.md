@@ -380,14 +380,16 @@ Scans `~/.local/share/orbit/sessions/*/*` across all repositories, filters by re
 | **Context** | `/compact [focus]` | — | Compact context manually with a structured handoff (`COMPACT.md`) |
 | **Context** | `/pin [file]` | — | Pin a file so it is always included in turns and subagents |
 | **Context** | `/unpin [file\|all]` | — | Unpin file(s) from active context |
-| **Context** | `/copy [code\|all]` | — | Copy last code block or full response (system clipboard + OSC 52) |
+| **Context** | `/copy [code\|all]` | — | Copy last code block or full response (`Alt+C`, or mouse drag-select + release) |
+| **Execution** | `/retry` | — | Retry last turn or iteration (`F5`, including on `ERROR` or `PAUSED`) |
 | **Context** | `/plan` | — | Switch to `Plan` tab (`GOAL.md` / `SPEC.md` / `PLAN.md`) |
 | **Context** | `/diff` | — | Switch to live `Diff` tab |
 | **Context** | `/stream` | — | Switch back to `Stream` tab |
 | **Context** | `/verify` | — | Run local formatter, linter, and unit tests on demand |
 | **Optimization** | `/caveman [off\|lite\|full\|ultra]` | — | Set or cycle Caveman terse output mode (persisted to `config.toml`) |
 | **Optimization** | `/compress [on\|off]` | `/rtk` | Toggle RTK-style CLI output compression before entering AI context |
-| **Optimization** | `/effort [auto\|low\|medium\|high\|xhigh\|max]` | — | Set reasoning effort (`agy --effort`) |
+| **Optimization** | `/effort [auto\|low\|medium\|high\|xhigh\|max]` | — | Set reasoning effort (`agy --effort`; auto-omitted for models with built-in effort suffix) |
+| **Optimization** | `/economy [on\|off]` | — | Toggle economy mode (fast model for interview, ask, iter-1, and small verified diffs) |
 | **Extensions** | `/mcp [list\|add\|remove\|enable\|disable]` | — | Manage MCP servers via `agy mcp` |
 | **Extensions** | `/remember [rule\|edit\|clear]` | `/rule` | Manage persistent per-repo correction rules (stored outside repo) |
 | **Extensions** | `/worktree [list\|add\|remove]` | `/wt` | List, create, or remove git worktrees |
@@ -422,7 +424,11 @@ Drop Markdown prompt templates in `~/.config/orbit/commands/<name>.md` (supports
 | `Ctrl+R` | Reverse fuzzy search prompt history |
 | `Ctrl+F` | Search inside the active viewport (`Stream`, `Plan`, or `Diff`) |
 | `Ctrl+G` | Open `$EDITOR` for prompt, or edit `PLAN.md` while on `Plan` / approval gate |
-| `Ctrl+V` | Paste clipboard PNG image (saved to session `attachments/` as `@path`) or text |
+| `Ctrl+V` / `Ctrl+Shift+V` | Paste clipboard PNG image (saved to session `attachments/` as `@path`) or single/multi-line text safely |
+| `Mouse drag` | Select viewport text with live highlight and auto-copy clean text (clipboard + OSC 52) on release |
+| `Alt+C` | Copy last code block / AI response to clipboard (`/copy`) |
+| `Alt+M` | Toggle mouse capture on/off (in-TUI drag-select vs native terminal selection) |
+| `F5` | Retry last turn or iteration (including on `ERROR` or `PAUSED`) |
 | `Ctrl+O` | Expand / collapse tool and verifier output details |
 | `PgUp` / `PgDn` | Scroll viewport up / down |
 | `Ctrl+Home` / `Ctrl+End` | Jump to top / bottom of active viewport |

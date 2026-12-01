@@ -31,6 +31,14 @@ func (e *Engine) StartTask(task string) error {
 		e.sess = s
 		e.mu.Unlock()
 		e.info(LDim, "Session %s · state: %s", s.ID, s.Dir())
+		if IsDetailedTaskPrompt(task) {
+			s.AppendTimeline("FAST_TRACK detailed prompt -> SPEC+PLAN")
+			e.info(LInfo, "⚡ Detailed prompt detected — fast-tracking straight to PLAN (skipping Discovery to save tokens).")
+			if err := e.writeSpec(ctx); err != nil {
+				return err
+			}
+			return e.planPhase(ctx, "")
+		}
 		return e.interview(ctx)
 	})
 }
@@ -372,6 +380,11 @@ func (e *Engine) Resume(id string) error {
 	}
 	s, err := LoadSession(e.Repo(), id)
 	if err != nil {
+		for _, cs := range ListAllSessions(id) {
+			if cs.SessionID == id {
+				return fmt.Errorf("session %s belongs to %s (current dir: %s) — run: %s", id, cs.RepoPath, e.Repo().Cwd, cs.ResumeCommand)
+			}
+		}
 		return fmt.Errorf("failed to load session %s: %w", id, err)
 	}
 	e.mu.Lock()
@@ -438,6 +451,70 @@ func (e *Engine) Resume(id string) error {
 		}
 		e.awaitMode(AwaitDiscovery, "Continue answering, or type /done to generate PLAN.")
 		return nil
+	}
+}
+
+// RetryLast retries the last turn or iteration for the active session (even
+// when status is paused, interrupted, or max_iter) or the last direct/ask run.
+func (e *Engine) RetryLast() error {
+	if e.Busy() {
+		return ErrBusy
+	}
+	s := e.session()
+	if s == nil {
+		e.mu.Lock()
+		mode, prompt, model := e.lastDirectMode, e.lastDirectPrompt, e.lastDirectModel
+		e.mu.Unlock()
+		if prompt == "" {
+			return errors.New("nothing to retry yet")
+		}
+		return e.RunDirectPrompt(mode, prompt, model)
+	}
+	e.resetRateLimits()
+	switch s.Phase {
+	case PhaseDiscovery:
+		e.update(func(s *Session) {
+			s.Status = StatusDiscovery
+			s.PauseReason = ""
+		})
+		if n := len(s.Discovery); n > 0 && s.Discovery[n-1].Role == "user" {
+			return e.startJob("discovery", e.interview)
+		}
+		if e.currentAwait() == AwaitDiscovery && discoveryIsReady(s) {
+			return e.FinishDiscovery()
+		}
+		if len(s.Discovery) == 0 {
+			return errors.New("nothing to retry in discovery")
+		}
+		return e.startJob("discovery", e.interview)
+	case PhasePlan:
+		e.update(func(s *Session) {
+			s.Status = StatusPlanning
+			s.PauseReason = ""
+		})
+		return e.startJob("plan", func(ctx context.Context) error {
+			if s.ReadDoc("SPEC.md") == "" {
+				if err := e.writeSpec(ctx); err != nil {
+					return err
+				}
+			}
+			return e.planPhase(ctx, "")
+		})
+	case PhaseCode, PhaseVerify, PhaseReview:
+		return e.startJob("loop", func(ctx context.Context) error {
+			cfg := e.Config()
+			e.update(func(s *Session) {
+				if s.CompletedIter >= s.MaxIter {
+					s.MaxIter = s.CompletedIter + cfg.MaxIter
+				}
+				s.Status = StatusRunning
+				s.PauseReason = ""
+				s.ForceReset = true
+			})
+			return e.loop(ctx)
+		})
+	default:
+		return errors.New("nothing to retry in current phase")
 	}
 }
 

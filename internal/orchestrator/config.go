@@ -412,8 +412,14 @@ func SaveConfig(c Config) error {
 }
 
 // LoadRepoConventions reads AGENTS.md and CLAUDE.md from the target repository
-// root (and cwd if distinct) so planner, coder, and reviewer honor project rules.
+// root (and cwd if distinct) along with global/per-repo user rules.
 func LoadRepoConventions(r RepoInfo) string {
+	return LoadRepoConventionsForTask(r, "")
+}
+
+// LoadRepoConventionsForTask loads repository conventions and filters domain-specific
+// global user rules to those relevant to task, reducing prompt bloat per turn.
+func LoadRepoConventionsForTask(r RepoInfo, task string) string {
 	dirs := []string{r.Root}
 	if r.Cwd != "" && r.Cwd != r.Root {
 		dirs = append(dirs, r.Cwd)
@@ -444,10 +450,10 @@ func LoadRepoConventions(r RepoInfo) string {
 					rel = rpath
 				}
 			}
-			sections = append(sections, "### "+rel+"\n"+runner.TruncateMiddle(txt, 16*1024))
+			sections = append(sections, "### "+rel+"\n"+runner.TruncateMiddle(txt, 10*1024))
 		}
 	}
-	if globalRules := LoadGlobalRules(); globalRules != "" {
+	if globalRules := LoadGlobalRulesForTask(task); globalRules != "" {
 		sections = append(sections, globalRules)
 	}
 	if rules := LoadRepoRules(r); rules != "" {

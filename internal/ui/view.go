@@ -21,7 +21,11 @@ func (m *Model) View() string {
 	if ps := m.renderPlanStrip(); ps != "" {
 		parts = append(parts, ps)
 	}
-	parts = append(parts, m.vps[m.tab].View())
+	vpView := m.vps[m.tab].View()
+	if _, _, _, _, ok := m.sel.normalized(); ok {
+		vpView = highlightViewportSelection(vpView, m.vps[m.tab].YOffset, m.sel)
+	}
+	parts = append(parts, vpView)
 	if as := m.renderAgentStrip(); as != "" {
 		parts = append(parts, as)
 	}
@@ -30,6 +34,14 @@ func (m *Model) View() string {
 	}
 	parts = append(parts, m.renderInput(), m.renderStatus())
 	return lipgloss.JoinVertical(lipgloss.Left, parts...)
+}
+
+func (m *Model) viewportTopY() int {
+	y := lipgloss.Height(m.renderTopBar())
+	if ps := m.renderPlanStrip(); ps != "" {
+		y += lipgloss.Height(ps)
+	}
+	return y
 }
 
 // layout recomputes component sizes after every update.
@@ -333,6 +345,9 @@ func verdictStyle(v string) lipgloss.Style {
 }
 
 func (m *Model) renderHint() string {
+	if m.toastText != "" && time.Now().Before(m.toastUntil) {
+		return " " + sOK.Render(truncStr("✓ "+m.toastText, max(10, m.width-2)))
+	}
 	if m.mode == modePrompt && m.hint != "" && !m.slash.active && !m.at.active && !m.histSearch.active && !m.vpSearch.active {
 		return " " + sDim.Render(truncStr("💡 "+m.hint, max(10, m.width-2)))
 	}
@@ -435,7 +450,7 @@ func (m *Model) renderOMPEditorBox(totalW int) string {
 	if m.expandTools {
 		toolHint = "Ctrl+O collapse"
 	}
-	botHint := sDim.Render("Shift+Tab mode · / cmd · @ ctx · ! bash · Ctrl+F search · " + toolHint)
+	botHint := sDim.Render("Shift+Tab mode · / cmd · @ ctx · ! bash · F5 retry · Ctrl+F search · " + toolHint)
 	if m.snap.Busy {
 		botHint = sDim.Render("Enter queue · Alt+S steer · Ctrl+C stop · " + toolHint)
 	}

@@ -37,40 +37,43 @@ type Engine struct {
 	root       context.Context
 	rootCancel context.CancelFunc
 
-	mu              sync.Mutex
-	cfg             Config
-	sess            *Session
-	execMode        ExecMode
-	directConv      string
-	askConv         string
-	customCmds      []CustomCommand
-	phase           Phase
-	busy            bool
-	job             string
-	cancel          context.CancelFunc
-	jobDone         chan struct{}
-	jobStart        time.Time
-	curModel        string
-	activeRole      string
-	verify          string
-	verdict         string
-	await           InputMode
-	warned          map[string]bool
-	rateLimited     map[string]bool
-	steerQueue      []string
-	immediateSteer  string
-	steerRequested  bool
-	bashCtxs        []bashAttachment
-	pinnedFiles     []string
-	agents          []AgentActivity
-	agentSeq        int
-	tokens          int
-	lastInputTokens int
-	savedBytes      int
-	telemetry       SessionTelemetry
-	lastVerifyOut   string
-	sleepFunc       func(ctx context.Context, d time.Duration) error
-	runFunc         func(ctx context.Context, o runner.Options, onEvent func(runner.Event)) (runner.Result, error)
+	mu               sync.Mutex
+	cfg              Config
+	sess             *Session
+	execMode         ExecMode
+	directConv       string
+	askConv          string
+	lastDirectMode   ExecMode
+	lastDirectPrompt string
+	lastDirectModel  string
+	customCmds       []CustomCommand
+	phase            Phase
+	busy             bool
+	job              string
+	cancel           context.CancelFunc
+	jobDone          chan struct{}
+	jobStart         time.Time
+	curModel         string
+	activeRole       string
+	verify           string
+	verdict          string
+	await            InputMode
+	warned           map[string]bool
+	rateLimited      map[string]bool
+	steerQueue       []string
+	immediateSteer   string
+	steerRequested   bool
+	bashCtxs         []bashAttachment
+	pinnedFiles      []string
+	agents           []AgentActivity
+	agentSeq         int
+	tokens           int
+	lastInputTokens  int
+	savedBytes       int
+	telemetry        SessionTelemetry
+	lastVerifyOut    string
+	sleepFunc        func(ctx context.Context, d time.Duration) error
+	runFunc          func(ctx context.Context, o runner.Options, onEvent func(runner.Event)) (runner.Result, error)
 }
 
 // New creates an engine bound to cwd.
@@ -777,6 +780,9 @@ func (e *Engine) runAgentOnce(ctx context.Context, a agentRun) (runner.Result, e
 	eff := a.effort
 	if eff == "" {
 		eff = EffectiveEffort(cfg, a.role, false, 0, false)
+	}
+	if ModelHasEffortSuffix(a.model) {
+		eff = ""
 	}
 	opts := runner.Options{
 		Binary:          bin,

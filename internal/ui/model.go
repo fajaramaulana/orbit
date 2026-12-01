@@ -61,10 +61,11 @@ type Model struct {
 	width, height int
 	ready         bool
 
-	tab  int
-	vps  [3]viewport.Model
-	ta   textarea.Model
-	spin spinner.Model
+	tab       int
+	vps       [3]viewport.Model
+	vpContent [3]string
+	ta        textarea.Model
+	spin      spinner.Model
 
 	mode  inputMode
 	await orchestrator.InputMode
@@ -104,12 +105,16 @@ type Model struct {
 	md      *glamour.TermRenderer
 	mdW     int
 
-	history     []string
-	histIdx     int
-	historyPath string
-	lastTick    time.Time
-	lastState   string
-	termOut     io.Writer
+	history       []string
+	histIdx       int
+	historyPath   string
+	lastTick      time.Time
+	lastState     string
+	termOut       io.Writer
+	mouseDisabled bool
+	sel           textSelection
+	toastText     string
+	toastUntil    time.Time
 }
 
 // New builds the TUI model. mdStyle is "dark" or "light".
@@ -192,12 +197,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refreshDiffView()
 
 	case tea.MouseMsg:
-		var c tea.Cmd
-		m.vps[m.tab], c = m.vps[m.tab].Update(msg)
-		cmds = append(cmds, c)
+		cmds = append(cmds, m.handleMouse(msg))
 
 	case tea.KeyMsg:
-		if c, handled := m.handleKey(msg); handled {
+		if msg.Paste && (m.mode == modePrompt || m.mode == modeRevise || m.goalWizardWantsText()) {
+			m.insertPastedText(string(msg.Runes))
+		} else if c, handled := m.handleKey(msg); handled {
 			cmds = append(cmds, c)
 		} else if m.mode == modePrompt || m.mode == modeRevise || m.goalWizardWantsText() {
 			var c tea.Cmd
@@ -227,6 +232,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tickMsg:
 		cmds = append(cmds, tick())
+		if m.toastText != "" && !time.Now().Before(m.toastUntil) {
+			m.toastText = ""
+		}
 		if m.tab == tabDiff && time.Since(m.lastTick) >= 2*time.Second {
 			m.lastTick = time.Now()
 			cmds = append(cmds, m.loadDiff())
@@ -371,11 +379,34 @@ func (m *Model) handleGlobalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 		if m.mode == modePrompt || m.mode == modeRevise || m.mode == modeApproval || m.tab == tabPlan {
 			return m.openExternalEditor(), true
 		}
-	case "ctrl+v":
-		if m.mode == modePrompt || m.mode == modeRevise {
+	case "ctrl+v", "ctrl+shift+v":
+		if m.mode == modePrompt || m.mode == modeRevise || m.goalWizardWantsText() {
 			m.pasteClipboard()
 			return nil, true
 		}
+	case "alt+c":
+		m.copyLastResponse("")
+		return nil, true
+	case "alt+m":
+		m.mouseDisabled = !m.mouseDisabled
+		if m.mouseDisabled {
+			m.sel = textSelection{}
+			m.setToast("Mouse capture OFF (native terminal selection)")
+			return tea.DisableMouse, true
+		}
+		m.setToast("Mouse capture ON (drag-select & wheel scroll)")
+		return tea.EnableMouseCellMotion, true
+	case "f5":
+		if m.eng.Busy() {
+			m.addInfo(orchestrator.LWarn, "✗ "+orchestrator.ErrBusy.Error())
+			return nil, true
+		}
+		if err := m.eng.RetryLast(); err != nil {
+			m.addInfo(orchestrator.LWarn, "✗ "+err.Error())
+			return nil, true
+		}
+		m.addInfo(orchestrator.LInfo, "↻ Retrying last turn/iteration…")
+		return m.switchTab(tabStream), true
 	case "alt+s":
 		if m.mode == modePrompt && m.eng.Busy() {
 			text := strings.TrimSpace(m.ta.Value())
@@ -609,6 +640,60 @@ func (m *Model) recordPromptHistory(s string) {
 		}
 	}
 	m.histIdx = -1
+}
+
+func (m *Model) setToast(msg string) {
+	m.toastText = msg
+	m.toastUntil = time.Now().Add(3 * time.Second)
+}
+
+func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
+	if msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown ||
+		msg.Button == tea.MouseButtonWheelLeft || msg.Button == tea.MouseButtonWheelRight {
+		var c tea.Cmd
+		m.vps[m.tab], c = m.vps[m.tab].Update(msg)
+		return c
+	}
+	vp := &m.vps[m.tab]
+	vpTop := m.viewportTopY()
+	maxLine := max(0, vp.TotalLineCount()-1)
+	relY := msg.Y - vpTop
+	inVP := relY >= 0 && relY < vp.Height
+	absLine := clamp(vp.YOffset+clamp(relY, 0, max(0, vp.Height-1)), 0, maxLine)
+	col := max(0, msg.X)
+
+	switch msg.Action {
+	case tea.MouseActionPress:
+		if msg.Button == tea.MouseButtonLeft && inVP {
+			m.sel = textSelection{
+				active:    true,
+				hasRange:  true,
+				startLine: absLine,
+				startCol:  col,
+				endLine:   absLine,
+				endCol:    col,
+			}
+		} else {
+			m.sel = textSelection{}
+		}
+	case tea.MouseActionMotion:
+		if m.sel.active {
+			m.sel.endLine = absLine
+			m.sel.endCol = col
+		}
+	case tea.MouseActionRelease:
+		if m.sel.active {
+			m.sel.endLine = absLine
+			m.sel.endCol = col
+			m.sel.active = false
+			if txt := extractViewportSelection(m.vpContent[m.tab], m.sel); txt != "" {
+				m.copyTextToClipboard(txt)
+			} else {
+				m.sel = textSelection{}
+			}
+		}
+	}
+	return nil
 }
 
 func (m *Model) quit() tea.Cmd {

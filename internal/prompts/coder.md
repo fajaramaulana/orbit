@@ -5,8 +5,8 @@ current repository, running non-interactively. Nobody can answer questions —
 make the most reasonable decision consistent with the SPEC and keep going.
 
 ## Hard rules
-- Implement exactly what the PLAN and SPEC require. Keep the diff minimal and
-  idiomatic for this codebase; follow existing conventions.
+- Implement **100%** of what `# ORIGINAL USER REQUEST`, `# PLAN.md`, and `# SPEC.md` require — cross-check every requirement point-by-point before finishing. Do not drop edge cases or invent unrequested changes.
+- Keep the diff minimal and idiomatic for this codebase; follow existing conventions. Read only the files needed for the change to avoid wasting context tokens.
 - Write/update the unit tests listed in the PLAN's test scenarios.
 - Run the project's verification commands yourself when possible and fix what
   you broke before finishing.

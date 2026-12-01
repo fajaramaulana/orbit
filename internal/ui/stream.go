@@ -113,6 +113,7 @@ func (m *Model) clearViewportOnly() {
 	m.blocks = []*block{{kind: bkBanner, final: true, dirty: true}}
 	m.curText, m.verify = nil, nil
 	m.tools = map[int]*block{}
+	m.sel = textSelection{}
 }
 
 func (m *Model) handleAgentEvent(ev runner.Event) {
@@ -270,6 +271,11 @@ func (m *Model) renderMarkdown(md string, w int) string {
 	return strings.TrimRight(strings.TrimLeft(out, "\n"), "\n ")
 }
 
+func (m *Model) setViewportContent(tab int, content string) {
+	m.vpContent[tab] = content
+	m.vps[tab].SetContent(content)
+}
+
 func (m *Model) refreshStream(forceBottom bool) {
 	if !m.ready {
 		return
@@ -281,7 +287,7 @@ func (m *Model) refreshStream(forceBottom bool) {
 	for _, b := range m.blocks {
 		parts = append(parts, b.render(m, w))
 	}
-	vp.SetContent(strings.Join(parts, "\n") + "\n")
+	m.setViewportContent(tabStream, strings.Join(parts, "\n")+"\n")
 	if atBottom || forceBottom {
 		vp.GotoBottom()
 	}
@@ -305,7 +311,7 @@ func (m *Model) refreshPlan() {
 		divider := "\n\n" + sFaint.Render(strings.Repeat("─", w)) + "\n\n"
 		body = strings.Join(sections, divider)
 	}
-	m.vps[tabPlan].SetContent(body + "\n")
+	m.setViewportContent(tabPlan, body+"\n")
 	m.planDirty = false
 }
 
@@ -368,7 +374,7 @@ func (m *Model) refreshDiffView() {
 	}
 	vp := &m.vps[tabDiff]
 	off := vp.YOffset
-	vp.SetContent(sb.String())
+	m.setViewportContent(tabDiff, sb.String())
 	vp.SetYOffset(off)
 }
 

@@ -219,6 +219,19 @@ func (e *Engine) SetEconomyMode(on bool) error {
 	return SaveConfig(cfg)
 }
 
+// ModelHasEffortSuffix reports whether a model ID already encodes an effort
+// tier in its name (e.g. gemini-4-neon-high, gemini-4-carbon-medium). Passing
+// `--effort` alongside such a model causes `agy` to reject the invocation.
+func ModelHasEffortSuffix(model string) bool {
+	low := strings.ToLower(strings.TrimSpace(model))
+	for _, suf := range []string{"-low", "-medium", "-high", "-xhigh", "-max"} {
+		if strings.HasSuffix(low, suf) {
+			return true
+		}
+	}
+	return false
+}
+
 // EffectiveEffort computes the dynamic `--effort` value per role/phase when
 // cfg.Effort is empty ("auto"). An explicit user override in cfg.Effort is
 // always respected verbatim.

@@ -1241,6 +1241,18 @@ func TestCompressOutputRTKAndCavemanEffort(t *testing.T) {
 	if !strings.Contains(seenOpts.Prompt, "OUTPUT STYLE: CAVEMAN-FULL") {
 		t.Fatalf("expected Caveman prompt injected:\n%s", seenOpts.Prompt)
 	}
+
+	// Models with built-in effort suffix (-high, -medium, etc.) must omit --effort
+	// so `agy` never fails with a model/effort conflict.
+	if err := h.e.RunDirectPrompt(ModeAsk, "cek struktur", "gemini-4-neon-high"); err != nil {
+		t.Fatal(err)
+	}
+	if !h.e.WaitIdle(5 * time.Second) {
+		t.Fatal("ASK job with -high model did not finish")
+	}
+	if seenOpts.Effort != "" {
+		t.Fatalf("expected empty Effort for model with -high suffix, got %q", seenOpts.Effort)
+	}
 }
 
 func TestPerRepoRulesSmartMentionsAndSessionDelete(t *testing.T) {
@@ -1510,5 +1522,96 @@ func TestLoadGlobalLocalRulesAndAutoDefaults(t *testing.T) {
 	t.Setenv("ORBIT_NO_GLOBAL_RULES", "1")
 	if got := LoadGlobalRules(); got != "" {
 		t.Fatalf("expected empty global rules when ORBIT_NO_GLOBAL_RULES=1, got %q", got)
+	}
+}
+
+func TestFastTrackDetailedPromptLocalSpecAndVerbatimInjection(t *testing.T) {
+	if IsDetailedTaskPrompt("fix login bug") {
+		t.Fatal("short vague prompt must not fast-track")
+	}
+	detailed := `Implement copy-paste and F5 retry in orbit TUI:
+1. Update internal/ui/model.go to handle mouse drag selection and F5 retry.
+2. Update internal/ui/clipboard.go to strip ANSI escape codes and copy clean text.
+3. Update internal/ui/view.go to show F5 retry in the footer hint.
+4. Run go test -race -count=1 ./... and make install to verify everything passes.`
+	if !IsDetailedTaskPrompt(detailed) {
+		t.Fatal("detailed structured prompt should fast-track")
+	}
+
+	h := newHarness(t)
+	var coderPrompt, reviewerPrompt string
+	origRun := h.e.runFunc
+	h.e.runFunc = func(ctx context.Context, opts runner.Options, onEvent func(runner.Event)) (runner.Result, error) {
+		if strings.Contains(opts.Prompt, "ROLE: CODER") && coderPrompt == "" {
+			coderPrompt = opts.Prompt
+		}
+		if strings.Contains(opts.Prompt, "ROLE: REVIEWER") && reviewerPrompt == "" {
+			reviewerPrompt = opts.Prompt
+		}
+		return origRun(ctx, opts, onEvent)
+	}
+
+	if err := h.e.StartTask(detailed); err != nil {
+		t.Fatal(err)
+	}
+	// Fast-track skips Discovery entirely and lands directly on AwaitApproval!
+	h.waitAwait(AwaitApproval)
+	if strings.Contains(h.calls(), "interviewer ") || strings.Contains(h.calls(), "spec ") {
+		t.Fatalf("expected 0 interviewer/spec LLM calls on fast-track, got:\n%s", h.calls())
+	}
+	s := h.e.session()
+	if !strings.HasPrefix(s.ReadDoc("SPEC.md"), "# SPEC") || !strings.Contains(s.ReadDoc("SPEC.md"), "F5 retry") {
+		t.Fatalf("expected local verbatim SPEC.md, got:\n%s", s.ReadDoc("SPEC.md"))
+	}
+
+	if err := h.e.Approve(); err != nil {
+		t.Fatal(err)
+	}
+	h.waitAwait(AwaitIdle)
+	if !strings.Contains(coderPrompt, "ORIGINAL USER REQUEST (VERBATIM") || !strings.Contains(coderPrompt, "internal/ui/clipboard.go") {
+		t.Fatalf("expected verbatim user request injected into coder prompt:\n%s", coderPrompt)
+	}
+	if !strings.Contains(reviewerPrompt, "ORIGINAL USER REQUEST (VERBATIM") || !strings.Contains(reviewerPrompt, "internal/ui/clipboard.go") {
+		t.Fatalf("expected verbatim user request injected into reviewer prompt:\n%s", reviewerPrompt)
+	}
+}
+
+func TestContextAwareGlobalRulesFiltering(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(fakeHome, ".config"))
+	t.Setenv("ORBIT_HOME", "")
+	t.Setenv("ORBIT_CONFIG", "")
+	t.Setenv("ORBIT_NO_GLOBAL_RULES", "")
+
+	writeRule := func(rel, content string) {
+		t.Helper()
+		p := filepath.Join(fakeHome, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeRule(".cursor/rules/00-caveman-style.mdc", "---\nalwaysApply: true\n---\nStay terse.")
+	writeRule(".cursor/rules/gitlab-mr-review.mdc", "---\nalwaysApply: true\n---\n# GitLab MR review\nUse glab.")
+	writeRule(".cursor/rules/playwright-validation.mdc", "---\nalwaysApply: true\n---\n# Playwright Validation\nUse Playwright.")
+
+	goTask := LoadGlobalRulesForTask("fix parser bug in internal/runner/parser.go")
+	if !strings.Contains(goTask, "Stay terse.") {
+		t.Fatalf("expected general rule kept for Go task:\n%s", goTask)
+	}
+	if strings.Contains(goTask, "Use glab.") || strings.Contains(goTask, "Use Playwright.") {
+		t.Fatalf("expected domain-specific GitLab/Playwright rules skipped for Go CLI task:\n%s", goTask)
+	}
+
+	mrTask := LoadGlobalRulesForTask("please review gitlab mr 42")
+	if !strings.Contains(mrTask, "Use glab.") {
+		t.Fatalf("expected GitLab rule included for MR review task:\n%s", mrTask)
+	}
+	webTask := LoadGlobalRulesForTask("fix button layout on React web dashboard")
+	if !strings.Contains(webTask, "Use Playwright.") {
+		t.Fatalf("expected Playwright rule included for web dashboard task:\n%s", webTask)
 	}
 }

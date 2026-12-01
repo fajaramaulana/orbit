@@ -133,14 +133,14 @@ func TestEvaluateTokenEfficiency(t *testing.T) {
 			t.Fatalf("expected 1..3 deduplicated suggestions, got %v", rep.Suggestions)
 		}
 		md := FormatEfficiencyMarkdown(rep, st)
-		for _, want := range []string{"Ringkasan Efisiensi Token", "BOROS", "Penyebab / Diagnosis", "Saran Aksi", "By Role", "By Model"} {
+		for _, want := range []string{"Token Efficiency Summary", "BOROS", "Diagnosis", "Actionable Suggestions", "By Role", "By Model"} {
 			if !strings.Contains(md, want) {
 				t.Errorf("FormatEfficiencyMarkdown missing %q:\n%s", want, md)
 			}
 		}
 		line := FormatTurnEfficiencyLine(rep, "heavy-m", "high")
-		if !strings.Contains(line, "BOROS") || !strings.Contains(line, "Saran:") {
-			t.Errorf("expected BOROS turn line with Saran, got %q", line)
+		if !strings.Contains(line, "BOROS") || !strings.Contains(line, "Tip:") {
+			t.Errorf("expected BOROS turn line with Tip, got %q", line)
 		}
 	})
 }
@@ -397,8 +397,7 @@ func TestEconomyModeRoutingAndEscalation(t *testing.T) {
 		wantSeq := []callRec{
 			{role: "quick", model: "fast-m", effort: "low"},       // ModeAsk
 			{role: "interviewer", model: "fast-m", effort: "low"}, // Interview
-			{role: "spec", model: "fast-m", effort: "low"},        // writeSpec
-			{role: "planner", model: "heavy-m", effort: "high"},   // Planner stays heavy
+			{role: "planner", model: "heavy-m", effort: "high"},   // Planner stays heavy (SPEC assembled locally, 0 LLM calls)
 			{role: "coder", model: "fast-m", effort: "low"},       // Coder iter 1 (economy)
 			{role: "coder", model: "fast-m", effort: "medium"},    // Coder iter 2 (FastFails == 1)
 			{role: "reviewer", model: "heavy-m", effort: "high"},  // Reviewer stays heavy (REQUEST_CHANGES)
@@ -470,12 +469,12 @@ func TestLoopTerminationSummariesAndDirectTurnLine(t *testing.T) {
 		h.e.WaitIdle(5 * time.Second)
 
 		summary := h.e.session().ReadDoc("SUMMARY.md")
-		if !strings.Contains(summary, "Ringkasan Efisiensi Token") || !strings.Contains(summary, EfficiencyIrit) {
+		if !strings.Contains(summary, "Token Efficiency Summary") || !strings.Contains(summary, EfficiencyIrit) {
 			t.Fatalf("expected efficiency summary in SUMMARY.md, got:\n%s", summary)
 		}
 		foundMD := false
 		for _, m := range drainMsgs(h.msgs) {
-			if md, ok := m.(MarkdownMsg); ok && strings.Contains(md.Body, "Ringkasan Efisiensi Token") {
+			if md, ok := m.(MarkdownMsg); ok && strings.Contains(md.Body, "Token Efficiency Summary") {
 				foundMD = true
 			}
 		}
@@ -528,12 +527,12 @@ func TestLoopTerminationSummariesAndDirectTurnLine(t *testing.T) {
 			t.Fatalf("expected StatusMaxIter, got %q", h.e.Snapshot().Status)
 		}
 		summary := h.e.session().ReadDoc("SUMMARY.md")
-		if !strings.Contains(summary, "MAX_ITER") || !strings.Contains(summary, "Ringkasan Efisiensi Token") {
+		if !strings.Contains(summary, "MAX_ITER") || !strings.Contains(summary, "Token Efficiency Summary") {
 			t.Fatalf("expected efficiency summary in max_iter SUMMARY.md, got:\n%s", summary)
 		}
 		foundMD := false
 		for _, m := range drainMsgs(h.msgs) {
-			if md, ok := m.(MarkdownMsg); ok && strings.Contains(md.Body, "Ringkasan Efisiensi Token") {
+			if md, ok := m.(MarkdownMsg); ok && strings.Contains(md.Body, "Token Efficiency Summary") {
 				foundMD = true
 			}
 		}
@@ -586,12 +585,12 @@ func TestLoopTerminationSummariesAndDirectTurnLine(t *testing.T) {
 			t.Fatalf("expected StatusPaused from watchdog, got %q", h.e.Snapshot().Status)
 		}
 		summary := h.e.session().ReadDoc("SUMMARY.md")
-		if !strings.Contains(summary, "PAUSED") || !strings.Contains(summary, "Ringkasan Efisiensi Token") {
+		if !strings.Contains(summary, "PAUSED") || !strings.Contains(summary, "Token Efficiency Summary") {
 			t.Fatalf("expected efficiency summary in paused SUMMARY.md, got:\n%s", summary)
 		}
 		foundMD := false
 		for _, m := range drainMsgs(h.msgs) {
-			if md, ok := m.(MarkdownMsg); ok && strings.Contains(md.Body, "Ringkasan Efisiensi Token") {
+			if md, ok := m.(MarkdownMsg); ok && strings.Contains(md.Body, "Token Efficiency Summary") {
 				foundMD = true
 			}
 		}

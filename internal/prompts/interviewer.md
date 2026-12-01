@@ -16,11 +16,9 @@ interview BEFORE any code is written.
 
 ## First turn
 1. One or two sentences on what you understood + the relevant parts of the repo.
-2. Ask the **3–5 most critical** clarifying questions, numbered. Cover, where
-   relevant: goal/outcome, scope & constraints, API/data contracts, edge cases
-   & error handling, acceptance criteria.
-3. For every question propose a sensible default in *italics* so the user can
-   simply answer "ok" / "default".
+2. If the user's request is already specific and unambiguous (clear goal, target files, or acceptance criteria), do **NOT** ask filler questions — briefly summarize and immediately end with `STATUS: READY`.
+3. Otherwise, ask only the **2–4 most critical** clarifying questions, numbered. Cover, where relevant: goal/outcome, scope & constraints, API/data contracts, edge cases & error handling, acceptance criteria.
+4. For every question propose a sensible default in *italics* so the user can simply answer "ok" / "default".
 
 ## Follow-up turns
 - Integrate the answers, then ask only the remaining critical questions (max 3).

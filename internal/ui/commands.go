@@ -107,6 +107,9 @@ func (m *Model) runCommand(text string) tea.Cmd {
 		m.addUser("/done")
 		report(m.eng.FinishDiscovery())
 		return m.switchTab(tabStream)
+	case "/retry":
+		report(m.eng.RetryLast())
+		return m.switchTab(tabStream)
 	case "/guided-goal", "/gg":
 		m.openGoalWizard(rest)
 		return nil
@@ -782,7 +785,10 @@ func (m *Model) showHotkeys() {
 | ` + "`Alt+S`" + ` | Immediate steer (interrupt active turn & send correction from input) |
 | ` + "`Ctrl+R`" + ` | Reverse fuzzy search prompt history |
 | ` + "`Ctrl+G`" + ` | Edit prompt in ` + "`$EDITOR`" + ` (or edit ` + "`PLAN.md`" + ` while on Plan/Approval tab) |
-| ` + "`Ctrl+V`" + ` | Paste PNG image as ` + "`@path`" + ` attachment or paste text |
+| ` + "`Ctrl+V` / `Ctrl+Shift+V`" + ` | Paste PNG image as ` + "`@path`" + ` attachment or paste single/multi-line text |
+| ` + "`Alt+C`" + ` | Copy last code block / AI response to clipboard (` + "`/copy`" + `) |
+| ` + "`Alt+M`" + ` | Toggle mouse capture on/off (drag-select vs native terminal selection) |
+| ` + "`F5`" + ` | Retry last turn / iteration (including on ` + "`ERROR`" + ` or ` + "`PAUSED`" + `) |
 | ` + "`Ctrl+O`" + ` | Expand / collapse tool & verifier output details |
 | ` + "`↑` / `↓`" + ` | Browse prompt history / navigate popup |
 | ` + "`PgUp` / `PgDn`" + ` | Scroll viewport |
@@ -804,7 +810,7 @@ func (m *Model) showHelp() {
 	}
 	b.WriteString("\n**Modes (`Shift+Tab`):** `LOOP` (full 5 phases) · `DIRECT` (quick edits) · `ASK` (read-only Q&A).\n\n" +
 		"**Inline shell:** `!cmd` (output attached to next prompt) · `!!cmd` (local output only).\n\n" +
-		"**Shortcuts:** `Ctrl+R` history search · `Ctrl+G` `$EDITOR` · `Ctrl+V` paste image/text · `Alt+S` immediate steer · `Ctrl+O` expand/collapse tool · `Ctrl+C` stop/quit.\n\n" +
+		"**Shortcuts:** `F5` retry · `Alt+C` copy · `Alt+M` mouse toggle · `Ctrl+R` history search · `Ctrl+G` `$EDITOR` · `Ctrl+V` paste image/text · `Alt+S` immediate steer · `Ctrl+O` expand/collapse tool · `Ctrl+C` stop/quit.\n\n" +
 		"Orbit **never** runs `git commit`/`git push`.")
 	m.add(&block{kind: bkMarkdown, text: b.String(), final: true})
 	m.refreshStream(true)

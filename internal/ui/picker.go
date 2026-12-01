@@ -113,6 +113,10 @@ func (m *Model) closePicker() {
 func (m *Model) openResumePicker() {
 	list := m.eng.Sessions()
 	if len(list) == 0 {
+		if other := orchestrator.ListAllSessions(""); len(other) > 0 {
+			m.addInfo(orchestrator.LInfo, fmt.Sprintf("No resumable sessions in %s. Found %d session(s) in other folders (latest: %s) — run `orbit sessions` to browse.", tildify(m.repo.Cwd), len(other), tildify(other[0].RepoPath)))
+			return
+		}
 		m.addInfo(orchestrator.LInfo, "No resumable sessions found for this repo.")
 		return
 	}
@@ -147,6 +151,10 @@ func (m *Model) openResumePicker() {
 func (m *Model) openTreePicker() {
 	all := m.eng.AllSessions()
 	if len(all) == 0 {
+		if other := orchestrator.ListAllSessions(""); len(other) > 0 {
+			m.addInfo(orchestrator.LInfo, fmt.Sprintf("No saved sessions in %s. Found %d session(s) in other folders (latest: %s) — run `orbit sessions` to browse.", tildify(m.repo.Cwd), len(other), tildify(other[0].RepoPath)))
+			return
+		}
 		m.addInfo(orchestrator.LInfo, "No saved sessions for this repo yet.")
 		return
 	}

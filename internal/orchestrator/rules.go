@@ -125,7 +125,7 @@ func discoverGlobalRules() []localRuleEntry {
 		}
 		out = append(out, localRuleEntry{
 			label: label,
-			body:  runner.TruncateMiddle(body, 8*1024),
+			body:  runner.TruncateMiddle(body, 4*1024),
 		})
 	}
 
@@ -253,19 +253,65 @@ func GlobalRuleFiles() []string {
 	return labels
 }
 
-// LoadGlobalRules reads user-level local rules from standard directories on
-// the machine so every Orbit session automatically honors local preferences.
+// LoadGlobalRules reads all auto-discovered user-level local rules.
 func LoadGlobalRules() string {
+	return LoadGlobalRulesForTask("")
+}
+
+// LoadGlobalRulesForTask reads user-level local rules while skipping domain-specific
+// rules (e.g., GitLab MR review or Playwright browser rules) that are unrelated
+// to task, saving thousands of context tokens per turn and keeping the model focused.
+func LoadGlobalRulesForTask(task string) string {
 	entries := discoverGlobalRules()
 	if len(entries) == 0 {
 		return ""
 	}
 	var sections []string
 	for _, e := range entries {
+		if !ruleRelevantToTask(e.label, e.body, task) {
+			continue
+		}
 		sections = append(sections, "### "+e.label+"\n"+e.body)
 	}
+	if len(sections) == 0 {
+		return ""
+	}
 	combined := strings.Join(sections, "\n\n")
-	return "# LOCAL USER RULES (auto-loaded)\n" + runner.TruncateMiddle(combined, 24*1024)
+	return "# LOCAL USER RULES (auto-loaded)\n" + runner.TruncateMiddle(combined, 12*1024)
+}
+
+func ruleRelevantToTask(label, body, task string) bool {
+	if strings.TrimSpace(task) == "" {
+		return true
+	}
+	lowTask := strings.ToLower(task)
+	lowName := strings.ToLower(label)
+	lowHead := strings.ToLower(body)
+	if len(lowHead) > 240 {
+		lowHead = lowHead[:240]
+	}
+
+	// Skip GitLab/PR/MR review rules unless the task is about MR/PR review.
+	if strings.Contains(lowName, "gitlab") || strings.Contains(lowName, "mr-review") || strings.Contains(lowName, "pr-review") ||
+		strings.Contains(lowHead, "gitlab mr review") {
+		return containsAnyToken(lowTask, "gitlab", "glab", "merge request", "pull request", "mr this", "pr this", "review mr", "review pr", "mr ", "pr ")
+	}
+
+	// Skip browser/E2E validation rules (Playwright/Cypress) for pure CLI/backend tasks.
+	if strings.Contains(lowName, "playwright") || strings.Contains(lowName, "cypress") || strings.Contains(lowName, "selenium") {
+		return containsAnyToken(lowTask, "playwright", "cypress", "browser", "web", "html", "css", "frontend", "react", "vue", "next", "svelte", "dashboard", "dom", "e2e", "landing page", "website")
+	}
+
+	return true
+}
+
+func containsAnyToken(s string, needles ...string) bool {
+	for _, n := range needles {
+		if strings.Contains(s, n) {
+			return true
+		}
+	}
+	return false
 }
 
 // ExpandContextMentions appends live context blocks for smart mentions

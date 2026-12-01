@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -15,13 +16,41 @@ import (
 )
 
 const (
-	capSpec       = 16 * 1024
-	capPlan       = 16 * 1024
-	capDiff       = 36 * 1024
-	capUntracked  = 12 * 1024
-	capFeedback   = 8 * 1024
-	capTranscript = 24 * 1024
+	capSpec       = 8 * 1024
+	capPlan       = 10 * 1024
+	capDiff       = 28 * 1024
+	capUntracked  = 8 * 1024
+	capFeedback   = 6 * 1024
+	capTranscript = 16 * 1024
+	capOrigTask   = 6 * 1024
 )
+
+var (
+	detailedFilePathRe = regexp.MustCompile(`(?i)(?:^|[\s(` + "`" + `"'\[])(?:(?:[a-z0-9_.-]+/)+[a-z0-9_.-]+\.(?:go|ts|tsx|js|jsx|py|rs|java|kt|rb|php|md|toml|yaml|yml|json|sql|sh|css|html)|[a-z0-9_.-]+\.(?:go|ts|tsx|js|jsx|py|rs))`)
+	detailedListItemRe = regexp.MustCompile(`(?m)^\s*(?:\d+[.)]\s+|[-*]\s+)`)
+	detailedVerifyRe   = regexp.MustCompile(`(?i)\b(go test|go vet|npm test|pnpm test|pytest|cargo test|unit test|verifikasi|verify|make install|make test)\b`)
+)
+
+// IsDetailedTaskPrompt reports whether task already reads like a concrete,
+// structured specification (target file paths, checklist/steps, or explicit
+// verification criteria), so Discovery can be fast-tracked directly to PLAN.
+func IsDetailedTaskPrompt(task string) bool {
+	trimmed := strings.TrimSpace(task)
+	if len(trimmed) < 220 {
+		return false
+	}
+	signals := 0
+	if len(detailedListItemRe.FindAllStringIndex(trimmed, -1)) >= 3 {
+		signals++
+	}
+	if detailedFilePathRe.MatchString(trimmed) {
+		signals++
+	}
+	if detailedVerifyRe.MatchString(trimmed) {
+		signals++
+	}
+	return signals >= 2
+}
 
 var (
 	errIterationFailed = errors.New("iteration failed")
@@ -143,38 +172,32 @@ func transcriptSection(s *Session, includeLast bool) string {
 	return "# DISCOVERY TRANSCRIPT SO FAR\n" + runner.TruncateMiddle(t, capTranscript)
 }
 
-func (e *Engine) writeSpec(ctx context.Context) error {
+// buildLocalSpec constructs SPEC.md deterministically (0 LLM tokens) from the
+// verbatim user task, optional GOAL contract, and discovery clarifications so
+// requirements are never lost to an extra summarization pass.
+func buildLocalSpec(s *Session) string {
+	var b strings.Builder
+	b.WriteString("# SPEC\n\n## User Request (Verbatim)\n")
+	b.WriteString(strings.TrimSpace(s.Task))
+	b.WriteByte('\n')
+	if s.Goal != nil {
+		if gd := strings.TrimSpace(s.ReadDoc("GOAL.md")); gd != "" {
+			b.WriteString("\n## Goal Contract\n")
+			b.WriteString(runner.TruncateMiddle(gd, capSpec/2))
+			b.WriteByte('\n')
+		}
+	}
+	if t := transcriptSection(s, true); t != "" {
+		b.WriteString("\n## Discovery Clarifications\n")
+		b.WriteString(strings.TrimPrefix(t, "# DISCOVERY TRANSCRIPT SO FAR\n"))
+		b.WriteByte('\n')
+	}
+	return strings.TrimSpace(b.String()) + "\n"
+}
+
+func (e *Engine) writeSpec(_ context.Context) error {
 	s := e.session()
-	cfg := e.Config()
-	model := cfg.HeavyModel
-	chain := cfg.EffectiveHeavyChain()
-	isFast := false
-	if cfg.EconomyMode {
-		model = cfg.FastModel
-		chain = cfg.EffectiveFastChain()
-		isFast = true
-	}
-	e.setPhase(PhaseDiscovery, "Phase 1 · Writing SPEC.md — interviewer · "+model)
-	full := prompts.Compose(prompts.Interviewer, e.repoContext(), goalSection(s), "# USER TASK\n"+s.Task,
-		transcriptSection(s, true), prompts.Get(prompts.SpecRequest))
-	a := agentRun{
-		role:    prompts.Interviewer,
-		model:   model,
-		chain:   chain,
-		effort:  EffectiveEffort(cfg, prompts.SpecRequest, isFast, 0, false),
-		mode:    cfg.ReadOnlyMode,
-		prompt:  full,
-		timeout: 10 * time.Minute,
-		log:     "spec.ndjson",
-	}
-	if s.ConvInterviewer != "" {
-		a.conv, a.prompt, a.fallback = s.ConvInterviewer, prompts.Get(prompts.SpecRequest), full
-	}
-	res, err := e.runAgent(ctx, a)
-	if err != nil {
-		return err
-	}
-	spec := ExtractDoc(res.Response, "# SPEC")
+	spec := buildLocalSpec(s)
 	if err := s.WriteDoc("SPEC.md", spec); err != nil {
 		return err
 	}
@@ -182,9 +205,9 @@ func (e *Engine) writeSpec(ctx context.Context) error {
 		s.Phase = PhasePlan
 		s.Status = StatusPlanning
 	})
-	s.AppendTimeline("SPEC written (%d bytes)", len(spec))
+	s.AppendTimeline("SPEC written locally (%d bytes, 0 tokens)", len(spec))
 	e.emit(DocsMsg{Goal: s.ReadDoc("GOAL.md"), Spec: spec, Plan: s.ReadDoc("PLAN.md")})
-	e.info(LSuccess, "✓ SPEC.md saved → %s/SPEC.md", s.Dir())
+	e.info(LSuccess, "✓ SPEC.md assembled locally (0 tok) → %s/SPEC.md", s.Dir())
 	return nil
 }
 
@@ -202,7 +225,7 @@ func (e *Engine) planPhase(ctx context.Context, feedback string) error {
 	spec := s.ReadDoc("SPEC.md")
 	prevPlan := s.ReadDoc("PLAN.md")
 
-	conventions := LoadRepoConventions(e.Repo())
+	conventions := LoadRepoConventionsForTask(e.Repo(), s.Task)
 	guardrails := cfg.EffectiveGuardrails(e.Repo())
 	guardSec := FormatGuardrailsPrompt(guardrails)
 	full := prompts.Compose(prompts.Planner, e.repoContext(), conventions, guardSec,
@@ -580,7 +603,9 @@ func (e *Engine) codeStep(ctx context.Context, iter int) error {
 	spec := runner.TruncateMiddle(s.ReadDoc("SPEC.md"), capSpec)
 	plan := runner.TruncateMiddle(s.ReadDoc("PLAN.md"), capPlan)
 	goalSec := goalSection(s)
-	conventions := LoadRepoConventions(e.Repo())
+	origTaskSec := originalTaskSection(s)
+	specSec := specExtraSection(s, spec)
+	conventions := LoadRepoConventionsForTask(e.Repo(), s.Task)
 	guardSec := FormatGuardrailsPrompt(cfg.EffectiveGuardrails(e.Repo()))
 	condensed := e.condensedCoderPrompt(s, iter, spec, plan, "")
 	var prompt, conv string
@@ -594,8 +619,10 @@ func (e *Engine) codeStep(ctx context.Context, iter int) error {
 			e.pinnedFilesSection(),
 			e.consumeBashContexts(),
 			goalSec,
-			"# SPEC.md\n"+spec, "# PLAN.md (APPROVED)\n"+plan,
-			fmt.Sprintf("# INSTRUCTIONS\nIteration %d/%d. Implement the full PLAN now, including unit tests.%s", iter, s.MaxIter, extra))
+			origTaskSec,
+			specSec,
+			"# PLAN.md (APPROVED)\n"+plan,
+			fmt.Sprintf("# INSTRUCTIONS\nIteration %d/%d. Implement 100%% of the ORIGINAL USER REQUEST and approved PLAN now, including unit tests.%s", iter, s.MaxIter, extra))
 	case fresh:
 		prompt = e.condensedCoderPrompt(s, iter, spec, plan, e.consumeBashContexts())
 	default:
@@ -697,27 +724,47 @@ func (e *Engine) handleCoderFailure(ctx context.Context, iter int, model string,
 	return errIterationFailed
 }
 
+func originalTaskSection(s *Session) string {
+	if s == nil || strings.TrimSpace(s.Task) == "" {
+		return ""
+	}
+	return "# ORIGINAL USER REQUEST (VERBATIM — MUST SATISFY 100%)\n" + runner.TruncateMiddle(strings.TrimSpace(s.Task), capOrigTask)
+}
+
+func specExtraSection(s *Session, spec string) string {
+	trimmed := strings.TrimSpace(spec)
+	if trimmed == "" {
+		return ""
+	}
+	// If SPEC.md was assembled locally without extra discovery clarifications,
+	// avoid duplicating the exact same verbatim user request already sent above.
+	if strings.Contains(trimmed, "## User Request (Verbatim)") && !strings.Contains(trimmed, "## Discovery Clarifications") {
+		return ""
+	}
+	return "# SPEC.md\n" + trimmed
+}
+
 func (e *Engine) condensedCoderPrompt(s *Session, iter int, spec, plan, bashCtx string) string {
 	handoff := BuildCompactionHandoff(s, e.Repo().Cwd)
 	guardSec := FormatGuardrailsPrompt(e.Config().EffectiveGuardrails(e.Repo()))
 	if iter > 1 {
 		spec = runner.TruncateMiddle(spec, capSpec/2)
 	}
-	return prompts.Compose(prompts.Coder, e.repoContext(), LoadRepoConventions(e.Repo()), guardSec,
+	return prompts.Compose(prompts.Coder, e.repoContext(), LoadRepoConventionsForTask(e.Repo(), s.Task), guardSec,
 		e.pinnedFilesSection(),
 		bashCtx,
 		goalSection(s),
-		"# SPEC.md\n"+spec,
+		originalTaskSection(s),
+		specExtraSection(s, spec),
 		"# PLAN.md (APPROVED)\n"+plan,
 		fmt.Sprintf("# CURRENT STATUS (COMPACTION HANDOFF — iteration %d/%d)\n%s", iter, s.MaxIter, handoff),
-		"# INSTRUCTIONS\nContinue from the current working tree without repeating failed approaches above, fix the latest feedback, and satisfy the full PLAN. Do not commit.")
+		"# INSTRUCTIONS\nContinue from the current working tree without repeating failed approaches above, fix the latest feedback, and satisfy 100% of the ORIGINAL USER REQUEST and PLAN. Do not commit.")
 }
 
 func (e *Engine) reviewStep(ctx context.Context, iter int) (string, string, error) {
 	s := e.session()
 	cfg := e.Config()
 	repo := e.Repo()
-	e.setPhase(PhaseReview, fmt.Sprintf("Phase 4 · Gate 2 — independent reviewer · %s", cfg.HeavyModel))
 	rawDiff := GitDiff(repo.Cwd)
 	diffHeader := "# GIT DIFF (working tree vs HEAD)\n"
 	var diffBody string
@@ -751,12 +798,25 @@ func (e *Engine) reviewStep(ctx context.Context, iter int) (string, string, erro
 	if len(diffBody) > capDiff {
 		diffNote = "\n(diff truncated — run `git diff` directly for the full output)"
 	}
+
+	revModel := cfg.HeavyModel
+	revChain := cfg.EffectiveHeavyChain()
+	revIsFast := false
+	if cfg.EconomyMode && iter == 1 && len(diffBody) < 6000 {
+		revModel = cfg.FastModel
+		revChain = cfg.EffectiveFastChain()
+		revIsFast = true
+	}
+	e.setPhase(PhaseReview, fmt.Sprintf("Phase 4 · Gate 2 — independent reviewer · %s", revModel))
+
 	goalSec := goalSection(s)
 	guardSec := FormatGuardrailsPrompt(cfg.EffectiveGuardrails(repo))
-	prompt := prompts.Compose(prompts.Reviewer, e.repoContext(), LoadRepoConventions(repo), guardSec,
+	specDoc := runner.TruncateMiddle(s.ReadDoc("SPEC.md"), capSpec)
+	prompt := prompts.Compose(prompts.Reviewer, e.repoContext(), LoadRepoConventionsForTask(repo, s.Task), guardSec,
 		e.pinnedFilesSection(),
 		goalSec,
-		"# SPEC.md\n"+runner.TruncateMiddle(s.ReadDoc("SPEC.md"), capSpec),
+		originalTaskSection(s),
+		specExtraSection(s, specDoc),
 		"# PLAN.md\n"+runner.TruncateMiddle(s.ReadDoc("PLAN.md"), capPlan),
 		"# GATE 1 RESULT (local verifier): PASS",
 		diffHeader+"```diff\n"+runner.TruncateMiddle(diffBody, capDiff)+"\n```"+diffNote,
@@ -764,9 +824,9 @@ func (e *Engine) reviewStep(ctx context.Context, iter int) (string, string, erro
 	)
 	a := agentRun{
 		role:    prompts.Reviewer,
-		model:   cfg.HeavyModel,
-		chain:   cfg.EffectiveHeavyChain(),
-		effort:  EffectiveEffort(cfg, prompts.Reviewer, false, 0, false),
+		model:   revModel,
+		chain:   revChain,
+		effort:  EffectiveEffort(cfg, prompts.Reviewer, revIsFast, 0, false),
 		mode:    cfg.ReadOnlyMode,
 		prompt:  prompt,
 		timeout: 15 * time.Minute,

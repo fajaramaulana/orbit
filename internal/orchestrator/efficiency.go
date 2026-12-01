@@ -141,39 +141,39 @@ func EvaluateTokenEfficiency(sess SessionTelemetry, global GlobalStats, opts Eff
 
 	if total > normalMax {
 		score -= 35
-		reasons = append(reasons, fmt.Sprintf("Total token (%d) melebihi ambang boros mode %s (>%d)", total, mode, normalMax))
+		reasons = append(reasons, fmt.Sprintf("Total tokens (%d) exceeded %s mode heavy threshold (>%d)", total, mode, normalMax))
 	} else if total > iritMax {
 		score -= 15
-		reasons = append(reasons, fmt.Sprintf("Total token (%d) di atas ambang irit mode %s (>%d)", total, mode, iritMax))
+		reasons = append(reasons, fmt.Sprintf("Total tokens (%d) exceeded %s mode lean threshold (>%d)", total, mode, iritMax))
 	}
 
 	if rep.BaselineAvgTokens > 0 && rep.DeltaVsBaselinePct > 35 {
 		score -= 15
-		reasons = append(reasons, fmt.Sprintf("Konsumsi +%.1f%% di atas rata-rata historis (%d tok)", rep.DeltaVsBaselinePct, rep.BaselineAvgTokens))
+		reasons = append(reasons, fmt.Sprintf("Consumption +%.1f%% above historical average (%d tok)", rep.DeltaVsBaselinePct, rep.BaselineAvgTokens))
 	}
 
 	thinkingHigh := rep.ThinkingPct >= 45
 	if thinkingHigh {
 		score -= 20
-		reasons = append(reasons, fmt.Sprintf("Porsi thinking tokens tinggi (%.1f%% dari total)", rep.ThinkingPct))
+		reasons = append(reasons, fmt.Sprintf("High thinking token share (%.1f%% of total)", rep.ThinkingPct))
 	}
 
 	if opts.FailedIterations >= 2 {
 		score -= 20
-		reasons = append(reasons, fmt.Sprintf("Retry / iterasi gagal berulang (%dx)", opts.FailedIterations))
+		reasons = append(reasons, fmt.Sprintf("Repeated failed iterations / retries (%dx)", opts.FailedIterations))
 	}
 
 	cacheLow := sess.Total.Calls >= 3 && (sess.Total.CacheReadTokens > 0 || sess.Total.InputTokens >= 40_000) && rep.CacheHitPct < 15
 	if cacheLow {
 		score -= 10
-		reasons = append(reasons, fmt.Sprintf("Cache hit rendah (%.1f%% dari %d calls)", rep.CacheHitPct, sess.Total.Calls))
+		reasons = append(reasons, fmt.Sprintf("Low cache hit rate (%.1f%% across %d calls)", rep.CacheHitPct, sess.Total.Calls))
 	}
 
 	ioRatio := float64(sess.Total.InputTokens) / float64(max(1, sess.Total.OutputTokens))
 	inputBloat := sess.Total.InputTokens >= 30_000 && ioRatio >= 25
 	if inputBloat {
 		score -= 15
-		reasons = append(reasons, fmt.Sprintf("Konteks/prompt bloat (rasio input:output %.0f:1, input %d tok)", ioRatio, sess.Total.InputTokens))
+		reasons = append(reasons, fmt.Sprintf("Context/prompt bloat (input:output ratio %.0f:1, input %d tok)", ioRatio, sess.Total.InputTokens))
 	}
 
 	heavyDom := false
@@ -183,7 +183,7 @@ func EvaluateTokenEfficiency(sess SessionTelemetry, global GlobalStats, opts Eff
 			if hmPct := hmTok * 100 / total; hmPct > 80 {
 				heavyDom = true
 				score -= 10
-				reasons = append(reasons, fmt.Sprintf("Model berat %s mendominasi (%d%% total token)", opts.HeavyModel, hmPct))
+				reasons = append(reasons, fmt.Sprintf("Heavy model %s dominated usage (%d%% of total tokens)", opts.HeavyModel, hmPct))
 			}
 		}
 	}
@@ -214,42 +214,42 @@ func EvaluateTokenEfficiency(sess SessionTelemetry, global GlobalStats, opts Eff
 
 		if thinkingHigh {
 			if effLow == "medium" {
-				addSug("Turunkan reasoning effort dengan `/effort low`")
+				addSug("Lower reasoning effort with `/effort low`")
 			} else if effLow != "low" {
-				addSug("Turunkan reasoning effort dengan `/effort medium` atau `/effort low`")
+				addSug("Lower reasoning effort with `/effort medium` or `/effort low`")
 			}
 		}
 		if inputBloat || cacheLow {
 			if opts.PinnedCount > 0 {
-				addSug("Ringkas konteks dengan `/compact` atau kurangi file pinned via `/unpin`")
+				addSug("Compact context with `/compact` or reduce pinned files via `/unpin`")
 			} else {
-				addSug("Ringkas konteks lebih awal dengan `/compact`")
+				addSug("Compact context earlier with `/compact`")
 			}
 		}
 		if !opts.TokenCompress {
-			addSug("Aktifkan kompresi output/diff dengan `/compress on`")
+			addSug("Enable output/diff compression with `/compress on`")
 		}
 		if heavyDom && !opts.EconomyMode {
-			addSug("Aktifkan mode hemat model dengan `/economy on`")
+			addSug("Enable economy model routing with `/economy on`")
 		}
 		if cavLow == "" || cavLow == CavemanOff || cavLow == CavemanLite {
-			addSug("Aktifkan output ringkas dengan `/caveman full` atau `/caveman ultra`")
+			addSug("Enable terse output with `/caveman full` or `/caveman ultra`")
 		}
 
 		if rep.Verdict == EfficiencyBoros {
 			if effLow == "" || effLow == "high" || effLow == "xhigh" || effLow == "max" {
-				addSug("Turunkan reasoning effort dengan `/effort medium` atau `/effort low`")
+				addSug("Lower reasoning effort with `/effort medium` or `/effort low`")
 			}
 			if !opts.EconomyMode {
-				addSug("Aktifkan mode hemat model dengan `/economy on`")
+				addSug("Enable economy model routing with `/economy on`")
 			}
 			if opts.PinnedCount > 0 {
-				addSug("Ringkas konteks dengan `/compact` atau kurangi file pinned via `/unpin`")
+				addSug("Compact context with `/compact` or reduce pinned files via `/unpin`")
 			}
 			if cavLow != CavemanUltra {
-				addSug("Perketat verbosity output dengan `/caveman ultra`")
+				addSug("Tighten output verbosity with `/caveman ultra`")
 			}
-			addSug("Ringkas konteks lebih awal dengan `/compact`")
+			addSug("Compact context earlier with `/compact`")
 		}
 		rep.Suggestions = suggestions
 	}
@@ -272,7 +272,7 @@ func efficiencyBadge(verdict string) string {
 // SUMMARY.md, TUI MarkdownMsg, and headless output).
 func FormatEfficiencyMarkdown(r EfficiencyReport, sess SessionTelemetry) string {
 	var b strings.Builder
-	b.WriteString("### ⚡ Ringkasan Efisiensi Token\n\n")
+	b.WriteString("### ⚡ Token Efficiency Summary\n\n")
 	fmt.Fprintf(&b, "- **Verdict:** %s (**%d/100**) · **Mode:** `%s`\n", efficiencyBadge(r.Verdict), r.Score, r.Mode)
 	fmt.Fprintf(&b, "- **Tokens:** %d total (in: %d · out: %d · thinking: %d [%.1f%%])\n",
 		r.TotalTokens, r.InputTokens, r.OutputTokens, r.ThinkingTokens, r.ThinkingPct)
@@ -280,14 +280,14 @@ func FormatEfficiencyMarkdown(r EfficiencyReport, sess SessionTelemetry) string 
 		fmt.Fprintf(&b, "- **Cache Read:** %d tok (%.1f%% hit)\n", r.CacheReadTokens, r.CacheHitPct)
 	}
 	if r.SavedTokens > 0 {
-		fmt.Fprintf(&b, "- **Estimasi Penghematan (RTK + Caveman):** ~%d tok\n", r.SavedTokens)
+		fmt.Fprintf(&b, "- **Estimated Savings (RTK + Caveman):** ~%d tok\n", r.SavedTokens)
 	}
 	if r.BaselineAvgTokens > 0 {
 		sign := ""
 		if r.DeltaVsBaselinePct > 0 {
 			sign = "+"
 		}
-		fmt.Fprintf(&b, "- **Vs Rata-rata Historis:** %s%.1f%% (baseline: %d tok)\n", sign, r.DeltaVsBaselinePct, r.BaselineAvgTokens)
+		fmt.Fprintf(&b, "- **Vs Historical Average:** %s%.1f%% (baseline: %d tok)\n", sign, r.DeltaVsBaselinePct, r.BaselineAvgTokens)
 	}
 	if r.TopRole != "" || r.TopModel != "" {
 		var parts []string
@@ -297,7 +297,7 @@ func FormatEfficiencyMarkdown(r EfficiencyReport, sess SessionTelemetry) string 
 		if r.TopModel != "" {
 			parts = append(parts, fmt.Sprintf("model `%s` (%d tok)", r.TopModel, r.TopModelTokens))
 		}
-		fmt.Fprintf(&b, "- **Penyumbang Terbesar:** %s\n", strings.Join(parts, " · "))
+		fmt.Fprintf(&b, "- **Top Consumer:** %s\n", strings.Join(parts, " · "))
 	}
 	b.WriteByte('\n')
 
@@ -305,14 +305,14 @@ func FormatEfficiencyMarkdown(r EfficiencyReport, sess SessionTelemetry) string 
 	writeUsageTable(&b, "By Model", sess.ByModel, nil)
 
 	if len(r.Reasons) > 0 {
-		b.WriteString("**Penyebab / Diagnosis**\n")
+		b.WriteString("**Diagnosis**\n")
 		for _, rs := range r.Reasons {
 			fmt.Fprintf(&b, "- %s\n", rs)
 		}
 		b.WriteByte('\n')
 	}
 	if len(r.Suggestions) > 0 {
-		b.WriteString("**Saran Aksi**\n")
+		b.WriteString("**Actionable Suggestions**\n")
 		for _, sg := range r.Suggestions {
 			fmt.Fprintf(&b, "- %s\n", sg)
 		}
@@ -334,7 +334,7 @@ func FormatTurnEfficiencyLine(r EfficiencyReport, model, effort string) string {
 		line += fmt.Sprintf(" · %s [effort:%s]", model, effLabel)
 	}
 	if r.Verdict == EfficiencyBoros && len(r.Suggestions) > 0 {
-		line += " · Saran: " + r.Suggestions[0]
+		line += " · Tip: " + r.Suggestions[0]
 	}
 	return line
 }

@@ -84,6 +84,11 @@ func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) er
 		return fmt.Errorf("mode %q is not DIRECT or ASK", mode)
 	}
 	jobName := strings.ToLower(string(mode))
+	e.mu.Lock()
+	e.lastDirectMode = mode
+	e.lastDirectPrompt = prompt
+	e.lastDirectModel = modelOverride
+	e.mu.Unlock()
 	return e.startJob(jobName, func(ctx context.Context) error {
 		cfg := e.Config()
 		role := prompts.Quick
@@ -112,7 +117,7 @@ func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) er
 		e.emit(PhaseMsg{Phase: PhaseIdle, Title: title})
 
 		var sections []string
-		sections = append(sections, e.repoContext(), LoadRepoConventions(e.Repo()), FormatGuardrailsPrompt(cfg.EffectiveGuardrails(e.Repo())), e.pinnedFilesSection(), modeInstr)
+		sections = append(sections, e.repoContext(), LoadRepoConventionsForTask(e.Repo(), prompt), FormatGuardrailsPrompt(cfg.EffectiveGuardrails(e.Repo())), e.pinnedFilesSection(), modeInstr)
 		if s := e.session(); s != nil {
 			if spec := strings.TrimSpace(s.ReadDoc("SPEC.md")); spec != "" {
 				sections = append(sections, "# SPEC.md\n"+runner.TruncateMiddle(spec, capSpec))

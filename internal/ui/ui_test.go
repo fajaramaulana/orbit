@@ -924,3 +924,72 @@ func TestUIEconomyCommandAndStatsEfficiency(t *testing.T) {
 		t.Fatalf("expected efficiency verdict & score in rendered /stats block:\n%s", statsMD)
 	}
 }
+
+func TestMouseSelectionCopyPasteMultilineAndF5Retry(t *testing.T) {
+	var buf bytes.Buffer
+	m := newTestModel(t)
+	m.termOut = &buf
+	t.Setenv("TMUX", "")
+
+	// 1. Verify footer hint includes F5 retry.
+	v := m.View()
+	wantFooter := "Shift+Tab mode · / cmd · @ ctx · ! bash · F5 retry · Ctrl+F search · Ctrl+O detail"
+	if !strings.Contains(v, wantFooter) {
+		t.Fatalf("expected footer hint %q in view:\n%s", wantFooter, v)
+	}
+
+	// 2. Mouse drag selection in viewport renders highlight and copies clean text on release.
+	m.setViewportContent(tabStream, "\x1b[32m│ hello orbit world\x1b[0m\nsecond line here\n")
+	m.vps[tabStream].SetYOffset(0)
+	vpTop := m.viewportTopY()
+
+	_, _ = m.Update(tea.MouseMsg{X: 2, Y: vpTop, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	_, _ = m.Update(tea.MouseMsg{X: 13, Y: vpTop, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion})
+
+	vHighlight := m.View()
+	if !strings.Contains(vHighlight, "\x1b[7m") {
+		t.Fatalf("expected visual highlight (reverse video) during mouse drag selection")
+	}
+
+	_, _ = m.Update(tea.MouseMsg{X: 13, Y: vpTop, Button: tea.MouseButtonNone, Action: tea.MouseActionRelease})
+	if !strings.Contains(buf.String(), "\x1b]52;c;") {
+		t.Fatalf("expected OSC 52 clipboard sequence on mouse release, got %q", buf.String())
+	}
+	if m.toastText != "Copied to clipboard" {
+		t.Fatalf("expected toast %q, got %q", "Copied to clipboard", m.toastText)
+	}
+	if got := extractViewportSelection("\x1b[32m│ hello orbit world\x1b[0m\n", textSelection{hasRange: true, startLine: 0, startCol: 0, endLine: 0, endCol: 19}); got != "hello orbit world" {
+		t.Fatalf("expected clean extracted text without ANSI/border, got %q", got)
+	}
+
+	// 3. Alt+M toggles mouse capture off/on.
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}, Alt: true})
+	if !m.mouseDisabled || cmd == nil {
+		t.Fatalf("expected Alt+M to disable mouse capture")
+	}
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}, Alt: true})
+	if m.mouseDisabled || cmd == nil {
+		t.Fatalf("expected second Alt+M to re-enable mouse capture")
+	}
+
+	// 4. Multi-line bracketed paste inserts into prompt without auto-submitting.
+	beforeBlocks := len(m.blocks)
+	_, _ = m.Update(tea.KeyMsg{
+		Type:  tea.KeyRunes,
+		Runes: []rune("line one\r\nline two\nline three"),
+		Paste: true,
+	})
+	if len(m.blocks) != beforeBlocks {
+		t.Fatalf("expected multi-line paste not to submit prompt")
+	}
+	if got := m.ta.Value(); got != "line one\nline two\nline three" {
+		t.Fatalf("expected multi-line text in textarea, got %q", got)
+	}
+	m.ta.Reset()
+
+	// 5. F5 triggers RetryLast (when idle with nothing to retry, reports a clear warning rather than panicking).
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyF5})
+	if len(m.blocks) == beforeBlocks || !strings.Contains(m.blocks[len(m.blocks)-1].text, "nothing to retry") {
+		t.Fatalf("expected F5 to invoke RetryLast and report status, got blocks=%+v", m.blocks[len(m.blocks)-1])
+	}
+}
