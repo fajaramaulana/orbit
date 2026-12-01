@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-01
+
+### Fixed
+- **CI & Unit Tests:** Aligned `efficiency_test.go` and `p0_p2_test.go` assertions with English efficiency report output (`Tip:`) and zero-token local `SPEC.md` call counts (4 LLM calls per single-iteration loop).
+- **Lint Hygiene:** Removed unused parameter in `specExtraSection` (`flow_phases.go`).
+
 ## [0.7.0] - 2026-12-01
 
 ### Added
