@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"orbit/internal/prompts"
+	"github.com/fajaramaulana/orbit/internal/prompts"
 )
 
 const maxRecentAgents = 6

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"orbit/internal/prompts"
+	"github.com/fajaramaulana/orbit/internal/prompts"
 )
 
 // StartTask begins Phase 1 (Discovery) for a new task.

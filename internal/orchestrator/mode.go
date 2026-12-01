@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"orbit/internal/prompts"
-	"orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/prompts"
+	"github.com/fajaramaulana/orbit/internal/runner"
 )
 
 // ExecMode determines how user prompts submitted from the prompt box are run.

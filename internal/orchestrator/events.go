@@ -3,9 +3,9 @@ package orchestrator
 import (
 	"time"
 
-	"orbit/internal/prompts"
-	"orbit/internal/runner"
-	"orbit/internal/verifier"
+	"github.com/fajaramaulana/orbit/internal/prompts"
+	"github.com/fajaramaulana/orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/verifier"
 )
 
 // Msg is anything the engine reports to the UI.

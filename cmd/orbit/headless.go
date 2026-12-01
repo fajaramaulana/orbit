@@ -10,8 +10,8 @@ import (
 	"strings"
 	"syscall"
 
-	"orbit/internal/orchestrator"
-	"orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/orchestrator"
+	"github.com/fajaramaulana/orbit/internal/runner"
 )
 
 const maxPipedStdinBytes = 512 * 1024

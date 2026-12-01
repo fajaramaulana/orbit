@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"orbit/internal/orchestrator"
-	"orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/orchestrator"
+	"github.com/fajaramaulana/orbit/internal/runner"
 
 	tea "github.com/charmbracelet/bubbletea"
 )

@@ -1,4 +1,4 @@
-module orbit
+module github.com/fajaramaulana/orbit
 
 go 1.24.6
 

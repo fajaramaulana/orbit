@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 
-	"orbit/internal/orchestrator"
+	"github.com/fajaramaulana/orbit/internal/orchestrator"
 )
 
 func runDoctorCLI(args []string) int {

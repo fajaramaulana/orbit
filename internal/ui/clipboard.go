@@ -11,11 +11,12 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"orbit/internal/orchestrator"
+	"github.com/fajaramaulana/orbit/internal/orchestrator"
 )
 
 const clipboardTimeout = 2 * time.Second
@@ -190,13 +191,43 @@ func BuildOSC52(text string, inTmux bool) string {
 	return WrapTmuxDCS(seq, inTmux)
 }
 
-func copyToSystemClipboard(text string) (string, error) {
-	candidates := [][]string{
+func clipboardCopyCandidates(goos string) [][]string {
+	if goos == "darwin" {
+		return [][]string{{"pbcopy"}}
+	}
+	return [][]string{
 		{"wl-copy"},
 		{"xclip", "-selection", "clipboard"},
 		{"xsel", "--clipboard", "--input"},
+		{"pbcopy"},
 	}
-	for _, args := range candidates {
+}
+
+func clipboardImageCandidates(goos string) [][]string {
+	if goos == "darwin" {
+		return [][]string{{"pngpaste", "-"}}
+	}
+	return [][]string{
+		{"wl-paste", "--type", "image/png"},
+		{"xclip", "-selection", "clipboard", "-t", "image/png", "-o"},
+		{"pngpaste", "-"},
+	}
+}
+
+func clipboardTextCandidates(goos string) [][]string {
+	if goos == "darwin" {
+		return [][]string{{"pbpaste"}}
+	}
+	return [][]string{
+		{"wl-paste", "--no-newline"},
+		{"xclip", "-selection", "clipboard", "-o"},
+		{"xsel", "--clipboard", "--output"},
+		{"pbpaste"},
+	}
+}
+
+func copyToSystemClipboard(text string) (string, error) {
+	for _, args := range clipboardCopyCandidates(runtime.GOOS) {
 		bin, err := exec.LookPath(args[0])
 		if err != nil {
 			continue
@@ -210,7 +241,7 @@ func copyToSystemClipboard(text string) (string, error) {
 			return args[0], nil
 		}
 	}
-	return "", errors.New("wl-copy/xclip/xsel unavailable")
+	return "", errors.New("pbcopy/wl-copy/xclip/xsel unavailable")
 }
 
 func (m *Model) copyTextToClipboard(text string) {
@@ -240,13 +271,9 @@ func (m *Model) copyLastResponse(arg string) {
 	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Sent %s (%d bytes) via OSC 52 (local clipboard: %v).", kind, len(text), err))
 }
 
-// readClipboardImage checks Linux clipboard utilities for image/png data.
+// readClipboardImage checks system clipboard utilities (Linux & macOS) for image/png data.
 func readClipboardImage() ([]byte, bool) {
-	candidates := [][]string{
-		{"wl-paste", "--type", "image/png"},
-		{"xclip", "-selection", "clipboard", "-t", "image/png", "-o"},
-	}
-	for _, args := range candidates {
+	for _, args := range clipboardImageCandidates(runtime.GOOS) {
 		bin, err := exec.LookPath(args[0])
 		if err != nil {
 			continue
@@ -266,12 +293,7 @@ func readClipboardImage() ([]byte, bool) {
 }
 
 func readClipboardText() (string, bool) {
-	candidates := [][]string{
-		{"wl-paste", "--no-newline"},
-		{"xclip", "-selection", "clipboard", "-o"},
-		{"xsel", "--clipboard", "--output"},
-	}
-	for _, args := range candidates {
+	for _, args := range clipboardTextCandidates(runtime.GOOS) {
 		bin, err := exec.LookPath(args[0])
 		if err != nil {
 			continue
@@ -306,7 +328,7 @@ func (m *Model) pasteClipboard() {
 		m.insertPastedText(txt)
 		return
 	}
-	m.addInfo(orchestrator.LDim, "Clipboard is empty or wl-paste/xclip is unavailable.")
+	m.addInfo(orchestrator.LDim, "Clipboard is empty or pbpaste/wl-paste/xclip is unavailable.")
 }
 
 func (m *Model) insertPastedText(txt string) {

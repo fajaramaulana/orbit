@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"orbit/internal/orchestrator"
-	"orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/orchestrator"
+	"github.com/fajaramaulana/orbit/internal/runner"
 )
 
 func TestCleanToSNoForbiddenImports(t *testing.T) {

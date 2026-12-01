@@ -7,7 +7,7 @@ import (
 	"os/exec"
 	"strings"
 
-	"orbit/internal/orchestrator"
+	"github.com/fajaramaulana/orbit/internal/orchestrator"
 )
 
 // FormatTerminalTitle formats the dynamic OSC 0/2 terminal title according to

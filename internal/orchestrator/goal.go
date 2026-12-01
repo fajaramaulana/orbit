@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"orbit/internal/verifier"
+	"github.com/fajaramaulana/orbit/internal/verifier"
 )
 
 // Goal scope guardrail presets used by Guided Goal sessions.

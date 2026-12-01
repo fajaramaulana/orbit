@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"orbit/internal/orchestrator"
+	"github.com/fajaramaulana/orbit/internal/orchestrator"
 
 	tea "github.com/charmbracelet/bubbletea"
 )

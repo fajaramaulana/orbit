@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strings"
 
-	"orbit/internal/prompts"
+	"github.com/fajaramaulana/orbit/internal/prompts"
 )
 
 // Caveman output verbosity levels (inspired by the Caveman token-saving pattern).

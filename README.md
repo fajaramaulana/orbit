@@ -45,7 +45,7 @@ flowchart LR
 
 - **Pre-Iteration Snapshots & Post-Turn Git Guard:** Before each `CODE` turn, `orbit` captures a git snapshot. If the coder modifies any `protected_paths`, the Post-Turn Git Guard auto-reverts the file and fails verification; otherwise `post_code` runs before `VERIFY`.
 - **Smart Escalation & Watchdog:** Starts on fast/heavy escalation (`heavy_chain` / `fast_chain`). Identical verifier failures `2x` in a row trigger structured compaction + strongest model escalation; `3x` pauses the loop and triggers `on_fail`.
-- **Context Auto-Compact:** When estimated context reaches `auto_compact_pct` (default `85%`), `orbit` writes `COMPACT.md` and resets the coder conversation cleanly with a handoff.
+- **Context Auto-Compact:** When estimated context reaches `auto_compact_pct` (default `75%`), `orbit` writes `COMPACT.md` and resets the coder conversation cleanly with a handoff.
 
 ### Terminal UI Preview
 
@@ -61,7 +61,7 @@ flowchart LR
   🤖 ⠋ research · gemini-3.8-flash-medium ▸ grep (00:04)
 ╭─ LOOP ⠋ coder · gemini-4-neon-high ────────────────────────────────────────────╮
 │ ❯ Type a task, /command, @context, or !bash...                                 │
-╰─ Shift+Tab mode · / cmd · @ ctx · ! bash · Ctrl+F search · Ctrl+O detail ──────╯
+╰─ Shift+Tab mode · / cmd · @ ctx · ! bash · F5 retry · Ctrl+F search · Ctrl+O ──╯
  ● running ❯ ◆ gemini-4-neon-high ❯ 📁 ~/api ⎇ main ~2 ❯ iter 2/5 ❯ ctx 38% ▰▰▱▱▱
 ```
 
@@ -71,13 +71,41 @@ flowchart LR
 
 ### Prerequisites
 
-- **Go 1.24+** (only required when building from source)
 - **Antigravity CLI (`agy`)** installed and signed in (`agy --help` and `agy models` must succeed in your shell)
 - **Git** (recommended for `/diff`, `/rewind`, `/revert`, Post-Turn Git Guard, monorepo change detection, and `/worktree`; outside a git repository, `orbit` runs gracefully with git-dependent features skipped)
+- *(No Go toolchain required for prebuilt binaries, `install.sh`, or `.deb`/`.rpm` packages — Go 1.24+ is only needed if building from source.)*
 
 ### Install
 
-**Option A — From Source (`~/.local/bin/orbit`)**
+**Option A — One-Line Installer (Linux & macOS, No Go Required)**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/fajaramaulana/orbit/main/install.sh | sh
+```
+
+*(Downloads the latest prebuilt binary from GitHub Releases, verifies SHA-256 `checksums.txt`, and installs to `~/.local/bin/orbit`. Override destination with `ORBIT_INSTALL_DIR=/usr/local/bin` or pin a version with `ORBIT_VERSION=v0.8.0`.)*
+
+**Option B — Native Linux Package (`.deb` / `.rpm`, No Go Required)**
+
+Download the package from [GitHub Releases](https://github.com/fajaramaulana/orbit/releases) and install with your system package manager:
+
+```bash
+# Ubuntu / Debian / Pop!_OS
+curl -fsSLO https://github.com/fajaramaulana/orbit/releases/download/v0.8.0/orbit_0.8.0_linux_amd64.deb
+sudo apt install ./orbit_0.8.0_linux_amd64.deb
+
+# Fedora / RHEL
+curl -fsSLO https://github.com/fajaramaulana/orbit/releases/download/v0.8.0/orbit_0.8.0_linux_amd64.rpm
+sudo dnf install ./orbit_0.8.0_linux_amd64.rpm
+```
+
+**Option C — Go Install (Go 1.24+)**
+
+```bash
+go install github.com/fajaramaulana/orbit/cmd/orbit@latest
+```
+
+**Option D — Build From Source**
 
 ```bash
 git clone https://github.com/fajaramaulana/orbit.git
@@ -85,10 +113,6 @@ cd orbit
 make install
 export PATH="$HOME/.local/bin:$PATH"
 ```
-
-**Option B — Prebuilt Binaries (GitHub Releases)**
-
-Download `orbit_<version>_<os>_<arch>.tar.gz` from [GitHub Releases](https://github.com/fajaramaulana/orbit/releases) (`linux` / `darwin`, `amd64` / `arm64`), extract `orbit`, and place it in your `$PATH`.
 
 ### Verify & Launch
 

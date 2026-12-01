@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"orbit/internal/runner"
-	"orbit/internal/verifier"
+	"github.com/fajaramaulana/orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/verifier"
 )
 
 // ---- helpers -------------------------------------------------------------

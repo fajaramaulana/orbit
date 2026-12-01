@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"orbit/internal/orchestrator"
+	"github.com/fajaramaulana/orbit/internal/orchestrator"
 
 	"github.com/charmbracelet/lipgloss"
 )

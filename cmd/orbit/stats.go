@@ -8,7 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"orbit/internal/orchestrator"
+	"github.com/fajaramaulana/orbit/internal/orchestrator"
 )
 
 type statsJSONPayload struct {

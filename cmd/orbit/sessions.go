@@ -8,7 +8,7 @@ import (
 	"os"
 	"strings"
 
-	"orbit/internal/orchestrator"
+	"github.com/fajaramaulana/orbit/internal/orchestrator"
 )
 
 type sessionsJSONPayload struct {

@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-01
+
+### Added
+- **Zero-Go One-Line Installer (`install.sh`):** Cross-platform POSIX installer (`curl -fsSL https://raw.githubusercontent.com/fajaramaulana/orbit/main/install.sh | sh`) supporting Linux & macOS (`amd64`/`arm64`) with SHA-256 `checksums.txt` verification.
+- **Native Linux Packages (`.deb` / `.rpm` / `.apk`):** Added GoReleaser `nfpms` packaging so Ubuntu/Debian/Pop!_OS (`sudo apt install ./orbit_*.deb`), Fedora/RHEL (`sudo dnf install ./orbit_*.rpm`), and Alpine users can install without Go.
+- **macOS Clipboard Support:** Added `pbcopy`, `pbpaste`, and `pngpaste` support in `internal/ui/clipboard.go` alongside Linux `wl-copy`/`xclip`/`xsel` and OSC 52.
+- **Standard Go Module Path:** Migrated `go.mod` from `module orbit` to `module github.com/fajaramaulana/orbit`, enabling direct `go install github.com/fajaramaulana/orbit/cmd/orbit@latest`.
+
+### Changed
+- **Documentation (`README.md`):** Synced `auto_compact_pct` default (`75%`), added `F5 retry` to the TUI preview, and documented zero-Go installation options (`install.sh`, `.deb`/`.rpm`, `go install`, and source build).
+
 ## [0.7.1] - 2026-12-01
 
 ### Fixed

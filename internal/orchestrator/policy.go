@@ -8,7 +8,7 @@ import (
 	"regexp"
 	"strings"
 
-	"orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/runner"
 )
 
 // ErrRateLimited signals that agy reported a rate limit / quota exhaustion.

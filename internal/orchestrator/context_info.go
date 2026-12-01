@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/runner"
 )
 
 // PlanProgress summarizes checklist / numbered-step progress parsed from PLAN.md.

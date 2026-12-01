@@ -8,14 +8,14 @@ import (
 	"strings"
 	"syscall"
 
-	"orbit/internal/orchestrator"
-	"orbit/internal/ui"
+	"github.com/fajaramaulana/orbit/internal/orchestrator"
+	"github.com/fajaramaulana/orbit/internal/ui"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
-var version = "0.7.1"
+var version = "0.8.0"
 
 func main() {
 	if len(os.Args) > 1 {

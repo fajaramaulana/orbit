@@ -14,9 +14,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"orbit/internal/prompts"
-	"orbit/internal/runner"
-	"orbit/internal/verifier"
+	"github.com/fajaramaulana/orbit/internal/prompts"
+	"github.com/fajaramaulana/orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/verifier"
 )
 
 type bashAttachment struct {

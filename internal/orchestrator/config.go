@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/runner"
 
 	"github.com/BurntSushi/toml"
 )

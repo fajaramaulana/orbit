@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"orbit/internal/prompts"
-	"orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/prompts"
+	"github.com/fajaramaulana/orbit/internal/runner"
 )
 
 func TestEvaluateTokenEfficiency(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/runner"
 )
 
 var (

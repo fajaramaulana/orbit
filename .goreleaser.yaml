@@ -34,6 +34,26 @@ archives:
 checksum:
   name_template: checksums.txt
 
+nfpms:
+  - id: orbit
+    package_name: orbit
+    file_name_template: "{{ .PackageName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    vendor: orbit
+    homepage: https://github.com/fajaramaulana/orbit
+    maintainer: fajaramaulana
+    description: Interactive Go TUI & 5-phase autonomous engineering loop wrapping the official Antigravity CLI (agy)
+    license: MIT
+    formats:
+      - deb
+      - rpm
+      - apk
+    bindir: /usr/bin
+    contents:
+      - src: README.md
+        dst: /usr/share/doc/orbit/README.md
+      - src: LICENSE
+        dst: /usr/share/doc/orbit/LICENSE
+
 changelog:
   sort: asc
   filters:

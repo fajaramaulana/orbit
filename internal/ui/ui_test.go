@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"orbit/internal/orchestrator"
-	"orbit/internal/prompts"
-	"orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/orchestrator"
+	"github.com/fajaramaulana/orbit/internal/prompts"
+	"github.com/fajaramaulana/orbit/internal/runner"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -991,5 +991,20 @@ func TestMouseSelectionCopyPasteMultilineAndF5Retry(t *testing.T) {
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyF5})
 	if len(m.blocks) == beforeBlocks || !strings.Contains(m.blocks[len(m.blocks)-1].text, "nothing to retry") {
 		t.Fatalf("expected F5 to invoke RetryLast and report status, got blocks=%+v", m.blocks[len(m.blocks)-1])
+	}
+}
+
+func TestClipboardPlatformCandidates(t *testing.T) {
+	if c := clipboardCopyCandidates("darwin"); len(c) == 0 || c[0][0] != "pbcopy" {
+		t.Fatalf("expected pbcopy first on darwin, got %v", c)
+	}
+	if c := clipboardTextCandidates("darwin"); len(c) == 0 || c[0][0] != "pbpaste" {
+		t.Fatalf("expected pbpaste first on darwin, got %v", c)
+	}
+	if c := clipboardImageCandidates("darwin"); len(c) == 0 || c[0][0] != "pngpaste" {
+		t.Fatalf("expected pngpaste first on darwin, got %v", c)
+	}
+	if c := clipboardCopyCandidates("linux"); len(c) < 3 || c[0][0] != "wl-copy" {
+		t.Fatalf("expected wl-copy/xclip/xsel on linux, got %v", c)
 	}
 }

@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"orbit/internal/prompts"
-	"orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/prompts"
+	"github.com/fajaramaulana/orbit/internal/runner"
 )
 
 // UsageStats tracks accumulated token counts, call count, and total duration.
