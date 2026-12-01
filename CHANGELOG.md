@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-01
+
+### Fixed
+- **Headless / SSH `agy` Freeze (`SIGTTIN`/`SIGTTOU`):** Switched `startProcess` and `ListModels` in `internal/runner/runner.go` from `Setpgid: true` to `Setsid: true` so `agy` detaches from `/dev/tty` instead of freezing in a background process group until killed on headless servers.
+
 ## [0.8.3] - 2026-12-01
 
 ### Fixed

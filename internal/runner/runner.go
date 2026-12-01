@@ -268,7 +268,7 @@ func startProcess(bin string, o Options) (*exec.Cmd, *os.File, *os.File, error) 
 	cmd.Dir = o.Dir
 	cmd.Env = append(os.Environ(), o.Env...)
 	cmd.Stdin = nil // /dev/null: agy must never wait for input
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
 	outR, outW, err := os.Pipe()
 	if err != nil {
@@ -463,7 +463,7 @@ func ListModels(ctx context.Context, bin string) ([][2]string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "models")
 	cmd.Stdin = nil
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error { KillGroup(cmd.Process.Pid, syscall.SIGKILL); return nil }
 	out, err := cmd.Output()
 	if cmd.Process != nil {
