@@ -34,6 +34,8 @@ type textSelection struct {
 	startCol  int
 	endLine   int
 	endCol    int
+	scrollDir int // -1 scrolling up, 0 idle, +1 scrolling down while dragging past edge
+	scrollCol int
 }
 
 func (s textSelection) normalized() (l1, c1, l2, c2 int, ok bool) {

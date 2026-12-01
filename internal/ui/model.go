@@ -38,10 +38,11 @@ const (
 )
 
 type (
-	engineMsg  struct{ m orchestrator.Msg }
-	engineDone struct{}
-	tickMsg    time.Time
-	diffMsg    struct {
+	engineMsg         struct{ m orchestrator.Msg }
+	engineDone        struct{}
+	tickMsg           time.Time
+	dragScrollTickMsg struct{}
+	diffMsg           struct {
 		diff, stat string
 		files      []orchestrator.ChangedFile
 	}
@@ -177,6 +178,10 @@ func tick() tea.Cmd {
 	return tea.Tick(time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
 
+func dragScrollTick() tea.Cmd {
+	return tea.Tick(60*time.Millisecond, func(time.Time) tea.Msg { return dragScrollTickMsg{} })
+}
+
 // Init implements tea.Model.
 func (m *Model) Init() tea.Cmd {
 	title := FormatTerminalTitle(m.snap, m.repo)
@@ -198,6 +203,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseMsg:
 		cmds = append(cmds, m.handleMouse(msg))
+
+	case dragScrollTickMsg:
+		cmds = append(cmds, m.handleDragScrollTick())
 
 	case tea.KeyMsg:
 		if msg.Paste && (m.mode == modePrompt || m.mode == modeRevise || m.goalWizardWantsText()) {
@@ -648,19 +656,27 @@ func (m *Model) setToast(msg string) {
 }
 
 func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
+	vp := &m.vps[m.tab]
+	vpTop := m.viewportTopY()
+	maxLine := max(0, vp.TotalLineCount()-1)
+	maxOffset := max(0, vp.TotalLineCount()-vp.Height)
+	relY := msg.Y - vpTop
+	inVP := relY >= 0 && relY < vp.Height
+	col := max(0, msg.X)
+
 	if msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown ||
 		msg.Button == tea.MouseButtonWheelLeft || msg.Button == tea.MouseButtonWheelRight {
 		var c tea.Cmd
 		m.vps[m.tab], c = m.vps[m.tab].Update(msg)
+		if m.sel.active {
+			clampedRel := clamp(relY, 0, max(0, m.vps[m.tab].Height-1))
+			m.sel.endLine = clamp(m.vps[m.tab].YOffset+clampedRel, 0, maxLine)
+			m.sel.endCol = col
+		}
 		return c
 	}
-	vp := &m.vps[m.tab]
-	vpTop := m.viewportTopY()
-	maxLine := max(0, vp.TotalLineCount()-1)
-	relY := msg.Y - vpTop
-	inVP := relY >= 0 && relY < vp.Height
+
 	absLine := clamp(vp.YOffset+clamp(relY, 0, max(0, vp.Height-1)), 0, maxLine)
-	col := max(0, msg.X)
 
 	switch msg.Action {
 	case tea.MouseActionPress:
@@ -677,14 +693,49 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			m.sel = textSelection{}
 		}
 	case tea.MouseActionMotion:
-		if m.sel.active {
+		if !m.sel.active {
+			return nil
+		}
+		if relY < 0 {
+			step := min(3, -relY)
+			if vp.YOffset > 0 {
+				vp.SetYOffset(max(0, vp.YOffset-step))
+			}
+			m.sel.endLine = clamp(vp.YOffset, 0, maxLine)
+			m.sel.endCol = col
+			m.sel.scrollCol = col
+			if m.sel.scrollDir != -1 {
+				m.sel.scrollDir = -1
+				if vp.YOffset > 0 {
+					return dragScrollTick()
+				}
+			}
+		} else if relY >= vp.Height {
+			step := min(3, relY-vp.Height+1)
+			if vp.YOffset < maxOffset {
+				vp.SetYOffset(min(maxOffset, vp.YOffset+step))
+			}
+			m.sel.endLine = clamp(vp.YOffset+max(0, vp.Height-1), 0, maxLine)
+			m.sel.endCol = col
+			m.sel.scrollCol = col
+			if m.sel.scrollDir != 1 {
+				m.sel.scrollDir = 1
+				if vp.YOffset < maxOffset {
+					return dragScrollTick()
+				}
+			}
+		} else {
+			m.sel.scrollDir = 0
 			m.sel.endLine = absLine
 			m.sel.endCol = col
 		}
 	case tea.MouseActionRelease:
 		if m.sel.active {
-			m.sel.endLine = absLine
-			m.sel.endCol = col
+			m.sel.scrollDir = 0
+			if inVP {
+				m.sel.endLine = absLine
+				m.sel.endCol = col
+			}
 			m.sel.active = false
 			if txt := extractViewportSelection(m.vpContent[m.tab], m.sel); txt != "" {
 				m.copyTextToClipboard(txt)
@@ -693,6 +744,41 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			}
 		}
 	}
+	return nil
+}
+
+func (m *Model) handleDragScrollTick() tea.Cmd {
+	if !m.sel.active || m.sel.scrollDir == 0 {
+		return nil
+	}
+	vp := &m.vps[m.tab]
+	maxLine := max(0, vp.TotalLineCount()-1)
+	maxOffset := max(0, vp.TotalLineCount()-vp.Height)
+	if m.sel.scrollDir < 0 {
+		if vp.YOffset <= 0 {
+			m.sel.scrollDir = 0
+			return nil
+		}
+		vp.SetYOffset(vp.YOffset - 1)
+		m.sel.endLine = clamp(vp.YOffset, 0, maxLine)
+		m.sel.endCol = m.sel.scrollCol
+		if vp.YOffset > 0 {
+			return dragScrollTick()
+		}
+		m.sel.scrollDir = 0
+		return nil
+	}
+	if vp.YOffset >= maxOffset {
+		m.sel.scrollDir = 0
+		return nil
+	}
+	vp.SetYOffset(vp.YOffset + 1)
+	m.sel.endLine = clamp(vp.YOffset+max(0, vp.Height-1), 0, maxLine)
+	m.sel.endCol = m.sel.scrollCol
+	if vp.YOffset < maxOffset {
+		return dragScrollTick()
+	}
+	m.sel.scrollDir = 0
 	return nil
 }
 

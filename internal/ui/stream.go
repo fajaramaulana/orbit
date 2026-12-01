@@ -288,7 +288,7 @@ func (m *Model) refreshStream(forceBottom bool) {
 		parts = append(parts, b.render(m, w))
 	}
 	m.setViewportContent(tabStream, strings.Join(parts, "\n")+"\n")
-	if atBottom || forceBottom {
+	if (atBottom || forceBottom) && !m.sel.active {
 		vp.GotoBottom()
 	}
 }

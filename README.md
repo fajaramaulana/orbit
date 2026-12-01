@@ -83,7 +83,7 @@ flowchart LR
 curl -fsSL https://raw.githubusercontent.com/fajaramaulana/orbit/main/install.sh | sh
 ```
 
-*(Downloads the latest prebuilt binary from GitHub Releases, verifies SHA-256 `checksums.txt`, and installs to `~/.local/bin/orbit`. Override destination with `ORBIT_INSTALL_DIR=/usr/local/bin` or pin a version with `ORBIT_VERSION=v0.8.0`.)*
+*(Downloads the latest prebuilt binary from GitHub Releases, verifies SHA-256 `checksums.txt`, and installs to `~/.local/bin/orbit`. Override destination with `ORBIT_INSTALL_DIR=/usr/local/bin` or pin a version with `ORBIT_VERSION=v0.8.1`.)*
 
 **Option B — Native Linux Package (`.deb` / `.rpm`, No Go Required)**
 
@@ -91,12 +91,12 @@ Download the package from [GitHub Releases](https://github.com/fajaramaulana/orb
 
 ```bash
 # Ubuntu / Debian / Pop!_OS
-curl -fsSLO https://github.com/fajaramaulana/orbit/releases/download/v0.8.0/orbit_0.8.0_linux_amd64.deb
-sudo apt install ./orbit_0.8.0_linux_amd64.deb
+curl -fsSLO https://github.com/fajaramaulana/orbit/releases/download/v0.8.1/orbit_0.8.1_linux_amd64.deb
+sudo apt install ./orbit_0.8.1_linux_amd64.deb
 
 # Fedora / RHEL
-curl -fsSLO https://github.com/fajaramaulana/orbit/releases/download/v0.8.0/orbit_0.8.0_linux_amd64.rpm
-sudo dnf install ./orbit_0.8.0_linux_amd64.rpm
+curl -fsSLO https://github.com/fajaramaulana/orbit/releases/download/v0.8.1/orbit_0.8.1_linux_amd64.rpm
+sudo dnf install ./orbit_0.8.1_linux_amd64.rpm
 ```
 
 **Option C — Go Install (Go 1.24+)**

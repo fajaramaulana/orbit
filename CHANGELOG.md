@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-01
+
+### Added
+- **OMP-Style Drag-to-Scroll Selection & Auto-Copy:** Dragging mouse selection past the top or bottom edge of the viewport now smoothly auto-scrolls continuously (`dragScrollTickMsg`), scrolling the mouse wheel while holding drag extends the selection across pages, streaming updates pause auto-jump during active selection, and releasing automatically copies the entire clean multi-screen selection to the clipboard.
+
 ## [0.8.0] - 2026-12-01
 
 ### Added

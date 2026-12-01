@@ -1008,3 +1008,68 @@ func TestClipboardPlatformCandidates(t *testing.T) {
 		t.Fatalf("expected wl-copy/xclip/xsel on linux, got %v", c)
 	}
 }
+
+func TestMouseDragAutoScrollAndWheelWhileSelectingCopiesFullRange(t *testing.T) {
+	var buf bytes.Buffer
+	m := newTestModel(t)
+	m.termOut = &buf
+	t.Setenv("TMUX", "")
+
+	// Populate 60 lines (exceeds viewport height ~32) so scrolling is active.
+	var sb strings.Builder
+	for i := range 60 {
+		sb.WriteString("line-")
+		sb.WriteString(string(rune('0' + (i/10)%10)))
+		sb.WriteString(string(rune('0' + i%10)))
+		sb.WriteString(" content\n")
+	}
+	m.setViewportContent(tabStream, sb.String())
+	m.vps[tabStream].SetYOffset(0)
+	vpTop := m.viewportTopY()
+	vpH := m.vps[tabStream].Height
+
+	// Start selecting at line 0, col 0.
+	_, _ = m.Update(tea.MouseMsg{X: 0, Y: vpTop, Button: tea.MouseButtonLeft, Action: tea.MouseActionPress})
+	if !m.sel.active || m.sel.startLine != 0 {
+		t.Fatalf("expected active selection at line 0, got %+v", m.sel)
+	}
+
+	// Drag past bottom edge -> auto-scrolls viewport down and schedules dragScrollTick.
+	_, cmd := m.Update(tea.MouseMsg{X: 15, Y: vpTop + vpH + 1, Button: tea.MouseButtonLeft, Action: tea.MouseActionMotion})
+	if m.vps[tabStream].YOffset <= 0 {
+		t.Fatalf("expected viewport to auto-scroll down when dragging past bottom edge, YOffset=%d", m.vps[tabStream].YOffset)
+	}
+	if m.sel.scrollDir != 1 || cmd == nil {
+		t.Fatalf("expected continuous scrollDir=1 and tick cmd, got dir=%d cmd=%v", m.sel.scrollDir, cmd)
+	}
+	prevOffset := m.vps[tabStream].YOffset
+
+	// Continuous drag-scroll tick scrolls further down and extends endLine.
+	_, _ = m.Update(dragScrollTickMsg{})
+	if m.vps[tabStream].YOffset != prevOffset+1 {
+		t.Fatalf("expected dragScrollTickMsg to advance YOffset by 1, got %d -> %d", prevOffset, m.vps[tabStream].YOffset)
+	}
+
+	// Wheel scroll down while still dragging extends selection even further.
+	beforeWheelEnd := m.sel.endLine
+	_, _ = m.Update(tea.MouseMsg{X: 15, Y: vpTop + vpH - 1, Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+	if m.sel.endLine <= beforeWheelEnd {
+		t.Fatalf("expected wheel-down during drag to extend endLine, before=%d after=%d", beforeWheelEnd, m.sel.endLine)
+	}
+
+	// Release outside bottom edge -> keeps scrolled endLine, copies full multi-screen text to clipboard!
+	_, _ = m.Update(tea.MouseMsg{X: 15, Y: vpTop + vpH + 1, Button: tea.MouseButtonNone, Action: tea.MouseActionRelease})
+	if m.sel.active || m.sel.scrollDir != 0 {
+		t.Fatalf("expected selection finalized on release, got %+v", m.sel)
+	}
+	if m.toastText != "Copied to clipboard" {
+		t.Fatalf("expected Copied to clipboard toast, got %q", m.toastText)
+	}
+	if !strings.Contains(buf.String(), "\x1b]52;c;") {
+		t.Fatalf("expected OSC 52 emitted on release, got %q", buf.String())
+	}
+	extracted := extractViewportSelection(m.vpContent[tabStream], m.sel)
+	if !strings.Contains(extracted, "line-00 content") || !strings.Contains(extracted, "line-35 content") {
+		t.Fatalf("expected extracted scrolled selection to span line-00..line-35+, got:\n%s", extracted)
+	}
+}
