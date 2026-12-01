@@ -784,6 +784,70 @@ func TestWatchdogAllowsDistinctEditsSameFile(t *testing.T) {
 	}
 }
 
+func TestWatchdogRedactedFileTools(t *testing.T) {
+	t.Run("allows sequential redacted edit_file and interleaved read_file", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		wd := &streamWatchdog{cancel: cancel}
+
+		// Simulate reading a large file in 15 chunks interleaved with grep.
+		for i := range 15 {
+			tc := &runner.ToolCall{Name: "read_file", Params: map[string]any{"Path": "/repo/SDS.md"}}
+			wd.onTool(tc)
+			wd.onToolEnd(tc)
+			if i%3 == 2 {
+				g := &runner.ToolCall{Name: "run_command", Params: map[string]any{"CommandLine": fmt.Sprintf("grep -n sec_%d /repo/SDS.md", i)}}
+				wd.onTool(g)
+				wd.onToolEnd(g)
+			}
+		}
+		// Simulate 12 consecutive successful edit_file calls on SDS.md where agy
+		// only emits {"Path": "..."} without Target/Replacement.
+		for range 12 {
+			tc := &runner.ToolCall{Name: "edit_file", Params: map[string]any{"Path": "/repo/SDS.md"}}
+			wd.onTool(tc)
+			wd.onToolEnd(tc)
+		}
+		if wd.tripped() || ctx.Err() != nil {
+			t.Fatalf("watchdog falsely tripped on redacted file tools: sig=%q", wd.signature())
+		}
+	})
+
+	t.Run("trips quickly on repeated failed edits", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		wd := &streamWatchdog{cancel: cancel}
+
+		for range watchdogFailedConsecLimit {
+			start := &runner.ToolCall{Name: "edit_file", Params: map[string]any{"Path": "/repo/SDS.md"}}
+			end := &runner.ToolCall{Name: "edit_file", Params: map[string]any{"Path": "/repo/SDS.md"}, Failed: true}
+			wd.onTool(start)
+			wd.onToolEnd(end)
+		}
+		if !wd.tripped() || ctx.Err() == nil {
+			t.Fatal("expected watchdog to trip on repeated failed edits")
+		}
+		if !strings.Contains(wd.signature(), "repeated failures") {
+			t.Fatalf("expected repeated failures signature, got %q", wd.signature())
+		}
+	})
+
+	t.Run("still trips on repeated identical run_command", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		wd := &streamWatchdog{cancel: cancel}
+
+		for range watchdogConsecLimit {
+			tc := &runner.ToolCall{Name: "run_command", Params: map[string]any{"CommandLine": "go test ./..."}}
+			wd.onTool(tc)
+			wd.onToolEnd(tc)
+		}
+		if !wd.tripped() || ctx.Err() == nil {
+			t.Fatal("expected watchdog to trip on identical run_command loop")
+		}
+	})
+}
+
 func TestAtomicWriteAndNonGitRewind(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "state.json")

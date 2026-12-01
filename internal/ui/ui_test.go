@@ -1057,7 +1057,9 @@ func TestMouseDragAutoScrollAndWheelWhileSelectingCopiesFullRange(t *testing.T) 
 		t.Fatalf("expected wheel-down during drag to extend endLine, before=%d after=%d", beforeWheelEnd, m.sel.endLine)
 	}
 
-	// Release outside bottom edge -> keeps scrolled endLine, copies full multi-screen text to clipboard!
+	// Release outside bottom edge -> keeps scrolled endLine, copies full multi-screen text to clipboard,
+	// and MUST stay at the scrolled viewport position (not jump to bottom when toast appears or expires).
+	offsetBeforeRelease := m.vps[tabStream].YOffset
 	_, _ = m.Update(tea.MouseMsg{X: 15, Y: vpTop + vpH + 1, Button: tea.MouseButtonNone, Action: tea.MouseActionRelease})
 	if m.sel.active || m.sel.scrollDir != 0 {
 		t.Fatalf("expected selection finalized on release, got %+v", m.sel)
@@ -1065,12 +1067,25 @@ func TestMouseDragAutoScrollAndWheelWhileSelectingCopiesFullRange(t *testing.T) 
 	if m.toastText != "Copied to clipboard" {
 		t.Fatalf("expected Copied to clipboard toast, got %q", m.toastText)
 	}
+	if m.vps[tabStream].YOffset != offsetBeforeRelease {
+		t.Fatalf("viewport jumped on selection release/toast: before=%d after=%d", offsetBeforeRelease, m.vps[tabStream].YOffset)
+	}
 	if !strings.Contains(buf.String(), "\x1b]52;c;") {
 		t.Fatalf("expected OSC 52 emitted on release, got %q", buf.String())
 	}
 	extracted := extractViewportSelection(m.vpContent[tabStream], m.sel)
 	if !strings.Contains(extracted, "line-00 content") || !strings.Contains(extracted, "line-35 content") {
 		t.Fatalf("expected extracted scrolled selection to span line-00..line-35+, got:\n%s", extracted)
+	}
+
+	// Toast expiration must also preserve the user's scroll position.
+	m.toastUntil = time.Now().Add(-time.Second)
+	_, _ = m.Update(tickMsg(time.Now()))
+	if m.toastText != "" {
+		t.Fatalf("expected toast cleared after expiry, got %q", m.toastText)
+	}
+	if m.vps[tabStream].YOffset != offsetBeforeRelease {
+		t.Fatalf("viewport jumped when toast expired: want=%d got=%d", offsetBeforeRelease, m.vps[tabStream].YOffset)
 	}
 }
 

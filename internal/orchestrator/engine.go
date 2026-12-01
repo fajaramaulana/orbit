@@ -831,6 +831,7 @@ func (e *Engine) runAgentOnce(ctx context.Context, a agentRun) (runner.Result, e
 				}
 			}
 		case runner.KindToolEnd:
+			wd.onToolEnd(ev.Tool)
 			subMu.Lock()
 			cid, hasChild := subagentTools[ev.StepIndex]
 			if hasChild {
@@ -906,18 +907,25 @@ func (e *Engine) runAgentOnce(ctx context.Context, a agentRun) (runner.Result, e
 }
 
 const (
-	watchdogConsecLimit = 6
-	watchdogTotalLimit  = 10
+	watchdogConsecLimit         = 6
+	watchdogTotalLimit          = 10
+	watchdogFileReadConsecLimit = 12
+	watchdogFileReadTotalLimit  = 30
+	watchdogFileEditConsecLimit = 25
+	watchdogFileEditTotalLimit  = 40
+	watchdogFailedConsecLimit   = 4
 )
 
 type streamWatchdog struct {
-	mu          sync.Mutex
-	cancel      context.CancelFunc
-	lastSig     string
-	consecCount int
-	totalCounts map[string]int
-	hit         atomic.Bool
-	stuckSig    string
+	mu              sync.Mutex
+	cancel          context.CancelFunc
+	lastSig         string
+	consecCount     int
+	totalCounts     map[string]int
+	lastFailSig     string
+	failConsecCount int
+	hit             atomic.Bool
+	stuckSig        string
 }
 
 func toolWatchdogKey(tc *runner.ToolCall) string {
@@ -930,12 +938,47 @@ func toolWatchdogKey(tc *runner.ToolCall) string {
 	return tc.Name + ":" + tc.Summary()
 }
 
+func hasAnyParam(params map[string]any, keys ...string) bool {
+	for _, k := range keys {
+		if _, ok := params[k]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// watchdogLimits returns the consecutive and total call limits for a tool.
+// agy's stream-json output omits detailed arguments (Target/Replacement/Content,
+// StartLine/EndLine) for file tools and emits only {"Path": "..."}. Without
+// relaxed thresholds for redacted file tools, legitimately reading a large file
+// in chunks or applying multiple sequential edits to one file would look like
+// identical repeated calls and trip the watchdog prematurely.
+func watchdogLimits(tc *runner.ToolCall) (int, int) {
+	switch strings.ToLower(strings.TrimSpace(tc.Name)) {
+	case "edit_file", "write_file", "write_to_file", "replace_file_content",
+		"multi_replace_file_content", "patch_file", "apply_patch",
+		"str_replace", "str_replace_editor", "sed_file":
+		if !hasAnyParam(tc.Params, "Target", "Replacement", "Content", "CodeContent",
+			"ReplacementContent", "ReplacementChunks", "StartLine", "EndLine",
+			"Patch", "Diff", "old_str", "new_str", "old_string", "new_string") {
+			return watchdogFileEditConsecLimit, watchdogFileEditTotalLimit
+		}
+	case "read_file", "view_file", "view_file_outline", "view_code_item":
+		if !hasAnyParam(tc.Params, "StartLine", "EndLine", "ByteOffset",
+			"Offset", "Limit", "NodePaths", "start_line", "end_line", "offset", "limit") {
+			return watchdogFileReadConsecLimit, watchdogFileReadTotalLimit
+		}
+	}
+	return watchdogConsecLimit, watchdogTotalLimit
+}
+
 func (w *streamWatchdog) onTool(tc *runner.ToolCall) {
 	if tc == nil {
 		return
 	}
 	key := toolWatchdogKey(tc)
 	displaySig := tc.Name + ":" + tc.Summary()
+	consecLimit, totalLimit := watchdogLimits(tc)
 	w.mu.Lock()
 	if w.totalCounts == nil {
 		w.totalCounts = map[string]int{}
@@ -947,9 +990,38 @@ func (w *streamWatchdog) onTool(tc *runner.ToolCall) {
 		w.lastSig = key
 		w.consecCount = 1
 	}
-	hit := w.consecCount >= watchdogConsecLimit || w.totalCounts[key] >= watchdogTotalLimit
+	hit := w.consecCount >= consecLimit || w.totalCounts[key] >= totalLimit
 	if hit && w.stuckSig == "" {
 		w.stuckSig = displaySig
+	}
+	w.mu.Unlock()
+	if hit {
+		w.hit.Store(true)
+		w.cancel()
+	}
+}
+
+func (w *streamWatchdog) onToolEnd(tc *runner.ToolCall) {
+	if tc == nil {
+		return
+	}
+	w.mu.Lock()
+	if !tc.Failed {
+		w.lastFailSig = ""
+		w.failConsecCount = 0
+		w.mu.Unlock()
+		return
+	}
+	key := toolWatchdogKey(tc)
+	if key == w.lastFailSig {
+		w.failConsecCount++
+	} else {
+		w.lastFailSig = key
+		w.failConsecCount = 1
+	}
+	hit := w.failConsecCount >= watchdogFailedConsecLimit
+	if hit && w.stuckSig == "" {
+		w.stuckSig = tc.Name + ":" + tc.Summary() + " (repeated failures)"
 	}
 	w.mu.Unlock()
 	if hit {

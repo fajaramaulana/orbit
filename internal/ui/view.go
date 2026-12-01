@@ -65,10 +65,13 @@ func (m *Model) layout() {
 	vh := max(3, m.height-used)
 	for i := range m.vps {
 		if m.vps[i].Width != m.width || m.vps[i].Height != vh {
+			wasAtBottom := m.vps[i].AtBottom() || m.vps[i].TotalLineCount() <= m.vps[i].Height
 			m.vps[i].Width = m.width
 			m.vps[i].Height = vh
-			if i == tabStream {
+			if i == tabStream && wasAtBottom && !m.sel.active && !m.sel.hasRange {
 				m.vps[i].GotoBottom()
+			} else if maxOff := max(0, m.vps[i].TotalLineCount()-vh); m.vps[i].YOffset > maxOff {
+				m.vps[i].SetYOffset(maxOff)
 			}
 		}
 	}

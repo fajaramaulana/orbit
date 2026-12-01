@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-01
+
+### Fixed
+- **Watchdog False-Positive on Sequential File Edits & Chunked Reads:** Recognized that `agy --output-format stream-json` omits detailed arguments (`Target`/`Replacement`/`Content`/`StartLine`/`EndLine`) for file tools and emits only `{"Path": "..."}`. Relaxed call thresholds for redacted file-edit (`25` consecutive / `40` total) and file-read (`12` consecutive / `30` total) tools while adding fast failure-loop detection (`4` consecutive failed calls on `KindToolEnd`) and keeping strict limits (`6`/`10`) for `run_command`, search tools, and detailed calls.
+- **Preserve Viewport Scroll Position After Block-Select Copy:** Fixed `layout()` and `refreshStream()` so finishing a text selection and displaying/expiring the `"Copied to clipboard"` toast keeps the viewport right where the text was selected instead of jumping to the bottom.
+
 ## [0.8.2] - 2026-12-01
 
 ### Added
