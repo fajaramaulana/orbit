@@ -779,7 +779,7 @@ func (m *Model) showHotkeys() {
 | Shortcut | Action |
 |---|---|
 | ` + "`Enter`" + ` | Send prompt / queue follow-up while agent is working |
-| ` + "`Alt+Enter` / `Ctrl+J`" + ` | Insert newline in input box |
+| ` + "`Ctrl+J` / `Alt+Enter` / `\\+Enter`" + ` | Insert newline in input box (works in all terminals) |
 | ` + "`Shift+Tab`" + ` | Cycle mode (` + "`LOOP → DIRECT → ASK`" + `) |
 | ` + "`Tab`" + ` | Switch tab (` + "`Stream` / `Plan` / `Diff`" + `), or autocomplete ` + "`/`" + ` / ` + "`@file`" + ` |
 | ` + "`Alt+S`" + ` | Immediate steer (interrupt active turn & send correction from input) |
@@ -792,7 +792,7 @@ func (m *Model) showHotkeys() {
 | ` + "`Ctrl+O`" + ` | Expand / collapse tool & verifier output details |
 | ` + "`↑` / `↓`" + ` | Browse prompt history / navigate popup |
 | ` + "`PgUp` / `PgDn`" + ` | Scroll viewport |
-| ` + "`Ctrl+C`" + ` | Stop active ` + "`agy`" + ` process (process group) or quit when idle |
+| ` + "`Ctrl+C`" + ` | Dismiss popup/selection, stop active ` + "`agy`" + `, clear input, or prompt quit confirmation when idle |
 | ` + "`!cmd` / `!!cmd`" + ` | Run inline shell (` + "`!`" + ` attaches to context, ` + "`!!`" + ` stays local) |`
 	m.add(&block{kind: bkMarkdown, text: md, final: true})
 	m.refreshStream(true)

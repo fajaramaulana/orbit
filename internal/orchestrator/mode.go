@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/fajaramaulana/orbit/internal/prompts"
 	"github.com/fajaramaulana/orbit/internal/runner"
@@ -116,14 +117,34 @@ func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) er
 		e.displayPhase(PhaseIdle)
 		e.emit(PhaseMsg{Phase: PhaseIdle, Title: title})
 
+		// Ensure ASK / DIRECT conversations are persisted in a resumable session
+		// on disk so exiting and running `/resume` or `orbit sessions` restores them.
+		s := e.session()
+		if s == nil {
+			ns, err := NewSession(e.Repo(), prompt, cfg.MaxIter)
+			if err == nil {
+				ns.ExecMode = mode
+				ns.Phase = PhaseIdle
+				ns.Status = StatusActive
+				_ = ns.Save()
+				e.mu.Lock()
+				e.sess = ns
+				e.mu.Unlock()
+				s = ns
+			}
+		}
+
 		var sections []string
 		sections = append(sections, e.repoContext(), LoadRepoConventionsForTask(e.Repo(), prompt), FormatGuardrailsPrompt(cfg.EffectiveGuardrails(e.Repo())), e.pinnedFilesSection(), modeInstr)
-		if s := e.session(); s != nil {
+		if s != nil {
 			if spec := strings.TrimSpace(s.ReadDoc("SPEC.md")); spec != "" {
 				sections = append(sections, "# SPEC.md\n"+runner.TruncateMiddle(spec, capSpec))
 			}
 			if plan := strings.TrimSpace(s.ReadDoc("PLAN.md")); plan != "" {
 				sections = append(sections, "# PLAN.md\n"+runner.TruncateMiddle(plan, capPlan))
+			}
+			if hist := strings.TrimSpace(s.DirectTranscript()); hist != "" {
+				sections = append(sections, "# CONVERSATION HISTORY SO FAR\n"+runner.TruncateMiddle(hist, capTranscript))
 			}
 		}
 		bashCtx := e.consumeBashContexts()
@@ -140,6 +161,13 @@ func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) er
 			conv = e.askConv
 		}
 		e.mu.Unlock()
+		if conv == "" && s != nil {
+			if mode == ModeAsk {
+				conv = s.ConvAsk
+			} else {
+				conv = s.ConvDirect
+			}
+		}
 
 		eff := EffectiveEffort(cfg, role, mode == ModeDirect || cfg.EconomyMode, 0, false)
 		run := agentRun{
@@ -173,6 +201,7 @@ func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) er
 			}
 			e.runLifecycleHook(ctx, HookPostCode, StatusSuccess)
 		}
+		usedModel := firstNonEmptyStr(res.Model, model)
 		if res.ConversationID != "" {
 			e.mu.Lock()
 			if mode == ModeAsk {
@@ -182,7 +211,30 @@ func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) er
 			}
 			e.mu.Unlock()
 		}
-		usedModel := firstNonEmptyStr(res.Model, model)
+		e.update(func(s *Session) {
+			if s.Phase == PhaseIdle && (s.ExecMode == ModeAsk || s.ExecMode == ModeDirect) {
+				s.ExecMode = mode
+				s.Status = StatusActive
+			}
+			if res.ConversationID != "" {
+				if mode == ModeAsk {
+					s.ConvAsk = res.ConversationID
+				} else {
+					s.ConvDirect = res.ConversationID
+				}
+			}
+			s.LastModel = usedModel
+			now := time.Now()
+			s.DirectHistory = append(s.DirectHistory,
+				Message{Role: "user", Text: prompt, At: now},
+				Message{Role: "assistant", Text: strings.TrimSpace(res.Response), At: now},
+			)
+			if len(s.DirectHistory) > 40 {
+				s.DirectHistory = s.DirectHistory[len(s.DirectHistory)-40:]
+			}
+			_ = s.WriteDoc("CHAT.md", s.DirectTranscript())
+			s.AppendTimeline("%s turn model=%s", mode, usedModel)
+		})
 		var turnTele SessionTelemetry
 		turnTele.RecordCall(NormalizeTelemetryRole(role), usedModel, res.Usage, res.Duration, cfg.Caveman)
 		rep := EvaluateTokenEfficiency(turnTele, LoadGlobalStats(), e.efficiencyOptions(mode))

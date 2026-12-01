@@ -1615,3 +1615,76 @@ func TestContextAwareGlobalRulesFiltering(t *testing.T) {
 		t.Fatalf("expected Playwright rule included for web dashboard task:\n%s", webTask)
 	}
 }
+
+func TestAskAndDirectSessionPersistenceAndResume(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ORBIT_HOME", home)
+	t.Setenv("ORBIT_CONFIG", filepath.Join(home, "config.toml"))
+	repoDir := t.TempDir()
+
+	cfg := DefaultConfig()
+	cfg.AgyBin = "/usr/bin/true"
+	cfg.HeavyModel = "heavy-m"
+	cfg.FastModel = "fast-m"
+	cfg.HeavyChain = []string{"heavy-m"}
+	cfg.FastChain = []string{"fast-m"}
+
+	// First orbit instance: run an ASK prompt and exit.
+	e1 := New(repoDir, cfg)
+	e1.runFunc = func(_ context.Context, opts runner.Options, _ func(runner.Event)) (runner.Result, error) {
+		return runner.Result{
+			ConversationID: "conv-ask-persisted",
+			Model:          opts.Model,
+			Status:         "SUCCESS",
+			Response:       "The reward service uses PostgreSQL.",
+			GotResult:      true,
+			Usage:          &runner.Usage{InputTokens: 200, OutputTokens: 50, TotalTokens: 250},
+		}, nil
+	}
+	if err := e1.RunDirectPrompt(ModeAsk, "How does crew reward work?", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !e1.WaitIdle(5 * time.Second) {
+		t.Fatal("ASK turn did not finish")
+	}
+	e1.Shutdown()
+
+	// Second orbit instance (simulating exit + reopen): session must appear in /resume and restore conv_ask.
+	e2 := New(repoDir, cfg)
+	defer e2.Shutdown()
+	sessions := e2.Sessions()
+	if len(sessions) != 1 {
+		t.Fatalf("expected 1 resumable ASK session after restart, got %d", len(sessions))
+	}
+	if sessions[0].ExecMode != ModeAsk || sessions[0].ConvAsk != "conv-ask-persisted" {
+		t.Fatalf("unexpected persisted ASK session: %+v", sessions[0])
+	}
+
+	var followUpOpts runner.Options
+	e2.runFunc = func(_ context.Context, opts runner.Options, _ func(runner.Event)) (runner.Result, error) {
+		followUpOpts = opts
+		return runner.Result{
+			ConversationID: "conv-ask-persisted",
+			Model:          opts.Model,
+			Status:         "SUCCESS",
+			Response:       "Yes, via the rewards table.",
+			GotResult:      true,
+			Usage:          &runner.Usage{InputTokens: 150, OutputTokens: 40, TotalTokens: 190},
+		}, nil
+	}
+	if err := e2.Resume(sessions[0].ID); err != nil {
+		t.Fatalf("Resume ASK session failed: %v", err)
+	}
+	if e2.ExecMode() != ModeAsk {
+		t.Fatalf("expected ExecMode=ASK after Resume, got %s", e2.ExecMode())
+	}
+	if err := e2.RunDirectPrompt(ModeAsk, "Which table stores points?", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !e2.WaitIdle(5 * time.Second) {
+		t.Fatal("follow-up ASK turn did not finish")
+	}
+	if followUpOpts.Conversation != "conv-ask-persisted" {
+		t.Fatalf("expected resumed ASK turn to reuse conversation conv-ask-persisted, got %q", followUpOpts.Conversation)
+	}
+}

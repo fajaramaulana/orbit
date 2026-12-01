@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-01
+
+### Added
+- **Persistent Resumable `ASK` & `DIRECT` Sessions:** `ASK` and `DIRECT` turns now persist `state.json` (`conv_ask`, `conv_direct`, `direct_history`) and `CHAT.md` so exiting `orbit` and running `/resume`, `/tree`, `orbit sessions`, or `F5` retry restores the full Q&A history and continues the same conversation.
+- **Safe `Ctrl+C` Quit Confirmation & TUI UX Polish:** Pressing `Ctrl+C` now steps safely through dismissing popups/selection → stopping active `agy` → clearing non-empty input → displaying an `"Are you sure you want to quit orbit?"` confirmation bar. Also added `\` + `Enter` newline continuation, a `↓ scrolled · Ctrl+End` viewport badge, live elapsed timer in the editor header, and `Esc` selection clearing.
+
+### Fixed
+- **Telemetry Builder Hygiene:** Replaced inefficient string concatenations inside `strings.Builder.WriteString` in `telemetry.go`.
+
 ## [0.8.1] - 2026-12-01
 
 ### Added

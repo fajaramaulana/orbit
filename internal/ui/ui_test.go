@@ -1073,3 +1073,66 @@ func TestMouseDragAutoScrollAndWheelWhileSelectingCopiesFullRange(t *testing.T) 
 		t.Fatalf("expected extracted scrolled selection to span line-00..line-35+, got:\n%s", extracted)
 	}
 }
+
+func TestCtrlCQuitConfirmationBackslashNewlineAndScrollIndicator(t *testing.T) {
+	m := newTestModel(t)
+
+	// 1. Ctrl+C with non-empty input clears input instead of quitting.
+	m.ta.SetValue("draft prompt")
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if m.ta.Value() != "" || m.confirmQuit || cmd != nil {
+		t.Fatalf("expected Ctrl+C to clear input without quitting, val=%q confirmQuit=%v cmd=%v", m.ta.Value(), m.confirmQuit, cmd)
+	}
+
+	// 2. Ctrl+C when idle + empty opens quit confirmation bar instead of quitting.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if !m.confirmQuit || cmd != nil {
+		t.Fatalf("expected confirmQuit=true without immediate quit, confirmQuit=%v cmd=%v", m.confirmQuit, cmd)
+	}
+	if v := m.View(); !strings.Contains(v, "Are you sure you want to quit orbit?") {
+		t.Fatalf("expected quit confirmation bar in view:\n%s", v)
+	}
+
+	// 3. Pressing 'n' cancels quit cleanly.
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	if m.confirmQuit || cmd != nil || m.toastText != "Quit cancelled" {
+		t.Fatalf("expected 'n' to cancel quit, confirmQuit=%v cmd=%v toast=%q", m.confirmQuit, cmd, m.toastText)
+	}
+
+	// 4. Backslash + Enter inserts newline without submitting.
+	beforeBlocks := len(m.blocks)
+	m.ta.SetValue(`first line\`)
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if len(m.blocks) != beforeBlocks {
+		t.Fatalf("expected backslash+Enter not to submit")
+	}
+	if got := m.ta.Value(); got != "first line\n" {
+		t.Fatalf("expected newline inserted after backslash+Enter, got %q", got)
+	}
+	if v := m.View(); !strings.Contains(v, `Ctrl+J / \+Enter newline`) {
+		t.Fatalf("expected newline hint pill while typing:\n%s", v)
+	}
+	m.ta.Reset()
+
+	// 5. Scrolled-up indicator appears when viewport is not at bottom, clears on Ctrl+End.
+	var sb strings.Builder
+	for range 60 {
+		sb.WriteString("scroll line\n")
+	}
+	m.setViewportContent(tabStream, sb.String())
+	m.vps[tabStream].SetYOffset(0)
+	if v := m.View(); !strings.Contains(v, "scrolled · Ctrl+End") {
+		t.Fatalf("expected scrolled-up indicator in view:\n%s", v)
+	}
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlEnd})
+	if v := m.View(); strings.Contains(v, "scrolled · Ctrl+End") {
+		t.Fatalf("expected scrolled-up indicator cleared after Ctrl+End:\n%s", v)
+	}
+
+	// 6. Ctrl+C then 'y' confirms quit and returns tea.Quit.
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
+	if m.confirmQuit || cmd == nil {
+		t.Fatalf("expected 'y' on quit confirmation to return quit cmd")
+	}
+}

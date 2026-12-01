@@ -356,6 +356,15 @@ func (m *Model) renderHint() string {
 
 func (m *Model) renderInput() string {
 	w := max(10, m.width-2)
+	if m.confirmQuit {
+		bar := sWarn.Bold(true).Render("⚠ Are you sure you want to quit orbit?  ") +
+			sKey.Render("y") + " / " + sKey.Render("Ctrl+C") + " Quit   " +
+			sKey.Render("n") + " / " + sKey.Render("Esc") + " Cancel"
+		if m.snap.SessionID != "" {
+			bar += sDim.Render("   (session saved automatically)")
+		}
+		return sApproval.Width(w).Render(truncStr(bar, max(1, w-2)))
+	}
 	switch m.mode {
 	case modeApproval:
 		bar := sWarn.Bold(true).Render("PLAN ready ✦ ") +
@@ -427,10 +436,18 @@ func (m *Model) renderOMPEditorBox(totalW int) string {
 		if m.snap.ActiveRole != "" {
 			lbl = m.snap.ActiveRole + " · " + m.snap.Model
 		}
+		if !m.snap.StartedAt.IsZero() {
+			lbl += " · " + fmtDur(time.Since(m.snap.StartedAt))
+		}
 		topLeft += bStyle.Render(" ") + sInfo.Render(m.spin.View()+" "+lbl)
 	}
 	topLeft += bStyle.Render(" ")
 	topRight := bStyle.Render("─╮")
+	if !m.vps[m.tab].AtBottom() && m.vps[m.tab].TotalLineCount() > m.vps[m.tab].Height {
+		topRight = sWarn.Render(" ↓ scrolled · Ctrl+End ") + bStyle.Render("─╮")
+	} else if m.mode == modePrompt && m.ta.Value() != "" {
+		topRight = sDim.Render(` Ctrl+J / \+Enter newline `) + bStyle.Render("─╮")
+	}
 	topFill := max(0, totalW-lipgloss.Width(topLeft)-lipgloss.Width(topRight))
 	topLine := topLeft + bStyle.Render(strings.Repeat("─", topFill)) + topRight
 

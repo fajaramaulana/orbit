@@ -369,21 +369,21 @@ func buildHeadlessOutcome(
 	status := snap.Status
 	switch exitCode {
 	case ExitOK:
-		if status == "" || status == "idle" {
+		if status == "" || status == "idle" || status == orchestrator.StatusActive {
 			status = orchestrator.StatusSuccess
 		}
 	case ExitRateLimited:
 		if orchestrator.LooksRateLimited(snap.PauseReason) || rateLimited {
 			status = "rate_limited"
-		} else if status == "" || status == "idle" {
+		} else if status == "" || status == "idle" || status == orchestrator.StatusActive {
 			status = orchestrator.StatusPaused
 		}
 	case ExitUnverified:
-		if status == "" || status == "idle" {
+		if status == "" || status == "idle" || status == orchestrator.StatusActive {
 			status = orchestrator.StatusMaxIter
 		}
 	case ExitError:
-		if status == "" || status == "idle" || status == orchestrator.StatusSuccess {
+		if status == "" || status == "idle" || status == orchestrator.StatusActive || status == orchestrator.StatusSuccess {
 			status = "error"
 		}
 	}

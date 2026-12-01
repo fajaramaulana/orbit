@@ -332,11 +332,13 @@ func FormatStatsMarkdownWithReport(sess SessionTelemetry, global GlobalStats, se
 	b.WriteString("### 📊 Token & Cost Telemetry\n\n")
 
 	if sess.Total.Calls > 0 || sess.RTKSavedTokens > 0 {
-		header := "#### Active Session"
+		b.WriteString("#### Active Session")
 		if sessionID != "" {
-			header += " (`" + sessionID + "`)"
+			b.WriteString(" (`")
+			b.WriteString(sessionID)
+			b.WriteString("`)")
 		}
-		b.WriteString(header + "\n\n")
+		b.WriteString("\n\n")
 		writeUsageSummary(&b, sess.Total, sess.RTKSavedTokens, sess.CavemanEstSaved)
 		if sess.Total.Calls > 0 {
 			eff := rep
@@ -353,7 +355,7 @@ func FormatStatsMarkdownWithReport(sess SessionTelemetry, global GlobalStats, se
 		b.WriteString("_No agent calls recorded in the active session yet._\n\n")
 	}
 
-	b.WriteString(fmt.Sprintf("#### Global Lifetime Totals (`%s` · %d sessions)\n\n", StatsPath(), global.SessionsCount()))
+	fmt.Fprintf(&b, "#### Global Lifetime Totals (`%s` · %d sessions)\n\n", StatsPath(), global.SessionsCount())
 	if global.Total.Calls == 0 && global.RTKSavedTokens == 0 {
 		b.WriteString("_No global telemetry recorded yet._\n")
 		return b.String()
@@ -365,15 +367,15 @@ func FormatStatsMarkdownWithReport(sess SessionTelemetry, global GlobalStats, se
 }
 
 func writeEfficiencySubsection(b *strings.Builder, r EfficiencyReport) {
-	line := fmt.Sprintf("- **Efficiency:** %s (**%d/100**)", efficiencyBadge(r.Verdict), r.Score)
+	fmt.Fprintf(b, "- **Efficiency:** %s (**%d/100**)", efficiencyBadge(r.Verdict), r.Score)
 	if r.BaselineAvgTokens > 0 {
 		sign := ""
 		if r.DeltaVsBaselinePct > 0 {
 			sign = "+"
 		}
-		line += fmt.Sprintf(" · vs avg: %s%.1f%% (%d tok)", sign, r.DeltaVsBaselinePct, r.BaselineAvgTokens)
+		fmt.Fprintf(b, " · vs avg: %s%.1f%% (%d tok)", sign, r.DeltaVsBaselinePct, r.BaselineAvgTokens)
 	}
-	b.WriteString(line + "\n")
+	b.WriteByte('\n')
 	if len(r.Reasons) > 0 {
 		fmt.Fprintf(b, "- **Diagnosis:** %s\n", strings.Join(r.Reasons, "; "))
 	}

@@ -29,6 +29,7 @@ var Phases = []Phase{PhaseIdle, PhaseDiscovery, PhasePlan, PhaseCode, PhaseVerif
 
 // Session statuses.
 const (
+	StatusActive      = "active" // ongoing ASK / DIRECT conversation; resumable
 	StatusDiscovery   = "discovery"
 	StatusPlanning    = "planning"
 	StatusAwaitApprov = "awaiting_approval"
@@ -84,6 +85,8 @@ type Session struct {
 	ConvInterviewer string            `json:"conv_interviewer,omitempty"`
 	ConvPlanner     string            `json:"conv_planner,omitempty"`
 	ConvCoder       string            `json:"conv_coder,omitempty"`
+	ConvDirect      string            `json:"conv_direct,omitempty"`
+	ConvAsk         string            `json:"conv_ask,omitempty"`
 	CoderConvIter   int               `json:"coder_conv_iter,omitempty"` // iteration that opened ConvCoder
 	ForceReset      bool              `json:"force_reset,omitempty"`
 	FastFails       int               `json:"fast_fails"`
@@ -97,6 +100,7 @@ type Session struct {
 	Verdict         string            `json:"verdict"`
 	LastModel       string            `json:"last_model,omitempty"`
 	Discovery       []Message         `json:"discovery"`
+	DirectHistory   []Message         `json:"direct_history,omitempty"`
 	PinnedFiles     []string          `json:"pinned_files,omitempty"`
 	Snapshots       []SnapshotMeta    `json:"snapshots,omitempty"`
 	Attempts        []IterAttempt     `json:"attempts,omitempty"`
@@ -215,6 +219,19 @@ func (s *Session) Transcript() string {
 		who := "USER"
 		if m.Role == "assistant" {
 			who = "INTERVIEWER"
+		}
+		fmt.Fprintf(&b, "## %s\n%s\n\n", who, strings.TrimSpace(m.Text))
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// DirectTranscript renders the saved ASK / DIRECT conversation history as markdown.
+func (s *Session) DirectTranscript() string {
+	var b strings.Builder
+	for _, m := range s.DirectHistory {
+		who := "USER"
+		if m.Role == "assistant" {
+			who = "ASSISTANT"
 		}
 		fmt.Fprintf(&b, "## %s\n%s\n\n", who, strings.TrimSpace(m.Text))
 	}

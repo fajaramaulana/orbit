@@ -392,6 +392,8 @@ func (e *Engine) Resume(id string) error {
 	if s.ExecMode != "" {
 		e.execMode = s.ExecMode
 	}
+	e.directConv = s.ConvDirect
+	e.askConv = s.ConvAsk
 	e.pinnedFiles = append([]string(nil), s.PinnedFiles...)
 	if s.Telemetry != nil {
 		e.telemetry = s.Telemetry.Clone()
@@ -440,6 +442,16 @@ func (e *Engine) Resume(id string) error {
 			}
 			return e.planPhase(ctx, "")
 		})
+	case PhaseIdle:
+		if s.ExecMode == ModeAsk || s.ExecMode == ModeDirect {
+			e.displayPhase(PhaseIdle)
+			if t := s.DirectTranscript(); t != "" {
+				e.emit(MarkdownMsg{Body: t})
+			}
+			e.awaitMode(AwaitIdle, fmt.Sprintf("Resumed %s session — continue typing to follow up.", s.ExecMode))
+			return nil
+		}
+		fallthrough
 	default: // DISCOVERY / IDLE
 		e.update(func(s *Session) { s.Status = StatusDiscovery; s.Phase = PhaseDiscovery; s.PauseReason = "" })
 		e.setPhase(PhaseDiscovery, "")
@@ -513,6 +525,24 @@ func (e *Engine) RetryLast() error {
 			})
 			return e.loop(ctx)
 		})
+	case PhaseIdle:
+		if s.ExecMode == ModeAsk || s.ExecMode == ModeDirect {
+			e.mu.Lock()
+			prompt, model := e.lastDirectPrompt, e.lastDirectModel
+			e.mu.Unlock()
+			if prompt == "" {
+				for i := len(s.DirectHistory) - 1; i >= 0; i-- {
+					if s.DirectHistory[i].Role == "user" {
+						prompt = s.DirectHistory[i].Text
+						break
+					}
+				}
+			}
+			if prompt != "" {
+				return e.RunDirectPrompt(s.ExecMode, prompt, model)
+			}
+		}
+		return errors.New("nothing to retry in current phase")
 	default:
 		return errors.New("nothing to retry in current phase")
 	}

@@ -114,6 +114,7 @@ type Model struct {
 	termOut       io.Writer
 	mouseDisabled bool
 	sel           textSelection
+	confirmQuit   bool
 	toastText     string
 	toastUntil    time.Time
 }
@@ -286,6 +287,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // ---- keys ------------------------------------------------------------------
 
 func (m *Model) handleKey(k tea.KeyMsg) (tea.Cmd, bool) {
+	if m.confirmQuit {
+		switch strings.ToLower(k.String()) {
+		case "y", "enter", "ctrl+c":
+			m.confirmQuit = false
+			return m.quit(), true
+		default:
+			m.confirmQuit = false
+			m.setToast("Quit cancelled")
+			return nil, true
+		}
+	}
 	if cmd, handled := m.handleDiffTabKey(k); handled {
 		return cmd, true
 	}
@@ -319,6 +331,18 @@ func (m *Model) handleKey(k tea.KeyMsg) (tea.Cmd, bool) {
 func (m *Model) handleGlobalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 	switch k.String() {
 	case "ctrl+c":
+		if m.diffConfirmRevert != "" {
+			m.diffConfirmRevert = ""
+			return nil, true
+		}
+		if m.vpSearch.active {
+			m.vpSearch = viewportSearch{}
+			return nil, true
+		}
+		if m.histSearch.active {
+			m.histSearch = historySearch{}
+			return nil, true
+		}
 		if m.revertPop.active {
 			m.revertPop.dismissed = m.ta.Value()
 			m.revertPop.active = false
@@ -342,11 +366,22 @@ func (m *Model) handleGlobalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 			m.closeGoalWizard()
 			return nil, true
 		}
+		if m.sel.hasRange {
+			m.sel = textSelection{}
+			return nil, true
+		}
 		if m.eng.Interrupt() {
 			m.addInfo(orchestrator.LWarn, "■ Stopping agy process (process group)…")
 			return nil, true
 		}
-		return m.quit(), true
+		if strings.TrimSpace(m.ta.Value()) != "" {
+			m.ta.Reset()
+			m.ta.SetHeight(1)
+			m.setToast("Input cleared — press Ctrl+C again to quit")
+			return nil, true
+		}
+		m.confirmQuit = true
+		return nil, true
 	case "shift+tab":
 		if m.mode == modePicker || m.mode == modeGoalWizard {
 			return nil, true
@@ -601,7 +636,13 @@ func (m *Model) handleDiscoveryKey(k tea.KeyMsg) (tea.Cmd, bool) {
 func (m *Model) handlePromptKey(k tea.KeyMsg) (tea.Cmd, bool) {
 	switch k.String() {
 	case "enter":
-		text := strings.TrimSpace(m.ta.Value())
+		raw := m.ta.Value()
+		if strings.HasSuffix(raw, "\\") {
+			m.ta.SetValue(raw[:len(raw)-1] + "\n")
+			m.ta.CursorEnd()
+			return nil, true
+		}
+		text := strings.TrimSpace(raw)
 		if text == "" {
 			return nil, true
 		}
@@ -629,6 +670,10 @@ func (m *Model) handlePromptKey(k tea.KeyMsg) (tea.Cmd, bool) {
 			return nil, true
 		}
 	case "esc":
+		if m.sel.hasRange {
+			m.sel = textSelection{}
+			return nil, true
+		}
 		if m.ta.Value() != "" {
 			m.ta.Reset()
 			return nil, true

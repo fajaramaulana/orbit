@@ -67,6 +67,7 @@ func (e *Engine) ForkSession(name string) (*Session, error) {
 	dst.ConvCoder = ""
 	dst.ForceReset = true
 	dst.Discovery = slices.Clone(src.Discovery)
+	dst.DirectHistory = slices.Clone(src.DirectHistory)
 	dst.PinnedFiles = slices.Clone(src.PinnedFiles)
 	dst.Snapshots = slices.Clone(src.Snapshots)
 	dst.Attempts = slices.Clone(src.Attempts)
@@ -75,7 +76,7 @@ func (e *Engine) ForkSession(name string) (*Session, error) {
 	if err := os.MkdirAll(filepath.Join(dst.dir, "logs"), 0o755); err != nil {
 		return nil, fmt.Errorf("create fork directory: %w", err)
 	}
-	for _, doc := range []string{"GOAL.md", "SPEC.md", "PLAN.md", "COMPACT.md", "DISCOVERY.md", "SUMMARY.md"} {
+	for _, doc := range []string{"GOAL.md", "SPEC.md", "PLAN.md", "COMPACT.md", "DISCOVERY.md", "CHAT.md", "SUMMARY.md"} {
 		if body := src.ReadDoc(doc); body != "" {
 			if err := dst.WriteDoc(doc, body); err != nil {
 				return nil, fmt.Errorf("copy %s: %w", doc, err)
