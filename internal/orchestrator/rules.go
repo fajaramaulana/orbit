@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"orbit/internal/runner"
@@ -32,18 +33,18 @@ func LoadRepoRules(r RepoInfo) string {
 	if txt == "" {
 		return ""
 	}
-	return "# ATURAN KOREKSI PER-REPO (/remember)\n" + runner.TruncateMiddle(txt, 12*1024)
+	return "# PER-REPO CORRECTION RULES (/remember)\n" + runner.TruncateMiddle(txt, 12*1024)
 }
 
 // AddRepoRule appends a persistent correction rule for the repository.
 func AddRepoRule(r RepoInfo, rule string) error {
 	rule = strings.TrimSpace(rule)
 	if rule == "" {
-		return errors.New("aturan kosong")
+		return errors.New("empty rule")
 	}
 	p := RepoRulesPath(r)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return fmt.Errorf("buat direktori rules: %w", err)
+		return fmt.Errorf("create rules directory: %w", err)
 	}
 	existing, _ := os.ReadFile(p)
 	var b strings.Builder
@@ -70,6 +71,203 @@ func ClearRepoRules(r RepoInfo) error {
 	return err
 }
 
+type localRuleEntry struct {
+	label string
+	body  string
+}
+
+// discoverGlobalRules finds user-level rule files on the local machine:
+//   - ~/.config/orbit/rules/global.md and global-*.md
+//   - ~/.gemini/GEMINI.md
+//   - ~/.claude/CLAUDE.md
+//   - ~/.codex/AGENTS.md
+//   - ~/.agents/rules/*.md
+//   - ~/.cursor/rules/*.mdc and *.md (only rules with alwaysApply: true or no globs/alwaysApply restriction)
+func discoverGlobalRules() []localRuleEntry {
+	if os.Getenv("ORBIT_NO_GLOBAL_RULES") == "1" {
+		return nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return nil
+	}
+
+	var out []localRuleEntry
+	seen := map[string]bool{}
+	addFile := func(p string, checkFrontmatter bool) {
+		clean := filepath.Clean(p)
+		if seen[clean] {
+			return
+		}
+		seen[clean] = true
+		b, err := os.ReadFile(clean)
+		if err != nil {
+			return
+		}
+		raw := strings.TrimSpace(string(b))
+		if raw == "" {
+			return
+		}
+		body := raw
+		if checkFrontmatter {
+			ok, stripped := parseRuleFrontmatter(raw)
+			if !ok {
+				return
+			}
+			body = stripped
+		}
+		if body == "" {
+			return
+		}
+		label := clean
+		if strings.HasPrefix(clean, home+string(filepath.Separator)) {
+			label = "~" + clean[len(home):]
+		}
+		out = append(out, localRuleEntry{
+			label: label,
+			body:  runner.TruncateMiddle(body, 8*1024),
+		})
+	}
+
+	// 1. Orbit global rules (~/.config/orbit/rules/global.md, global-*.md)
+	if rulesDir := RulesDir(); rulesDir != "" {
+		addFile(filepath.Join(rulesDir, "global.md"), false)
+		if ents, err := os.ReadDir(rulesDir); err == nil {
+			var names []string
+			for _, ent := range ents {
+				if ent.IsDir() {
+					continue
+				}
+				n := ent.Name()
+				if strings.HasPrefix(n, "global-") && strings.HasSuffix(strings.ToLower(n), ".md") {
+					names = append(names, n)
+				}
+			}
+			sort.Strings(names)
+			for _, n := range names {
+				addFile(filepath.Join(rulesDir, n), false)
+			}
+		}
+	}
+
+	// 2. Standard single-file global instruction files across local AI CLIs
+	for _, rel := range []string{
+		filepath.Join(".gemini", "GEMINI.md"),
+		filepath.Join(".claude", "CLAUDE.md"),
+		filepath.Join(".codex", "AGENTS.md"),
+	} {
+		addFile(filepath.Join(home, rel), false)
+	}
+
+	// 3. Directory-based local rules (~/.agents/rules/*.md, ~/.cursor/rules/*.{mdc,md})
+	scanRuleDir := func(dir string, checkFrontmatter bool) {
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		var names []string
+		for _, ent := range ents {
+			if ent.IsDir() {
+				continue
+			}
+			low := strings.ToLower(ent.Name())
+			if strings.HasSuffix(low, ".md") || strings.HasSuffix(low, ".mdc") {
+				names = append(names, ent.Name())
+			}
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			addFile(filepath.Join(dir, n), checkFrontmatter)
+		}
+	}
+	scanRuleDir(filepath.Join(home, ".agents", "rules"), true)
+	scanRuleDir(filepath.Join(home, ".cursor", "rules"), true)
+
+	return out
+}
+
+// parseRuleFrontmatter inspects optional YAML frontmatter (`--- ... ---`) in
+// .mdc/.md rule files. It returns apply=true if the rule should always apply
+// (alwaysApply: true, or no alwaysApply/globs restriction), along with the
+// markdown body stripped of frontmatter.
+func parseRuleFrontmatter(raw string) (apply bool, body string) {
+	if !strings.HasPrefix(raw, "---") {
+		return true, raw
+	}
+	rest := strings.TrimPrefix(raw, "---")
+	if !strings.HasPrefix(rest, "\n") && !strings.HasPrefix(rest, "\r\n") {
+		return true, raw
+	}
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	endIdx := -1
+	for i := 1; i < len(lines); i++ {
+		if strings.TrimSpace(lines[i]) == "---" {
+			endIdx = i
+			break
+		}
+	}
+	if endIdx < 0 {
+		return true, raw
+	}
+
+	hasAlwaysApply := false
+	alwaysApply := false
+	hasGlobs := false
+	for _, ln := range lines[1:endIdx] {
+		k, v, ok := strings.Cut(ln, ":")
+		if !ok {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(k))
+		val := strings.Trim(strings.TrimSpace(v), `"'`)
+		switch key {
+		case "alwaysapply":
+			hasAlwaysApply = true
+			alwaysApply = strings.EqualFold(val, "true")
+		case "globs":
+			if val != "" && val != "[]" {
+				hasGlobs = true
+			}
+		}
+	}
+	if hasAlwaysApply && !alwaysApply {
+		return false, ""
+	}
+	if !hasAlwaysApply && hasGlobs {
+		return false, ""
+	}
+	return true, strings.TrimSpace(strings.Join(lines[endIdx+1:], "\n"))
+}
+
+// GlobalRuleFiles returns the display labels of auto-discovered local user
+// rule files (e.g. ~/.cursor/rules/00-caveman-style.mdc).
+func GlobalRuleFiles() []string {
+	entries := discoverGlobalRules()
+	if len(entries) == 0 {
+		return nil
+	}
+	labels := make([]string, 0, len(entries))
+	for _, e := range entries {
+		labels = append(labels, e.label)
+	}
+	return labels
+}
+
+// LoadGlobalRules reads user-level local rules from standard directories on
+// the machine so every Orbit session automatically honors local preferences.
+func LoadGlobalRules() string {
+	entries := discoverGlobalRules()
+	if len(entries) == 0 {
+		return ""
+	}
+	var sections []string
+	for _, e := range entries {
+		sections = append(sections, "### "+e.label+"\n"+e.body)
+	}
+	combined := strings.Join(sections, "\n\n")
+	return "# LOCAL USER RULES (auto-loaded)\n" + runner.TruncateMiddle(combined, 24*1024)
+}
+
 // ExpandContextMentions appends live context blocks for smart mentions
 // (@diff, @staged, @verify) found in prompt, applying RTK compression when enabled.
 func (e *Engine) ExpandContextMentions(prompt string) string {
@@ -79,17 +277,17 @@ func (e *Engine) ExpandContextMentions(prompt string) string {
 	if mentionDiffRe.MatchString(prompt) {
 		if d := strings.TrimSpace(GitDiff(repo.Cwd)); d != "" {
 			d = e.compressIfEnabled("git diff", d)
-			extra = append(extra, "# KONTEKS @diff (working tree)\n```diff\n"+runner.TruncateMiddle(d, 24*1024)+"\n```")
+			extra = append(extra, "# CONTEXT @diff (working tree)\n```diff\n"+runner.TruncateMiddle(d, 24*1024)+"\n```")
 		} else {
-			extra = append(extra, "# KONTEKS @diff\n(tidak ada diff pada working tree)")
+			extra = append(extra, "# CONTEXT @diff\n(no working tree diff)")
 		}
 	}
 	if mentionStagedRe.MatchString(prompt) {
 		if out, err := gitOut(repo.Cwd, "diff", "--cached"); err == nil && strings.TrimSpace(out) != "" {
 			out = e.compressIfEnabled("git diff --cached", out)
-			extra = append(extra, "# KONTEKS @staged (git diff --cached)\n```diff\n"+runner.TruncateMiddle(out, 24*1024)+"\n```")
+			extra = append(extra, "# CONTEXT @staged (git diff --cached)\n```diff\n"+runner.TruncateMiddle(out, 24*1024)+"\n```")
 		} else {
-			extra = append(extra, "# KONTEKS @staged\n(tidak ada perubahan staged)")
+			extra = append(extra, "# CONTEXT @staged\n(no staged changes)")
 		}
 	}
 	if mentionVerifyRe.MatchString(prompt) {
@@ -98,9 +296,9 @@ func (e *Engine) ExpandContextMentions(prompt string) string {
 		e.mu.Unlock()
 		if vout != "" {
 			vout = e.compressIfEnabled("verify", vout)
-			extra = append(extra, "# KONTEKS @verify (hasil verifikasi terakhir)\n```\n"+runner.TruncateMiddle(vout, 12*1024)+"\n```")
+			extra = append(extra, "# CONTEXT @verify (last verification output)\n```\n"+runner.TruncateMiddle(vout, 12*1024)+"\n```")
 		} else {
-			extra = append(extra, "# KONTEKS @verify\n(belum ada hasil verifikasi pada sesi ini)")
+			extra = append(extra, "# CONTEXT @verify\n(no verification result in this session yet)")
 		}
 	}
 	if len(extra) == 0 {

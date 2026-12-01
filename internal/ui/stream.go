@@ -294,7 +294,7 @@ func (m *Model) refreshPlan() {
 	w := m.contentWidth()
 	var body string
 	if strings.TrimSpace(m.goalDoc) == "" && strings.TrimSpace(m.spec) == "" && strings.TrimSpace(m.plan) == "" {
-		body = "\n" + sDim.Render("  Belum ada GOAL.md / SPEC.md / PLAN.md untuk sesi ini.\n  Kirim task biasa atau /guided-goal untuk menyusun kontrak GOAL & PLAN.")
+		body = "\n" + sDim.Render("  No GOAL.md / SPEC.md / PLAN.md for this session yet.\n  Send a task prompt or run /guided-goal to build a GOAL & PLAN contract.")
 	} else {
 		var sections []string
 		for _, doc := range []string{m.goalDoc, m.plan, m.spec} {
@@ -316,7 +316,7 @@ func (m *Model) refreshDiffView() {
 	w := m.contentWidth()
 	var sb strings.Builder
 	sb.WriteString(sAccent.Render("  git diff --stat"))
-	sb.WriteString(sDim.Render("  (live · refresh tiap 2 detik)"))
+	sb.WriteString(sDim.Render("  (live · refreshes every 2s)"))
 	sb.WriteByte('\n')
 	for ln := range strings.SplitSeq(m.diffStat, "\n") {
 		sb.WriteString("  ")
@@ -325,7 +325,7 @@ func (m *Model) refreshDiffView() {
 	}
 	sb.WriteByte('\n')
 	if strings.TrimSpace(m.diff) == "" {
-		sb.WriteString(sDim.Render("  (tidak ada diff terhadap HEAD)"))
+		sb.WriteString(sDim.Render("  (no diff against HEAD)"))
 	}
 	for ln := range strings.SplitSeq(m.diff, "\n") {
 		ln = expandTabs(ln)

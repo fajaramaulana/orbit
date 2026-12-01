@@ -107,9 +107,9 @@ func (m *Model) handleBashInlineResult(msg bashInlineResultMsg) {
 	})
 	if msg.attach {
 		m.eng.AddBashContext(msg.cmd, fmt.Sprintf("[exit %d]\n%s", msg.exitCode, outText))
-		m.addInfo(orchestrator.LDim, fmt.Sprintf("📎 Output `!%s` (exit %d) dilampirkan ke prompt berikutnya.", msg.cmd, msg.exitCode))
+		m.addInfo(orchestrator.LDim, fmt.Sprintf("📎 Output of `!%s` (exit %d) attached to next prompt.", msg.cmd, msg.exitCode))
 	} else {
-		m.addInfo(orchestrator.LDim, fmt.Sprintf("💻 `!!%s` selesai (exit %d, lokal saja).", msg.cmd, msg.exitCode))
+		m.addInfo(orchestrator.LDim, fmt.Sprintf("💻 `!!%s` finished (exit %d, local only).", msg.cmd, msg.exitCode))
 	}
 	m.refreshStream(true)
 }

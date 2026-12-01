@@ -29,13 +29,13 @@ func ExtractCopyTarget(resp, mode string) (content string, kind string) {
 		return "", ""
 	}
 	if strings.EqualFold(strings.TrimSpace(mode), "all") {
-		return trimmed, "respons penuh"
+		return trimmed, "full response"
 	}
 	matches := fencedCodeRe.FindAllStringSubmatch(trimmed, -1)
 	if len(matches) > 0 {
-		return strings.TrimRight(matches[len(matches)-1][1], "\n"), "blok kode terakhir"
+		return strings.TrimRight(matches[len(matches)-1][1], "\n"), "last code block"
 	}
-	return trimmed, "respons terakhir"
+	return trimmed, "last response"
 }
 
 // BuildOSC52 returns an OSC 52 clipboard escape sequence (wrapped for tmux
@@ -66,23 +66,23 @@ func copyToSystemClipboard(text string) (string, error) {
 			return args[0], nil
 		}
 	}
-	return "", errors.New("wl-copy/xclip/xsel tidak tersedia")
+	return "", errors.New("wl-copy/xclip/xsel unavailable")
 }
 
 func (m *Model) copyLastResponse(arg string) {
 	text, kind := ExtractCopyTarget(m.lastAgentText, arg)
 	if text == "" {
-		m.addInfo(orchestrator.LWarn, "Belum ada respons AI untuk disalin.")
+		m.addInfo(orchestrator.LWarn, "No AI response to copy yet.")
 		return
 	}
 	inTmux := os.Getenv("TMUX") != ""
 	emitTerminalSeq(m.termOut, BuildOSC52(text, inTmux))
 	tool, err := copyToSystemClipboard(text)
 	if err == nil {
-		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Disalin %s (%d byte) via %s + OSC 52.", kind, len(text), tool))
+		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Copied %s (%d bytes) via %s + OSC 52.", kind, len(text), tool))
 		return
 	}
-	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Dikirim %s (%d byte) via OSC 52 (clipboard lokal: %v).", kind, len(text), err))
+	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Sent %s (%d bytes) via OSC 52 (local clipboard: %v).", kind, len(text), err))
 }
 
 // readClipboardImage checks Linux clipboard utilities for image/png data.
@@ -140,11 +140,11 @@ func (m *Model) pasteClipboard() {
 	if img, ok := readClipboardImage(); ok {
 		path, err := m.eng.SaveAttachment(".png", img)
 		if err != nil {
-			m.addInfo(orchestrator.LError, "✗ Gagal menyimpan gambar clipboard: "+err.Error())
+			m.addInfo(orchestrator.LError, "✗ Failed to save clipboard image: "+err.Error())
 			return
 		}
 		m.ta.InsertString("@" + path + " ")
-		m.addInfo(orchestrator.LInfo, "🖼  Gambar clipboard disimpan → "+path)
+		m.addInfo(orchestrator.LInfo, "🖼  Clipboard image saved → "+path)
 		return
 	}
 	if txt, ok := readClipboardText(); ok {
@@ -152,7 +152,7 @@ func (m *Model) pasteClipboard() {
 		m.updateAtPopup()
 		return
 	}
-	m.addInfo(orchestrator.LDim, "Clipboard kosong atau wl-paste/xclip tidak tersedia.")
+	m.addInfo(orchestrator.LDim, "Clipboard is empty or wl-paste/xclip is unavailable.")
 }
 
 func defaultTermOut() io.Writer { return os.Stdout }

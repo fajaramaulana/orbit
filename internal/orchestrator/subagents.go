@@ -102,7 +102,7 @@ func (e *Engine) AgentsSnapshot() []AgentActivity {
 func (e *Engine) RunSubagent(roleName, modelOverride, task string) error {
 	task = strings.TrimSpace(task)
 	if task == "" {
-		return errors.New("pemakaian: /subagent [research|review|coder] [--model <id>] <task>")
+		return errors.New("usage: /subagent [research|review|coder] [--model <id>] <task>")
 	}
 	roleLow := strings.ToLower(strings.TrimSpace(roleName))
 	if roleLow == "" {
@@ -113,19 +113,19 @@ func (e *Engine) RunSubagent(roleName, modelOverride, task string) error {
 		agyMode := cfg.ReadOnlyMode
 		model := cfg.HeavyModel
 		chain := cfg.EffectiveHeavyChain()
-		rolePrompt := "# SUBAGENT ROLE: RESEARCH (READ-ONLY)\nInspeksi codebase secara presisi untuk menjawab tugas ini. DILARANG mengubah file."
+		rolePrompt := "# SUBAGENT ROLE: RESEARCH (READ-ONLY)\nInspect the codebase precisely to answer this task. NEVER modify files."
 
 		switch roleLow {
 		case "coder", "edit":
 			agyMode = cfg.CoderMode
 			model = cfg.FastModel
 			chain = cfg.EffectiveFastChain()
-			rolePrompt = "# SUBAGENT ROLE: CODER\nKerjakan perubahan kode yang diminta secara presisi tanpa commit."
+			rolePrompt = "# SUBAGENT ROLE: CODER\nImplement the requested code changes precisely without committing."
 		case "review", "reviewer", "security":
 			agyMode = cfg.ReadOnlyMode
 			model = cfg.HeavyModel
 			chain = cfg.EffectiveHeavyChain()
-			rolePrompt = "# SUBAGENT ROLE: " + strings.ToUpper(roleLow) + " (READ-ONLY)\nAudit kode & temukan bug, risiko keamanan, atau regresi. DILARANG mengubah file."
+			rolePrompt = "# SUBAGENT ROLE: " + strings.ToUpper(roleLow) + " (READ-ONLY)\nAudit the code and identify bugs, security risks, or regressions. NEVER modify files."
 		}
 		if strings.TrimSpace(modelOverride) != "" {
 			model = strings.TrimSpace(modelOverride)
@@ -135,7 +135,7 @@ func (e *Engine) RunSubagent(roleName, modelOverride, task string) error {
 		e.emit(PhaseMsg{Phase: PhaseIdle, Title: fmt.Sprintf("🤖 SUBAGENT (%s) · %s", roleLow, model)})
 		expanded := e.ExpandContextMentions(task)
 		full := prompts.Compose(prompts.Quick, e.repoContext(), LoadRepoConventions(e.Repo()),
-			e.pinnedFilesSection(), e.consumeBashContexts(), rolePrompt, "# TUGAS SUBAGENT\n"+expanded)
+			e.pinnedFilesSection(), e.consumeBashContexts(), rolePrompt, "# SUBAGENT TASK\n"+expanded)
 
 		res, err := e.runAgent(ctx, agentRun{
 			role:       prompts.Quick,
@@ -152,7 +152,7 @@ func (e *Engine) RunSubagent(roleName, modelOverride, task string) error {
 			return err
 		}
 		if res.Response != "" {
-			e.info(LSuccess, "✓ Subagent %s (%s) selesai.", roleLow, firstNonEmptyStr(res.Model, model))
+			e.info(LSuccess, "✓ Subagent %s (%s) finished.", roleLow, firstNonEmptyStr(res.Model, model))
 		}
 		e.awaitMode(e.currentAwait(), "")
 		return nil
@@ -169,7 +169,7 @@ func (e *Engine) RunParallelSubagents(tasks []string) error {
 		}
 	}
 	if len(clean) < 2 {
-		return errors.New("pemakaian: /parallel <tugas 1> ;; <tugas 2> [;; <tugas 3>...]")
+		return errors.New("usage: /parallel <task 1> ;; <task 2> [;; <task 3>...]")
 	}
 	if len(clean) > 6 {
 		clean = clean[:6]
@@ -177,7 +177,7 @@ func (e *Engine) RunParallelSubagents(tasks []string) error {
 
 	return e.startJob(fmt.Sprintf("parallel(%d)", len(clean)), func(ctx context.Context) error {
 		cfg := e.Config()
-		e.emit(PhaseMsg{Phase: PhaseIdle, Title: fmt.Sprintf("⚡ PARALLEL SUBAGENTS (%d worker · %s)", len(clean), cfg.FastModel)})
+		e.emit(PhaseMsg{Phase: PhaseIdle, Title: fmt.Sprintf("⚡ PARALLEL SUBAGENTS (%d workers · %s)", len(clean), cfg.FastModel)})
 
 		type workerResult struct {
 			idx   int
@@ -208,8 +208,8 @@ func (e *Engine) RunParallelSubagents(tasks []string) error {
 					chain = cfg.EffectiveHeavyChain()
 				}
 				full := prompts.Compose(prompts.Quick, repoCtx, convCtx, pinCtx,
-					"# SUBAGENT ROLE: PARALLEL RESEARCH (READ-ONLY)\nFokus penuh hanya pada sub-tugas berikut. DILARANG mengubah file. Berikan ringkasan tajam & actionable.",
-					"# SUB-TUGAS\n"+e.ExpandContextMentions(tsk))
+					"# SUBAGENT ROLE: PARALLEL RESEARCH (READ-ONLY)\nFocus strictly on the sub-task below. NEVER modify files. Provide a sharp, actionable summary.",
+					"# SUB-TASK\n"+e.ExpandContextMentions(tsk))
 				res, err := e.runAgentOnce(ctx, agentRun{
 					role:       prompts.Quick,
 					agentName:  name,
@@ -238,7 +238,7 @@ func (e *Engine) RunParallelSubagents(tasks []string) error {
 		}
 
 		var report strings.Builder
-		fmt.Fprintf(&report, "## ⚡ Hasil Parallel Subagents (%d worker)\n\n", len(results))
+		fmt.Fprintf(&report, "## ⚡ Parallel Subagents Result (%d workers)\n\n", len(results))
 		okCount := 0
 		for _, r := range results {
 			status := "✓"
@@ -256,7 +256,7 @@ func (e *Engine) RunParallelSubagents(tasks []string) error {
 			}
 		}
 		e.emit(MarkdownMsg{Body: report.String()})
-		e.info(LSuccess, "✓ Parallel selesai: %d/%d subagent berhasil.", okCount, len(results))
+		e.info(LSuccess, "✓ Parallel complete: %d/%d subagents succeeded.", okCount, len(results))
 		e.awaitMode(e.currentAwait(), "")
 		return nil
 	})

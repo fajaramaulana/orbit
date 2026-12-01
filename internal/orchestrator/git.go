@@ -43,7 +43,7 @@ func GitDiffStat(dir string) string {
 	}
 	s := strings.TrimSpace(b.String())
 	if s == "" {
-		return "(tidak ada perubahan)"
+		return "(no changes)"
 	}
 	return s
 }
@@ -93,13 +93,13 @@ func UntrackedContents(dir string, maxTotal int) string {
 	var b strings.Builder
 	for _, f := range Untracked(dir) {
 		if b.Len() >= maxTotal {
-			b.WriteString("\n…(file lain dipotong; baca langsung dari repo)\n")
+			b.WriteString("\n…(remaining files truncated; inspect directly in repo)\n")
 			break
 		}
 		p := filepath.Join(dir, f)
 		st, err := os.Stat(p)
 		if err != nil || st.IsDir() || st.Size() > 64*1024 {
-			fmt.Fprintf(&b, "\n### %s (dilewati: terlalu besar/bukan file)\n", f)
+			fmt.Fprintf(&b, "\n### %s (skipped: too large or not a file)\n", f)
 			continue
 		}
 		data, err := os.ReadFile(p)
@@ -117,7 +117,7 @@ func UntrackedContents(dir string, maxTotal int) string {
 func CreateGitSnapshot(repoRoot string, iter int) (hash string, retErr error) {
 	gitDir, err := gitOut(repoRoot, "rev-parse", "--git-dir")
 	if err != nil || gitDir == "" {
-		return "", fmt.Errorf("bukan repo git: %w", err)
+		return "", fmt.Errorf("not a git repository: %w", err)
 	}
 	if !filepath.IsAbs(gitDir) {
 		gitDir = filepath.Join(repoRoot, gitDir)
@@ -172,16 +172,16 @@ func CreateGitSnapshot(repoRoot string, iter int) (hash string, retErr error) {
 // snapshot commit hash without modifying HEAD or git log.
 func RestoreGitSnapshot(repoRoot, hash string) error {
 	if hash == "" {
-		return fmt.Errorf("hash snapshot kosong")
+		return fmt.Errorf("snapshot hash is empty")
 	}
 	typ, err := gitOut(repoRoot, "cat-file", "-t", hash)
 	if err != nil || typ != "commit" {
-		return fmt.Errorf("snapshot %s tidak valid: %v", hash, err)
+		return fmt.Errorf("invalid snapshot %s: %v", hash, err)
 	}
 
 	snapFilesOut, err := gitOutRaw(repoRoot, nil, "ls-tree", "-r", "--name-only", "-z", hash)
 	if err != nil {
-		return fmt.Errorf("gagal membaca tree snapshot: %w", err)
+		return fmt.Errorf("failed to read snapshot tree: %w", err)
 	}
 	snapSet := map[string]bool{}
 	for _, f := range splitNull(snapFilesOut) {
@@ -201,7 +201,7 @@ func RestoreGitSnapshot(repoRoot, hash string) error {
 
 	if len(snapSet) > 0 {
 		if _, err := gitOut(repoRoot, "restore", "--source="+hash, "--worktree", "--", "."); err != nil {
-			return fmt.Errorf("gagal restore snapshot %s: %w", hash, err)
+			return fmt.Errorf("failed to restore snapshot %s: %w", hash, err)
 		}
 	}
 	return nil

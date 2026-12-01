@@ -21,7 +21,7 @@ type MCPServer struct {
 // RunMCP invokes `agy mcp <args...>` via the official CLI binary.
 func RunMCP(ctx context.Context, binary string, args ...string) (string, error) {
 	if len(args) == 0 {
-		return "", errors.New("subcommand mcp kosong")
+		return "", errors.New("empty mcp subcommand")
 	}
 	if binary == "" {
 		var err error

@@ -68,9 +68,9 @@ func (p *picker) handleKey(m *Model, k tea.KeyMsg) tea.Cmd {
 func (p *picker) view(w int) string {
 	var b strings.Builder
 	b.WriteString(sSel.Render(p.title))
-	hint := "   ↑/↓ pilih · Enter OK · Esc batal"
+	hint := "   ↑/↓ select · Enter OK · Esc cancel"
 	if p.onDelete != nil {
-		hint = "   ↑/↓ pilih · Enter OK · d hapus · Esc batal"
+		hint = "   ↑/↓ select · Enter OK · d delete · Esc cancel"
 	}
 	b.WriteString(sDim.Render(hint))
 	b.WriteByte('\n')
@@ -113,7 +113,7 @@ func (m *Model) closePicker() {
 func (m *Model) openResumePicker() {
 	list := m.eng.Sessions()
 	if len(list) == 0 {
-		m.addInfo(orchestrator.LInfo, "Tidak ada sesi yang bisa dilanjutkan untuk repo ini.")
+		m.addInfo(orchestrator.LInfo, "No resumable sessions found for this repo.")
 		return
 	}
 	var items []pickItem
@@ -125,7 +125,7 @@ func (m *Model) openResumePicker() {
 		})
 	}
 	m.openPicker(&picker{
-		title: "↻ Lanjutkan sesi",
+		title: "↻ Resume session",
 		items: items,
 		onSelect: func(m *Model, it pickItem) tea.Cmd {
 			if err := m.eng.Resume(it.value); err != nil {
@@ -137,7 +137,7 @@ func (m *Model) openResumePicker() {
 			if err := m.eng.DeleteSession(it.value); err != nil {
 				m.addInfo(orchestrator.LError, "✗ "+err.Error())
 			} else {
-				m.addInfo(orchestrator.LSuccess, "✓ Sesi "+it.value+" dihapus.")
+				m.addInfo(orchestrator.LSuccess, "✓ Deleted session "+it.value+".")
 			}
 			return nil
 		},
@@ -147,7 +147,7 @@ func (m *Model) openResumePicker() {
 func (m *Model) openTreePicker() {
 	all := m.eng.AllSessions()
 	if len(all) == 0 {
-		m.addInfo(orchestrator.LInfo, "Belum ada sesi tersimpan untuk repo ini.")
+		m.addInfo(orchestrator.LInfo, "No saved sessions for this repo yet.")
 		return
 	}
 	nodes := orchestrator.BuildSessionTree(all)
@@ -177,7 +177,7 @@ func (m *Model) openTreePicker() {
 		})
 	}
 	m.openPicker(&picker{
-		title: "🌳 Hierarki Sesi (parent -> fork)",
+		title: "🌳 Session Hierarchy (parent -> fork)",
 		items: items,
 		onSelect: func(m *Model, it pickItem) tea.Cmd {
 			if err := m.eng.Resume(it.value); err != nil {
@@ -189,7 +189,7 @@ func (m *Model) openTreePicker() {
 			if err := m.eng.DeleteSession(it.value); err != nil {
 				m.addInfo(orchestrator.LError, "✗ "+err.Error())
 			} else {
-				m.addInfo(orchestrator.LSuccess, "✓ Sesi "+it.value+" dihapus.")
+				m.addInfo(orchestrator.LSuccess, "✓ Deleted session "+it.value+".")
 			}
 			return nil
 		},
@@ -199,7 +199,7 @@ func (m *Model) openTreePicker() {
 func (m *Model) openRewindPicker() {
 	snaps := m.eng.Snapshots()
 	if len(snaps) == 0 {
-		m.addInfo(orchestrator.LInfo, "Belum ada snapshot git pada sesi ini.")
+		m.addInfo(orchestrator.LInfo, "No git snapshots in this session yet.")
 		return
 	}
 	var items []pickItem
@@ -210,13 +210,13 @@ func (m *Model) openRewindPicker() {
 			shortHash = shortHash[:8]
 		}
 		items = append(items, pickItem{
-			label: fmt.Sprintf("Iterasi %d  (%s · %s)", sn.Iter, shortHash, sn.CreatedAt.Format("15:04:05")),
+			label: fmt.Sprintf("Iteration %d  (%s · %s)", sn.Iter, shortHash, sn.CreatedAt.Format("15:04:05")),
 			desc:  oneLine(sn.DiffStat),
 			value: strconv.Itoa(sn.Iter),
 		})
 	}
 	m.openPicker(&picker{
-		title: "↺ Rewind working tree ke snapshot pra-iterasi",
+		title: "↺ Rewind working tree to pre-iteration snapshot",
 		items: items,
 		onSelect: func(m *Model, it pickItem) tea.Cmd {
 			iter, _ := strconv.Atoi(it.value)
@@ -230,11 +230,11 @@ func (m *Model) openRewindPicker() {
 
 func (m *Model) openModelPicker(msg modelsMsg) {
 	if msg.err != nil || len(msg.models) == 0 {
-		e := "tidak ada model"
+		e := "no models found"
 		if msg.err != nil {
 			e = msg.err.Error()
 		}
-		m.addInfo(orchestrator.LError, "✗ gagal membaca `agy models`: "+e+" — gunakan /model <heavy> <fast>")
+		m.addInfo(orchestrator.LError, "✗ failed to read `agy models`: "+e+" — use /model <heavy> <fast>")
 		return
 	}
 	cfg := m.eng.Config()
@@ -243,7 +243,7 @@ func (m *Model) openModelPicker(msg modelsMsg) {
 		for _, md := range msg.models {
 			desc := md[1]
 			if md[0] == current {
-				desc += "  (aktif)"
+				desc += "  (active)"
 			}
 			items = append(items, pickItem{label: md[0], desc: desc, value: md[0]})
 		}
@@ -258,12 +258,12 @@ func (m *Model) openModelPicker(msg modelsMsg) {
 		return 0
 	}
 	heavyItems := mk(cfg.HeavyModel)
-	p := &picker{title: "1/2 · Pilih model HEAVY (discovery, plan, coder iterasi 1, reviewer)", items: heavyItems}
+	p := &picker{title: "1/2 · Select HEAVY model (discovery, plan, coder iteration 1, reviewer)", items: heavyItems}
 	p.cursor = cursorOf(heavyItems, cfg.HeavyModel)
 	p.offset = max(0, p.cursor-pickerRows+1)
 	p.onSelect = func(m *Model, heavy pickItem) tea.Cmd {
 		fastItems := mk(cfg.FastModel)
-		p2 := &picker{title: "2/2 · Pilih model FAST (perbaikan lint/test minor, /quick)", items: fastItems}
+		p2 := &picker{title: "2/2 · Select FAST model (minor lint/test fixes, /quick)", items: fastItems}
 		p2.cursor = cursorOf(fastItems, cfg.FastModel)
 		p2.offset = max(0, p2.cursor-pickerRows+1)
 		p2.onSelect = func(m *Model, fast pickItem) tea.Cmd {
@@ -278,10 +278,10 @@ func (m *Model) openModelPicker(msg modelsMsg) {
 
 func (m *Model) applyModels(heavy, fast string) {
 	if err := m.eng.SetModels(heavy, fast); err != nil {
-		m.addInfo(orchestrator.LWarn, "model diganti, tapi gagal menyimpan config: "+err.Error())
+		m.addInfo(orchestrator.LWarn, "models updated, but failed to save config: "+err.Error())
 	}
 	cfg := m.eng.Config()
 	m.snap = m.eng.Snapshot()
 	m.blocks[0].invalidate()
-	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Model: heavy %s · fast %s (tersimpan)", cfg.HeavyModel, cfg.FastModel))
+	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Models: heavy %s · fast %s (saved)", cfg.HeavyModel, cfg.FastModel))
 }

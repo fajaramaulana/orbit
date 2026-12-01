@@ -57,19 +57,19 @@ func CavemanPrompt(level string) string {
 	}
 	switch norm {
 	case CavemanLite:
-		return `# OUTPUT STYLE: CAVEMAN-LITE (hemat token output)
-- Hapus basa-basi, salam pembuka, pengulangan pertanyaan, dan kalimat penutup generik.
-- Tulis prosa teknis sepadat mungkin (kalimat pendek, langsung ke inti).
-- WAJIB pertahankan kode, path file, command, error log, dan marker protokol (seperti STATUS: READY, # SPEC, # PLAN, VERDICT:) 100% utuh.`
+		return `# OUTPUT STYLE: CAVEMAN-LITE (token-saving prose)
+- Drop pleasantries, greetings, question restatements, and generic sign-offs.
+- Keep technical prose short, direct, and to the point.
+- MUST keep code, file paths, commands, error logs, and protocol markers (STATUS: READY, # SPEC, # PLAN, VERDICT:) 100% verbatim.`
 	case CavemanUltra:
-		return `# OUTPUT STYLE: CAVEMAN-ULTRA (kompresi ekstrem)
-- Gunakan hanya bullet singkat, simbol (` + "`->`" + `, ` + "`+`" + `, ` + "`-`" + `), dan fragmen telegrap. Nol filler, nol pengantar, nol penutup.
-- WAJIB pertahankan kode, path file, command, error log, dan marker protokol (seperti STATUS: READY, # SPEC, # PLAN, VERDICT:) 100% utuh.`
+		return `# OUTPUT STYLE: CAVEMAN-ULTRA (maximum compression)
+- Use only terse bullets, symbols (` + "`->`" + `, ` + "`+`" + `, ` + "`-`" + `), and telegraphic fragments. Zero filler, zero intro, zero outro.
+- MUST keep code, file paths, commands, error logs, and protocol markers (STATUS: READY, # SPEC, # PLAN, VERDICT:) 100% verbatim.`
 	default: // full
 		return `# OUTPUT STYLE: CAVEMAN-FULL (why use many token when few do trick)
-- Buang filler, kata sambung berlebihan, basa-basi, dan penjelasan ulang yang sudah jelas dari kode.
-- Gunakan kalimat super singkat & tajam per poin (hemat ~60% output token).
-- WAJIB pertahankan kode, diff, path file, command, error log, dan marker protokol (seperti STATUS: READY, # SPEC, # PLAN, VERDICT:) 100% utuh.`
+- Strip filler, pleasantries, redundant connectors, and explanations already obvious from code.
+- Use ultra-short, sharp fragments per point (~60% fewer output tokens).
+- MUST keep code, diffs, file paths, commands, error logs, and protocol markers (STATUS: READY, # SPEC, # PLAN, VERDICT:) 100% verbatim.`
 	}
 }
 
@@ -171,7 +171,7 @@ func isPassingNoiseLine(trimmed string, isTestCmd bool) bool {
 func (e *Engine) SetCaveman(level string) error {
 	norm, ok := NormalizeCaveman(level)
 	if !ok {
-		return fmt.Errorf("level caveman tidak valid %q (gunakan: off|lite|full|ultra)", level)
+		return fmt.Errorf("invalid caveman level %q (use: off|lite|full|ultra)", level)
 	}
 	e.mu.Lock()
 	e.cfg.Caveman = norm
@@ -195,7 +195,7 @@ func (e *Engine) SetTokenCompress(on bool) error {
 func (e *Engine) SetEffort(level string) error {
 	norm, ok := NormalizeEffort(level)
 	if !ok {
-		return fmt.Errorf("level effort tidak valid %q (gunakan: auto|low|medium|high|xhigh|max)", level)
+		return fmt.Errorf("invalid effort level %q (use: auto|low|medium|high|xhigh|max)", level)
 	}
 	e.mu.Lock()
 	e.cfg.Effort = norm

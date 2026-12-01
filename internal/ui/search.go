@@ -116,15 +116,15 @@ func (m *Model) renderViewportSearch(w int) string {
 	if !m.vpSearch.active {
 		return ""
 	}
-	status := "ketik kata kunci"
+	status := "type search query"
 	if strings.TrimSpace(m.vpSearch.query) != "" {
 		if len(m.vpSearch.lines) == 0 {
-			status = "0 cocok"
+			status = "0 matches"
 		} else {
-			status = fmt.Sprintf("%d/%d (baris %d)", m.vpSearch.cursor+1, len(m.vpSearch.lines), m.vpSearch.lines[m.vpSearch.cursor]+1)
+			status = fmt.Sprintf("%d/%d (line %d)", m.vpSearch.cursor+1, len(m.vpSearch.lines), m.vpSearch.lines[m.vpSearch.cursor]+1)
 		}
 	}
-	line := sSel.Render("🔍 Cari ["+tabNames[m.tab]+"]: ") + m.vpSearch.query + sAccent.Render("▏") +
-		"   " + sDim.Render(status+" · Enter/↓ berikutnya · ↑ sebelumnya · Esc tutup")
+	line := sSel.Render("🔍 Search ["+tabNames[m.tab]+"]: ") + m.vpSearch.query + sAccent.Render("▏") +
+		"   " + sDim.Render(status+" · Enter/↓ next · ↑ prev · Esc close")
 	return sPicker.Width(max(10, w)).Render(truncStr(line, max(10, w-4)))
 }

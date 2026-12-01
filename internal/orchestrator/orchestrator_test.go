@@ -203,7 +203,7 @@ func TestEndToEndLoop(t *testing.T) {
 		t.Fatal(err)
 	}
 	msgs := h.waitAwait(AwaitDiscovery)
-	if a := msgs[len(msgs)-1].(AwaitMsg); !strings.Contains(a.Hint, "cukup") {
+	if a := msgs[len(msgs)-1].(AwaitMsg); !strings.Contains(a.Hint, "complete") {
 		t.Fatalf("expected READY hint, got %q", a.Hint)
 	}
 	if err := h.e.FinishDiscovery(); err != nil {
@@ -308,7 +308,7 @@ func TestModelFallbackChain(t *testing.T) {
 	}
 	sawFallback := false
 	for _, m := range msgs {
-		if info, ok := m.(InfoMsg); ok && strings.Contains(info.Text, "fallback otomatis ke heavy-backup") {
+		if info, ok := m.(InfoMsg); ok && strings.Contains(info.Text, "falling back automatically to heavy-backup") {
 			sawFallback = true
 		}
 	}
@@ -648,7 +648,7 @@ func TestSteeringQueueInjection(t *testing.T) {
 	}
 	sawInject := false
 	for _, m := range msgs {
-		if i, ok := m.(InfoMsg); ok && strings.Contains(i.Text, "Menyuntikkan 1 arahan steering") {
+		if i, ok := m.(InfoMsg); ok && strings.Contains(i.Text, "Injecting 1 steering instruction(s)") {
 			sawInject = true
 		}
 	}
@@ -679,7 +679,7 @@ func TestCompactAndHandoff(t *testing.T) {
 		t.Fatalf("expected conversation reset & ForceReset=true, got conv=%q force=%v", s.ConvCoder, s.ForceReset)
 	}
 	doc := s.ReadDoc("COMPACT.md")
-	if !strings.Contains(doc, "Pendekatan Sebelumnya yang Gagal") || !strings.Contains(doc, "TestFoo failed") {
+	if !strings.Contains(doc, "Previous Failed Approaches") || !strings.Contains(doc, "TestFoo failed") {
 		t.Fatalf("unexpected COMPACT.md:\n%s", doc)
 	}
 }
@@ -943,7 +943,7 @@ func TestDirectAndAskModesAndBashContext(t *testing.T) {
 	if len(seenOpts) != 2 {
 		t.Fatalf("expected 2 runner calls, got %d", len(seenOpts))
 	}
-	if !strings.Contains(seenOpts[0].Prompt, "OUTPUT COMMAND LOKAL") || !strings.Contains(seenOpts[0].Prompt, "FAIL pkg") {
+	if !strings.Contains(seenOpts[0].Prompt, "LOCAL COMMAND OUTPUT") || !strings.Contains(seenOpts[0].Prompt, "FAIL pkg") {
 		t.Fatalf("DIRECT prompt missing attached bash context:\n%s", seenOpts[0].Prompt)
 	}
 	if seenOpts[0].Mode != h.e.Config().CoderMode || seenOpts[0].Mode != "accept-edits" {
@@ -1227,8 +1227,8 @@ func TestPerRepoRulesSmartMentionsAndSessionDelete(t *testing.T) {
 	h.e.mu.Lock()
 	h.e.lastVerifyOut = "FAIL pkg/auth: invalid token"
 	h.e.mu.Unlock()
-	expanded := h.e.ExpandContextMentions("tolong cek @diff dan @verify")
-	if !strings.Contains(expanded, "KONTEKS @diff") || !strings.Contains(expanded, "invalid token") {
+	expanded := h.e.ExpandContextMentions("please check @diff and @verify")
+	if !strings.Contains(expanded, "CONTEXT @diff") || !strings.Contains(expanded, "invalid token") {
 		t.Fatalf("unexpected expanded mentions:\n%s", expanded)
 	}
 
@@ -1399,5 +1399,80 @@ func TestDetectRepoWorktree(t *testing.T) {
 	reloaded, err := LoadSession(eng.Repo(), s.ID)
 	if err != nil || len(reloaded.PinnedFiles) != 1 || reloaded.PinnedFiles[0] != "a.txt" {
 		t.Fatalf("expected pinned file persisted in state.json, got %+v err=%v", reloaded, err)
+	}
+}
+
+func TestLoadGlobalLocalRulesAndAutoDefaults(t *testing.T) {
+	// DefaultConfig must auto-enable Caveman and RTK token compression.
+	d := DefaultConfig()
+	if d.Caveman != CavemanFull {
+		t.Fatalf("expected DefaultConfig().Caveman == %q, got %q", CavemanFull, d.Caveman)
+	}
+	if !d.TokenCompress {
+		t.Fatal("expected DefaultConfig().TokenCompress == true")
+	}
+
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(fakeHome, ".config"))
+	t.Setenv("ORBIT_HOME", "")
+	t.Setenv("ORBIT_CONFIG", "")
+	t.Setenv("ORBIT_NO_GLOBAL_RULES", "")
+
+	writeRule := func(rel, content string) {
+		t.Helper()
+		p := filepath.Join(fakeHome, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeRule(".config/orbit/rules/global.md", "Global Orbit Rule: concise answers.")
+	writeRule(".claude/CLAUDE.md", "Claude Global Rule: prefer stdlib.")
+	writeRule(".gemini/GEMINI.md", "Gemini Global Rule: verify first.")
+	writeRule(".cursor/rules/00-always.mdc", "---\ndescription: Always on\nalwaysApply: true\n---\n\nAlways Rule: no auto commit.")
+	writeRule(".cursor/rules/99-scoped.mdc", "---\ndescription: Scoped only\nalwaysApply: false\nglobs: \"*.ts\"\n---\n\nScoped Rule: should be skipped.")
+	writeRule(".cursor/rules/98-globs-only.mdc", "---\nglobs: \"*.py\"\n---\n\nGlobs-only Rule: should be skipped.")
+
+	files := GlobalRuleFiles()
+	if len(files) != 4 {
+		t.Fatalf("expected 4 auto-loaded global rule files, got %d: %v", len(files), files)
+	}
+
+	loaded := LoadGlobalRules()
+	for _, want := range []string{
+		"Global Orbit Rule: concise answers.",
+		"Claude Global Rule: prefer stdlib.",
+		"Gemini Global Rule: verify first.",
+		"Always Rule: no auto commit.",
+	} {
+		if !strings.Contains(loaded, want) {
+			t.Errorf("LoadGlobalRules missing %q:\n%s", want, loaded)
+		}
+	}
+	for _, unwanted := range []string{
+		"alwaysApply: true",
+		"Scoped Rule: should be skipped.",
+		"Globs-only Rule: should be skipped.",
+	} {
+		if strings.Contains(loaded, unwanted) {
+			t.Errorf("LoadGlobalRules should not contain %q:\n%s", unwanted, loaded)
+		}
+	}
+
+	// Verify LoadRepoConventions automatically includes global local rules.
+	repoDir := t.TempDir()
+	conv := LoadRepoConventions(DetectRepo(repoDir))
+	if !strings.Contains(conv, "Always Rule: no auto commit.") {
+		t.Fatalf("expected LoadRepoConventions to include local global rules:\n%s", conv)
+	}
+
+	// Verify ORBIT_NO_GLOBAL_RULES=1 disables discovery cleanly.
+	t.Setenv("ORBIT_NO_GLOBAL_RULES", "1")
+	if got := LoadGlobalRules(); got != "" {
+		t.Fatalf("expected empty global rules when ORBIT_NO_GLOBAL_RULES=1, got %q", got)
 	}
 }

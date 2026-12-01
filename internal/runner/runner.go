@@ -185,7 +185,7 @@ func FindBinary() (string, error) {
 			return c, nil
 		}
 	}
-	return "", errors.New("binary `agy` tidak ditemukan (set ORBIT_AGY_BIN atau tambahkan ke PATH)")
+	return "", errors.New("`agy` binary not found (set ORBIT_AGY_BIN or add it to PATH)")
 }
 
 // Run executes agy, streams parsed events to onEvent (called from a single
@@ -255,7 +255,7 @@ func Run(ctx context.Context, o Options, onEvent func(Event)) (Result, error) {
 		if len(msg) > 600 {
 			msg = msg[len(msg)-600:]
 		}
-		return res, fmt.Errorf("agy gagal (exit=%d status=%q): %s", res.ExitCode, res.Status, msg)
+		return res, fmt.Errorf("agy failed (exit=%d status=%q): %s", res.ExitCode, res.Status, msg)
 	}
 	if closeErr != nil {
 		return res, closeErr

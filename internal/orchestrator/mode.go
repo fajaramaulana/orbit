@@ -77,10 +77,10 @@ func (e *Engine) CycleExecMode() ExecMode {
 func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) error {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
-		return errors.New("prompt kosong")
+		return errors.New("empty prompt")
 	}
 	if mode != ModeDirect && mode != ModeAsk {
-		return fmt.Errorf("mode %q bukan DIRECT atau ASK", mode)
+		return fmt.Errorf("mode %q is not DIRECT or ASK", mode)
 	}
 	jobName := strings.ToLower(string(mode))
 	return e.startJob(jobName, func(ctx context.Context) error {
@@ -90,13 +90,13 @@ func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) er
 		model := cfg.FastModel
 		chain := cfg.EffectiveFastChain()
 		title := "⚡ DIRECT · " + model
-		modeInstr := "# MODE: DIRECT (Edit langsung dengan konteks sesi)\nKerjakan permintaan user langsung pada repository ini. Jangan commit."
+		modeInstr := "# MODE: DIRECT (Direct edit with session context)\nComplete the user's request directly in this repository. Do not commit."
 		if mode == ModeAsk {
 			agyMode = cfg.ReadOnlyMode
 			model = cfg.HeavyModel
 			chain = cfg.EffectiveHeavyChain()
 			title = "🔍 ASK (read-only) · " + model
-			modeInstr = "# MODE: ASK (READ-ONLY)\nKamu hanya boleh membaca/inspeksi codebase dan menjawab pertanyaan user. DILARANG membuat, mengubah, atau menghapus file apa pun."
+			modeInstr = "# MODE: ASK (READ-ONLY)\nYou may only read/inspect the codebase and answer the user's question. NEVER create, modify, or delete any file."
 		}
 		if modelOverride != "" {
 			model = modelOverride
@@ -120,7 +120,7 @@ func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) er
 			sections = append(sections, bashCtx)
 		}
 		expandedPrompt := e.ExpandContextMentions(prompt)
-		sections = append(sections, "# PERMINTAAN USER\n"+expandedPrompt)
+		sections = append(sections, "# USER REQUEST\n"+expandedPrompt)
 		full := prompts.Compose(role, sections...)
 
 		e.mu.Lock()

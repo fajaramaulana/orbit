@@ -15,7 +15,7 @@ import (
 // clean top strip -> spacious viewport -> docked bordered editor -> bottom powerline footer.
 func (m *Model) View() string {
 	if !m.ready {
-		return "\n  memuat orbit…"
+		return "\n  loading orbit…"
 	}
 	parts := []string{m.renderTopBar()}
 	if ps := m.renderPlanStrip(); ps != "" {
@@ -274,7 +274,7 @@ func (m *Model) renderStatus() string {
 		rightSegs = append(rightSegs, sBar.Foreground(cAccent2).Render(fmt.Sprintf("📎%d", s.BashCount)))
 	}
 	if s.QueueLen > 0 {
-		rightSegs = append(rightSegs, sBar.Foreground(cYellow).Bold(true).Render(fmt.Sprintf("antrean %d", s.QueueLen)))
+		rightSegs = append(rightSegs, sBar.Foreground(cYellow).Bold(true).Render(fmt.Sprintf("queue %d", s.QueueLen)))
 	}
 	if s.Tokens > 0 {
 		rightSegs = append(rightSegs, sBarDim.Render(humanInt(s.Tokens)+" tok"))
@@ -340,12 +340,12 @@ func (m *Model) renderInput() string {
 	w := max(10, m.width-2)
 	switch m.mode {
 	case modeApproval:
-		bar := sWarn.Bold(true).Render("PLAN siap ✦ ") +
-			sKey.Render("y") + " Approve & Mulai Auto-Loop   " +
-			sKey.Render("r") + " Revisi Plan   " +
-			sKey.Render("c") + " Batal ke Idle   " +
+		bar := sWarn.Bold(true).Render("PLAN ready ✦ ") +
+			sKey.Render("y") + " Approve & Start Auto-Loop   " +
+			sKey.Render("r") + " Revise Plan   " +
+			sKey.Render("c") + " Cancel to Idle   " +
 			sKey.Render("Ctrl+G") + " $EDITOR" +
-			sDim.Render("   (Tab → lihat PLAN)")
+			sDim.Render("   (Tab → view PLAN)")
 		return sApproval.Width(w).Render(truncStr(bar, max(1, w-2)))
 	case modePicker:
 		if m.picker != nil {
@@ -395,7 +395,7 @@ func (m *Model) renderOMPEditorBox(totalW int) string {
 
 	topLeft := bStyle.Render("╭─ ") + modeBadge(m.snap.ExecMode)
 	if m.mode == modeRevise {
-		topLeft += bStyle.Render(" ") + sWarn.Render("REVISI PLAN")
+		topLeft += bStyle.Render(" ") + sWarn.Render("REVISE PLAN")
 	} else if m.snap.Busy {
 		lbl := m.snap.Job
 		if m.snap.ActiveRole != "" {
@@ -424,7 +424,7 @@ func (m *Model) renderOMPEditorBox(totalW int) string {
 	if m.expandTools {
 		toolHint = "Ctrl+O collapse"
 	}
-	botHint := sDim.Render("Shift+Tab mode · / cmd · @ ctx · ! bash · Ctrl+F cari · " + toolHint)
+	botHint := sDim.Render("Shift+Tab mode · / cmd · @ ctx · ! bash · Ctrl+F search · " + toolHint)
 	if m.snap.Busy {
 		botHint = sDim.Render("Enter queue · Alt+S steer · Ctrl+C stop · " + toolHint)
 	}
@@ -497,27 +497,30 @@ func (m *Model) renderBanner(w int) string {
 
 	if n := len(m.eng.Sessions()); n > 0 {
 		left.WriteByte('\n')
-		left.WriteString(sWarn.Render(fmt.Sprintf("↻ %d sesi tersimpan — /resume atau /tree", n)))
+		left.WriteString(sWarn.Render(fmt.Sprintf("↻ %d saved sessions — /resume or /tree", n)))
 		left.WriteByte('\n')
 	}
 
 	// Right column: loaded context + quick commands + hotkeys.
 	var right strings.Builder
-	fmt.Fprintf(&right, "%s\n", sBold.Render("Konteks & Ekstensi"))
+	fmt.Fprintf(&right, "%s\n", sBold.Render("Context & Extensions"))
 	convs := orchestrator.RepoConventionFiles(m.repo)
 	if len(convs) > 0 {
-		fmt.Fprintf(&right, "%s%s\n", sDim.Render("  Konvensi: "), sInfo.Render(strings.Join(convs, ", ")))
+		fmt.Fprintf(&right, "%s%s\n", sDim.Render("  Conventions: "), sInfo.Render(strings.Join(convs, ", ")))
 	} else {
-		fmt.Fprintf(&right, "%s\n", sDim.Render("  Konvensi: (AGENTS.md / CLAUDE.md tidak ditemukan)"))
+		fmt.Fprintf(&right, "%s\n", sDim.Render("  Conventions: (no AGENTS.md / CLAUDE.md found)"))
 	}
 	if cc := m.eng.CustomCommands(); len(cc) > 0 {
-		fmt.Fprintf(&right, "%s%s%s\n", sDim.Render("  Commands: "), sOK.UnsetBold().Render(fmt.Sprintf("%d custom", len(cc))), sDim.Render(" ("+tildify(orchestrator.CommandsDir())+")"))
+		fmt.Fprintf(&right, "%s%s%s\n", sDim.Render("  Commands:    "), sOK.UnsetBold().Render(fmt.Sprintf("%d custom", len(cc))), sDim.Render(" ("+tildify(orchestrator.CommandsDir())+")"))
+	}
+	if gr := orchestrator.GlobalRuleFiles(); len(gr) > 0 {
+		fmt.Fprintf(&right, "%s%s\n", sDim.Render("  Local rules: "), sOK.UnsetBold().Render(fmt.Sprintf("%d auto-loaded", len(gr))))
 	}
 	if orchestrator.LoadRepoRules(m.repo) != "" {
-		fmt.Fprintf(&right, "%s%s\n", sDim.Render("  Rules:    "), sOK.UnsetBold().Render("aktif (/remember)"))
+		fmt.Fprintf(&right, "%s%s\n", sDim.Render("  Repo rules:  "), sOK.UnsetBold().Render("active (/remember)"))
 	}
 
-	fmt.Fprintf(&right, "\n%s%s\n", sBold.Render("Perintah Cepat"), sDim.Render("  (/ popup · /commands)"))
+	fmt.Fprintf(&right, "\n%s%s\n", sBold.Render("Quick Commands"), sDim.Render("  (/ popup · /commands)"))
 	cmdPairs := [][2]string{
 		{"/guided-goal", "/goal"},
 		{"/done", "/quick"},
@@ -534,7 +537,7 @@ func (m *Model) renderBanner(w int) string {
 			sAccent.Render(fmt.Sprintf("%-14s", pair[0])),
 			sInfo.Render(pair[1]))
 	}
-	fmt.Fprintf(&right, "\n%s", sDim.Render("Ctrl+R history · Ctrl+F cari · Ctrl+G $EDITOR · Ctrl+O detail"))
+	fmt.Fprintf(&right, "\n%s", sDim.Render("Ctrl+R history · Ctrl+F search · Ctrl+G $EDITOR · Ctrl+O details"))
 
 	cardW := min(max(24, w-2), 116)
 	var body string

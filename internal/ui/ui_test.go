@@ -111,7 +111,7 @@ func TestStreamingAndApprovalGateUI(t *testing.T) {
 		t.Fatalf("expected modeApproval, got %v", m.mode)
 	}
 	v := m.View()
-	if !strings.Contains(v, "Approve & Mulai Auto-Loop") || !strings.Contains(v, "Revisi Plan") {
+	if !strings.Contains(v, "Approve & Start Auto-Loop") || !strings.Contains(v, "Revise Plan") {
 		t.Fatalf("approval bar not rendered:\n%s", v)
 	}
 
@@ -161,7 +161,7 @@ func TestSteeringQueueStatus(t *testing.T) {
 	m.eng.EnqueueSteering("jangan ubah API publik")
 	m.handleEngine(orchestrator.StatusMsg{Snap: m.eng.Snapshot()})
 	v := m.View()
-	if !strings.Contains(v, "antrean 1") {
+	if !strings.Contains(v, "queue 1") {
 		t.Fatalf("expected steering queue indicator in status bar:\n%s", v)
 	}
 }
@@ -206,7 +206,7 @@ func TestStructuredDiscoveryWidget(t *testing.T) {
 		t.Fatal("expected structured discovery options parsed")
 	}
 	v := m.View()
-	if !strings.Contains(v, "Pilihan Cepat Discovery") || !strings.Contains(v, "Gunakan semua default") {
+	if !strings.Contains(v, "Quick Discovery Choices") || !strings.Contains(v, "Use all suggested defaults") {
 		t.Fatalf("discovery widget not rendered:\n%s", v)
 	}
 
@@ -263,10 +263,10 @@ func TestParseDiscoveryOptionsMultilineAndFallback(t *testing.T) {
 	if len(fbOpts) != 1 {
 		t.Fatalf("expected 1 fallback option, got %d: %+v", len(fbOpts), fbOpts)
 	}
-	if fbOpts[0].value != "Gunakan semua default yang disarankan" {
-		t.Fatalf("expected fallback value %q, got %q", "Gunakan semua default yang disarankan", fbOpts[0].value)
+	if fbOpts[0].value != "Use all suggested defaults" {
+		t.Fatalf("expected fallback value %q, got %q", "Use all suggested defaults", fbOpts[0].value)
 	}
-	if !strings.Contains(fbOpts[0].label, "Gunakan semua default yang disarankan") {
+	if !strings.Contains(fbOpts[0].label, "Use all suggested defaults") {
 		t.Fatalf("expected fallback label to contain default text, got %q", fbOpts[0].label)
 	}
 }
@@ -347,7 +347,7 @@ func TestDiscoveryKeyEnterPriorityAndEmptyFallback(t *testing.T) {
 		// First item: both value and label empty -> falls back to defaultDiscoveryFallback.
 		_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlN})
 		_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-		if got := lastUserBlock(m); got != "Gunakan semua default yang disarankan" {
+		if got := lastUserBlock(m); got != "Use all suggested defaults" {
 			t.Fatalf("expected non-empty fallback submitted on empty widget option, got %q", got)
 		}
 
@@ -538,10 +538,10 @@ func TestSteerCommandAndFollowUpQueueView(t *testing.T) {
 	m := newTestModel(t)
 
 	// /steer without active job reports clear error instead of queuing silently.
-	m.runCommand("/steer pakai stdlib")
+	m.runCommand("/steer use stdlib")
 	foundErr := false
 	for _, b := range m.blocks {
-		if strings.Contains(b.text, "tidak ada proses") || strings.Contains(b.text, "/steer butuh") {
+		if strings.Contains(b.text, "no active") || strings.Contains(b.text, "/steer requires") {
 			foundErr = true
 		}
 	}
@@ -555,7 +555,7 @@ func TestSteerCommandAndFollowUpQueueView(t *testing.T) {
 	if m.snap.QueueLen != 1 {
 		t.Fatalf("expected QueueLen=1, got %d", m.snap.QueueLen)
 	}
-	if v := m.View(); !strings.Contains(v, "antrean 1") {
+	if v := m.View(); !strings.Contains(v, "queue 1") {
 		t.Fatalf("expected queue indicator in status bar:\n%s", v)
 	}
 }
@@ -563,15 +563,15 @@ func TestSteerCommandAndFollowUpQueueView(t *testing.T) {
 func TestClipboardExtractAndOSC52(t *testing.T) {
 	resp := "Berikut contohnya:\n```go\nfmt.Println(1)\n```\nDan hasil:\n```go\nfmt.Println(2)\n```\nSelesai."
 	code, kind := ExtractCopyTarget(resp, "")
-	if code != "fmt.Println(2)" || kind != "blok kode terakhir" {
+	if code != "fmt.Println(2)" || kind != "last code block" {
 		t.Fatalf("unexpected code extract: kind=%q code=%q", kind, code)
 	}
 	all, kindAll := ExtractCopyTarget(resp, "all")
-	if all != resp || kindAll != "respons penuh" {
+	if all != resp || kindAll != "full response" {
 		t.Fatalf("unexpected all extract: kind=%q all=%q", kindAll, all)
 	}
-	plain, kindPlain := ExtractCopyTarget("tanpa blok kode", "code")
-	if plain != "tanpa blok kode" || kindPlain != "respons terakhir" {
+	plain, kindPlain := ExtractCopyTarget("no code block", "code")
+	if plain != "no code block" || kindPlain != "last response" {
 		t.Fatalf("unexpected fallback extract: kind=%q plain=%q", kindPlain, plain)
 	}
 
@@ -625,7 +625,7 @@ func TestNotifierTitleOSC9AndTransitions(t *testing.T) {
 	m.termOut = &buf
 	t.Setenv("TMUX", "")
 	m.notifyTransition("working", "done", orchestrator.Snapshot{Iter: 2})
-	if !strings.Contains(buf.String(), "\a\x1b]9;orbit [") || !strings.Contains(buf.String(), "selesai") {
+	if !strings.Contains(buf.String(), "\a\x1b]9;orbit [") || !strings.Contains(buf.String(), "done") {
 		t.Fatalf("expected BEL+OSC9 transition notification, got %q", buf.String())
 	}
 }
@@ -670,7 +670,7 @@ func TestGuidedGoalWizardFlowAndView(t *testing.T) {
 		t.Fatalf("unexpected wizard init state: %+v", m.goalWiz)
 	}
 	v := m.View()
-	if !strings.Contains(v, "Guided Goal") || !strings.Contains(v, "Langkah 2/5") {
+	if !strings.Contains(v, "Guided Goal") || !strings.Contains(v, "Step 2/5") {
 		t.Fatalf("expected guided goal wizard view:\n%s", v)
 	}
 

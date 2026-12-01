@@ -123,7 +123,7 @@ func renderTool(m *Model, b *block, w int) string {
 		shown := tail(rawLines, 40)
 		var lines []string
 		if len(rawLines) > len(shown) {
-			lines = append(lines, sFaint.Render(fmt.Sprintf("  │   … %d baris sebelumnya", len(rawLines)-len(shown))))
+			lines = append(lines, sFaint.Render(fmt.Sprintf("  │   … %d earlier lines", len(rawLines)-len(shown))))
 		}
 		for _, ln := range shown {
 			lines = append(lines, "  │   "+truncStr(expandTabs(ln), max(10, w-8)))
@@ -141,7 +141,7 @@ func renderTool(m *Model, b *block, w int) string {
 			lines = append(lines, "  │   "+truncStr(expandTabs(ln), max(10, w-8)))
 		}
 		if len(rawLines) > 4 {
-			lines = append(lines, sFaint.Render("  │   … Ctrl+O untuk detail penuh"))
+			lines = append(lines, sFaint.Render("  │   … Ctrl+O for full details"))
 		}
 		head += "\n" + sFail.UnsetBold().Render(strings.Join(lines, "\n"))
 	}
@@ -207,11 +207,11 @@ func renderVerify(m *Model, b *block, w int) string {
 	shown := tail(b.lines, n)
 	var body []string
 	if len(b.lines) > n {
-		hint := "log lengkap di direktori sesi"
+		hint := "full log in session directory"
 		if !m.expandTools {
-			hint = "Ctrl+O untuk tampilkan lebih banyak"
+			hint = "Ctrl+O to expand"
 		}
-		body = append(body, sFaint.Render(fmt.Sprintf("      … %d baris sebelumnya (%s)", len(b.lines)-n, hint)))
+		body = append(body, sFaint.Render(fmt.Sprintf("      … %d earlier lines (%s)", len(b.lines)-n, hint)))
 	}
 	for _, ln := range shown {
 		body = append(body, sDim.Render("      "+truncStr(expandTabs(ln), max(10, w-8))))

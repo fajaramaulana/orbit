@@ -20,17 +20,17 @@ type SessionNode struct {
 func (e *Engine) RenameSession(name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return errors.New("nama sesi tidak boleh kosong")
+		return errors.New("session name cannot be empty")
 	}
 	s := e.session()
 	if s == nil {
-		return errors.New("tidak ada sesi aktif")
+		return errors.New("no active session")
 	}
 	e.update(func(s *Session) {
 		s.Name = name
 		s.AppendTimeline("RENAME name=%q", name)
 	})
-	e.info(LSuccess, "✓ Sesi %s dinamai %q.", s.ID, name)
+	e.info(LSuccess, "✓ Session %s renamed to %q.", s.ID, name)
 	return nil
 }
 
@@ -43,7 +43,7 @@ func (e *Engine) ForkSession(name string) (*Session, error) {
 	}
 	src := e.session()
 	if src == nil {
-		return nil, errors.New("tidak ada sesi aktif untuk di-fork")
+		return nil, errors.New("no active session to fork")
 	}
 	repo := e.Repo()
 	forkName := strings.TrimSpace(name)
@@ -73,20 +73,20 @@ func (e *Engine) ForkSession(name string) (*Session, error) {
 	dst.dir = filepath.Join(SessionsRoot(repo), dst.ID)
 
 	if err := os.MkdirAll(filepath.Join(dst.dir, "logs"), 0o755); err != nil {
-		return nil, fmt.Errorf("buat direktori fork: %w", err)
+		return nil, fmt.Errorf("create fork directory: %w", err)
 	}
 	for _, doc := range []string{"GOAL.md", "SPEC.md", "PLAN.md", "COMPACT.md", "DISCOVERY.md", "SUMMARY.md"} {
 		if body := src.ReadDoc(doc); body != "" {
 			if err := dst.WriteDoc(doc, body); err != nil {
-				return nil, fmt.Errorf("salin %s: %w", doc, err)
+				return nil, fmt.Errorf("copy %s: %w", doc, err)
 			}
 		}
 	}
 	if err := copyDirIfExists(filepath.Join(src.dir, "attachments"), filepath.Join(dst.dir, "attachments")); err != nil {
-		return nil, fmt.Errorf("salin attachments: %w", err)
+		return nil, fmt.Errorf("copy attachments: %w", err)
 	}
 	if err := dst.Save(); err != nil {
-		return nil, fmt.Errorf("simpan sesi fork: %w", err)
+		return nil, fmt.Errorf("save forked session: %w", err)
 	}
 	dst.AppendTimeline("FORK from=%s name=%q", src.ID, forkName)
 
@@ -94,9 +94,9 @@ func (e *Engine) ForkSession(name string) (*Session, error) {
 	e.sess = &dst
 	e.mu.Unlock()
 	e.resetRateLimits()
-	e.emit(DocsMsg{Spec: dst.ReadDoc("SPEC.md"), Plan: dst.ReadDoc("PLAN.md")})
+	e.emit(DocsMsg{Goal: dst.ReadDoc("GOAL.md"), Spec: dst.ReadDoc("SPEC.md"), Plan: dst.ReadDoc("PLAN.md")})
 	e.emitStatus()
-	e.info(LSuccess, "⑂ Fork dibuat: %s (%q) dari parent %s", dst.ID, forkName, src.ID)
+	e.info(LSuccess, "⑂ Fork created: %s (%q) from parent %s", dst.ID, forkName, src.ID)
 	return &dst, nil
 }
 
@@ -174,7 +174,7 @@ func BuildSessionTree(sessions []*Session) []SessionNode {
 func (e *Engine) ExportSession(outPath string) (string, error) {
 	s := e.session()
 	if s == nil {
-		return "", errors.New("tidak ada sesi aktif untuk di-export")
+		return "", errors.New("no active session to export")
 	}
 	repo := e.Repo()
 	target := strings.TrimSpace(outPath)
@@ -184,7 +184,7 @@ func (e *Engine) ExportSession(outPath string) (string, error) {
 		target = filepath.Join(repo.Cwd, target)
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return "", fmt.Errorf("buat direktori export: %w", err)
+		return "", fmt.Errorf("create export directory: %w", err)
 	}
 
 	var b strings.Builder
@@ -195,14 +195,14 @@ func (e *Engine) ExportSession(outPath string) (string, error) {
 	fmt.Fprintf(&b, "# orbit Session Export: %s\n\n", title)
 	fmt.Fprintf(&b, "- **Repo:** `%s` (`%s`)\n", repo.Name, repo.Branch)
 	fmt.Fprintf(&b, "- **Task:** %s\n", s.Task)
-	fmt.Fprintf(&b, "- **Status / Phase:** `%s` / `%s` (iterasi %d/%d)\n", s.Status, s.Phase, s.CompletedIter, s.MaxIter)
+	fmt.Fprintf(&b, "- **Status / Phase:** `%s` / `%s` (iteration %d/%d)\n", s.Status, s.Phase, s.CompletedIter, s.MaxIter)
 	if s.ParentID != "" {
-		fmt.Fprintf(&b, "- **Fork dari:** `%s`\n", s.ParentID)
+		fmt.Fprintf(&b, "- **Forked from:** `%s`\n", s.ParentID)
 	}
-	fmt.Fprintf(&b, "- **Token Total:** %d\n\n", s.TotalTokens)
+	fmt.Fprintf(&b, "- **Total Tokens:** %d\n\n", s.TotalTokens)
 
 	for _, doc := range []struct{ title, file string }{
-		{"Ringkasan", "SUMMARY.md"},
+		{"Summary", "SUMMARY.md"},
 		{"Goal Contract", "GOAL.md"},
 		{"SPEC", "SPEC.md"},
 		{"PLAN", "PLAN.md"},
@@ -213,12 +213,12 @@ func (e *Engine) ExportSession(outPath string) (string, error) {
 		}
 	}
 	if tr := strings.TrimSpace(s.Transcript()); tr != "" {
-		fmt.Fprintf(&b, "---\n\n## Transkrip Discovery\n\n%s\n\n", tr)
+		fmt.Fprintf(&b, "---\n\n## Discovery Transcript\n\n%s\n\n", tr)
 	}
 	if len(s.Attempts) > 0 {
-		b.WriteString("---\n\n## Riwayat Iterasi\n\n")
+		b.WriteString("---\n\n## Iteration History\n\n")
 		for _, a := range s.Attempts {
-			fmt.Fprintf(&b, "- Iterasi %d (`%s`, `%s`): %s\n", a.Iter, a.Model, a.Outcome, a.Summary)
+			fmt.Fprintf(&b, "- Iteration %d (`%s`, `%s`): %s\n", a.Iter, a.Model, a.Outcome, a.Summary)
 		}
 	}
 	if err := writeFileAtomic(target, []byte(b.String())); err != nil {
@@ -237,7 +237,7 @@ func sanitizeName(s string) string {
 // the target working tree remains clutter-free.
 func (e *Engine) SaveAttachment(ext string, data []byte) (string, error) {
 	if len(data) == 0 {
-		return "", errors.New("data lampiran kosong")
+		return "", errors.New("attachment data is empty")
 	}
 	if ext == "" {
 		ext = ".png"
@@ -250,7 +250,7 @@ func (e *Engine) SaveAttachment(ext string, data []byte) (string, error) {
 		dir = filepath.Join(s.Dir(), "attachments")
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("buat direktori attachments: %w", err)
+		return "", fmt.Errorf("create attachments directory: %w", err)
 	}
 	name := fmt.Sprintf("img-%s%s", time.Now().Format("20060102-150405.000"), ext)
 	p := filepath.Join(dir, name)

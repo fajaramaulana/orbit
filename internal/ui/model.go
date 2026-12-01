@@ -108,7 +108,7 @@ type Model struct {
 // New builds the TUI model. mdStyle is "dark" or "light".
 func New(eng *orchestrator.Engine, version, mdStyle string) *Model {
 	ta := textarea.New()
-	ta.Placeholder = "Ketik prompt task atau /help…"
+	ta.Placeholder = "Type a task prompt or /help…"
 	ta.Prompt = "❯ "
 	ta.ShowLineNumbers = false
 	ta.CharLimit = 0
@@ -305,7 +305,7 @@ func (m *Model) handleGlobalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 			return nil, true
 		}
 		if m.eng.Interrupt() {
-			m.addInfo(orchestrator.LWarn, "■ Menghentikan proses agy (process group)…")
+			m.addInfo(orchestrator.LWarn, "■ Stopping agy process (process group)…")
 			return nil, true
 		}
 		return m.quit(), true
@@ -431,7 +431,7 @@ func (m *Model) handleSubModeKey(k tea.KeyMsg) (tea.Cmd, bool) {
 			if err := m.eng.Approve(); err != nil {
 				m.addInfo(orchestrator.LError, "✗ "+err.Error())
 			} else {
-				m.addUser("✓ Plan di-approve — mulai auto-loop")
+				m.addUser("✓ Plan approved — starting auto-loop")
 				m.setMode(modePrompt)
 				m.switchTab(tabStream)
 			}
@@ -456,7 +456,7 @@ func (m *Model) handleSubModeKey(k tea.KeyMsg) (tea.Cmd, bool) {
 				m.addInfo(orchestrator.LError, "✗ "+err.Error())
 				return nil, true
 			}
-			m.addUser("✎ Revisi plan: " + text)
+			m.addUser("✎ Revise plan: " + text)
 			m.ta.Reset()
 			m.setMode(modePrompt)
 			m.switchTab(tabStream)
@@ -594,24 +594,24 @@ func (m *Model) updatePlaceholder() {
 	case m.mode == modeGoalWizard && m.goalWiz != nil:
 		switch m.goalWiz.step {
 		case gwObjective:
-			m.ta.Placeholder = "Apa tujuan akhir goal ini? (cth: refactor auth + tambah test)"
+			m.ta.Placeholder = "What is the final goal objective? (e.g. refactor auth + add tests)"
 		case gwCriteria:
-			m.ta.Placeholder = "Opsional: kriteria sukses dipisah ';' (Enter = digali oleh AI)"
+			m.ta.Placeholder = "Optional: success criteria separated by ';' (Enter = let AI clarify)"
 		case gwVerifyCustom:
-			m.ta.Placeholder = "Command verifikasi custom (cth: go test ./internal/auth/...)"
+			m.ta.Placeholder = "Custom verify command (e.g. go test ./internal/auth/...)"
 		}
 	case m.mode == modeRevise:
-		m.ta.Placeholder = "Tulis revisi untuk PLAN… (Enter kirim · Esc kembali)"
+		m.ta.Placeholder = "Write revision feedback for PLAN… (Enter to send · Esc to go back)"
 	case m.snap.Busy:
 		m.ta.Placeholder = "Enter: follow-up queue · Alt+S: immediate steer · Ctrl+C: stop"
 	case m.snap.ExecMode == orchestrator.ModeDirect:
-		m.ta.Placeholder = "[DIRECT] Edit langsung dengan konteks sesi… (Shift+Tab ganti mode)"
+		m.ta.Placeholder = "[DIRECT] Direct edit with session context… (Shift+Tab to switch mode)"
 	case m.snap.ExecMode == orchestrator.ModeAsk:
-		m.ta.Placeholder = "[ASK] Tanya jawab read-only codebase… (Shift+Tab ganti mode)"
+		m.ta.Placeholder = "[ASK] Read-only codebase Q&A… (Shift+Tab to switch mode)"
 	case m.await == orchestrator.AwaitDiscovery:
-		m.ta.Placeholder = "Jawab pertanyaan interviewer… (/done untuk lanjut ke PLAN)"
+		m.ta.Placeholder = "Answer interviewer questions… (/done to proceed to PLAN)"
 	default:
-		m.ta.Placeholder = "Ketik task, /command, @file, atau !bash…"
+		m.ta.Placeholder = "Type a task, /command, @context, or !bash…"
 	}
 }
 

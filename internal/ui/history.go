@@ -132,7 +132,7 @@ type historySearch struct {
 
 func (m *Model) openHistorySearch() {
 	if len(m.history) == 0 {
-		m.addInfo(orchestrator.LInfo, "Riwayat prompt masih kosong.")
+		m.addInfo(orchestrator.LInfo, "Prompt history is empty.")
 		return
 	}
 	m.histSearch = historySearch{active: true, query: ""}
@@ -227,10 +227,10 @@ func (m *Model) renderHistorySearch(w int) string {
 	var b strings.Builder
 	b.WriteString(sSel.Render("Ctrl+R Reverse History Search: "))
 	b.WriteString(sBold.Render(m.histSearch.query + "▍"))
-	b.WriteString(sDim.Render("   ↑/↓ pilih · Enter/Tab pakai · Esc tutup"))
+	b.WriteString(sDim.Render("   ↑/↓ select · Enter/Tab use · Esc close"))
 	b.WriteByte('\n')
 	if len(m.histSearch.matches) == 0 {
-		b.WriteString(sDim.Render("  (tidak ada riwayat yang cocok)"))
+		b.WriteString(sDim.Render("  (no matching history entries)"))
 	} else {
 		const maxRows = 7
 		start := 0

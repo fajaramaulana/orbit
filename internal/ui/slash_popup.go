@@ -23,52 +23,52 @@ type CommandDef struct {
 }
 
 var builtinCommands = []CommandDef{
-	// Sesi & Navigasi
-	{Name: "/new", Description: "Mulai task/sesi baru & bersihkan layar", Category: "Sesi"},
-	{Name: "/clear", Description: "Bersihkan viewport sesi aktif tanpa hapus sesi", Category: "Sesi"},
-	{Name: "/resume", Args: "[id]", Description: "Lanjutkan sesi yang di-pause / kena rate limit", Category: "Sesi"},
-	{Name: "/tree", Description: "Picker hierarki sesi (parent -> fork)", Category: "Sesi"},
-	{Name: "/fork", Args: "[nama]", Description: "Gandakan sesi aktif ke cabang fork baru", Category: "Sesi"},
-	{Name: "/rewind", Args: "[iter]", Description: "Kembalikan working tree ke snapshot pra-iterasi", Category: "Sesi"},
-	{Name: "/rename", Args: "<nama>", Description: "Beri nama ramah pada sesi aktif", Category: "Sesi", NeedsArgs: true},
-	{Name: "/export", Args: "[path.md]", Description: "Ekspor ringkasan sesi ke file Markdown", Category: "Sesi"},
-	{Name: "/quit", Aliases: []string{"/exit", "/q"}, Description: "Keluar dengan aman", Category: "Sesi"},
+	// Session & Navigation
+	{Name: "/new", Description: "Start a new task/session and clear the viewport", Category: "Session"},
+	{Name: "/clear", Description: "Clear the active viewport without deleting the session", Category: "Session"},
+	{Name: "/resume", Args: "[id]", Description: "Resume a paused or rate-limited session", Category: "Session"},
+	{Name: "/tree", Description: "Visual session hierarchy picker (parent -> fork)", Category: "Session"},
+	{Name: "/fork", Args: "[name]", Description: "Duplicate the active session into a new fork", Category: "Session"},
+	{Name: "/rewind", Args: "[iter]", Description: "Restore working tree to a pre-iteration git snapshot", Category: "Session"},
+	{Name: "/rename", Args: "<name>", Description: "Assign a friendly name to the active session", Category: "Session", NeedsArgs: true},
+	{Name: "/export", Args: "[path.md]", Description: "Export session summary to a Markdown file", Category: "Session"},
+	{Name: "/quit", Aliases: []string{"/exit", "/q"}, Description: "Exit safely", Category: "Session"},
 
-	// Konteks & Utilitas
-	{Name: "/compact", Args: "[fokus]", Description: "Ringkas konteks dengan handoff terstruktur", Category: "Konteks"},
-	{Name: "/context", Description: "Visual breakdown token, model, pinned files, konvensi & artefak", Category: "Konteks"},
-	{Name: "/pin", Args: "[file]", Description: "Pin file agar selalu masuk ke konteks setiap turn & subagent", Category: "Konteks"},
-	{Name: "/unpin", Args: "[file|all]", Description: "Lepas pin file dari konteks aktif", Category: "Konteks"},
-	{Name: "/copy", Args: "[code|all]", Description: "Salin blok kode terakhir / respons (clipboard + OSC 52)", Category: "Konteks"},
-	{Name: "/plan", Description: "Buka tab SPEC.md & PLAN.md", Category: "Konteks"},
-	{Name: "/diff", Description: "Buka tab live git diff", Category: "Konteks"},
-	{Name: "/verify", Description: "Jalankan formatter, linter & unit test lokal", Category: "Konteks"},
+	// Context & Utilities
+	{Name: "/compact", Args: "[focus]", Description: "Compact context with a structured handoff", Category: "Context"},
+	{Name: "/context", Description: "Visual token breakdown, model, pinned files, conventions & artifacts", Category: "Context"},
+	{Name: "/pin", Args: "[file]", Description: "Pin a file so it is always included in every turn & subagent", Category: "Context"},
+	{Name: "/unpin", Args: "[file|all]", Description: "Unpin file(s) from active context", Category: "Context"},
+	{Name: "/copy", Args: "[code|all]", Description: "Copy last code block / response (clipboard + OSC 52)", Category: "Context"},
+	{Name: "/plan", Description: "Open GOAL.md / SPEC.md / PLAN.md tab", Category: "Context"},
+	{Name: "/diff", Description: "Open live git diff tab", Category: "Context"},
+	{Name: "/verify", Description: "Run local formatter, linter & unit tests", Category: "Context"},
 
-	// Mode & Eksekusi
-	{Name: "/guided-goal", Aliases: []string{"/gg"}, Args: "[tujuan]", Description: "Wizard interaktif Guided Goal (DoD, verifikasi, scope, budget)", Category: "Eksekusi"},
-	{Name: "/goal", Args: "[tujuan|status|edit]", Description: "Lihat/edit kontrak GOAL aktif atau mulai Guided Goal cepat", Category: "Eksekusi"},
-	{Name: "/subagent", Aliases: []string{"/sa"}, Args: "[role] [--model m] <task>", Description: "Jalankan subagent khusus (research|review|coder) dengan live telemetry", Category: "Eksekusi", NeedsArgs: true},
-	{Name: "/parallel", Aliases: []string{"/par"}, Args: "<t1> ;; <t2>", Description: "Fan-out beberapa subagent paralel secara bersamaan", Category: "Eksekusi", NeedsArgs: true},
-	{Name: "/agents", Description: "Tampilkan daftar agent/subagent aktif & riwayat model/token", Category: "Eksekusi"},
-	{Name: "/caveman", Args: "[off|lite|full|ultra]", Description: "Mode hemat output token bergaya Caveman", Category: "Optimasi"},
-	{Name: "/compress", Aliases: []string{"/rtk"}, Args: "[on|off]", Description: "Kompresi output CLI ala RTK sebelum masuk konteks AI", Category: "Optimasi"},
-	{Name: "/effort", Args: "[auto|low|medium|high|xhigh|max]", Description: "Atur level reasoning `agy --effort`", Category: "Optimasi"},
-	{Name: "/mcp", Args: "[list|add|remove|enable|disable]", Description: "Kelola & hubungkan MCP server lewat `agy mcp`", Category: "Ekstensi"},
-	{Name: "/remember", Aliases: []string{"/rule"}, Args: "[aturan|clear|edit]", Description: "Simpan aturan koreksi persisten per-repo (zero repo clutter)", Category: "Ekstensi"},
-	{Name: "/worktree", Aliases: []string{"/wt"}, Args: "[list|add|remove]", Description: "Kelola git worktree (list, tambah, atau hapus)", Category: "Ekstensi"},
-	{Name: "/model", Aliases: []string{"/models"}, Args: "[heavy] [fast]", Description: "Ganti pasangan model heavy/fast", Category: "Eksekusi"},
-	{Name: "/mode", Args: "[loop|direct|ask]", Description: "Ubah mode eksekusi (LOOP / DIRECT / ASK)", Category: "Eksekusi"},
-	{Name: "/quick", Aliases: []string{"/q!"}, Args: "<prompt>", Description: "Mode cepat sekali jalan tanpa siklus 5 fase", Category: "Eksekusi", NeedsArgs: true},
-	{Name: "/done", Description: "Akhiri fase Discovery & susun PLAN.md", Category: "Eksekusi"},
-	{Name: "/steer", Args: "<instruksi>", Description: "Immediate steer: potong turn aktif & koreksi langsung", Category: "Eksekusi", NeedsArgs: true},
+	// Mode & Execution
+	{Name: "/guided-goal", Aliases: []string{"/gg"}, Args: "[objective]", Description: "Interactive Guided Goal wizard (DoD, verification, scope, budget)", Category: "Execution"},
+	{Name: "/goal", Args: "[objective|status|edit]", Description: "View/edit active GOAL contract or start a quick Guided Goal", Category: "Execution"},
+	{Name: "/subagent", Aliases: []string{"/sa"}, Args: "[role] [--model m] <task>", Description: "Run a dedicated subagent (research|review|coder) with live telemetry", Category: "Execution", NeedsArgs: true},
+	{Name: "/parallel", Aliases: []string{"/par"}, Args: "<t1> ;; <t2>", Description: "Fan out multiple parallel subagents concurrently", Category: "Execution", NeedsArgs: true},
+	{Name: "/agents", Description: "Show active & recent agents/subagents with models and tokens", Category: "Execution"},
+	{Name: "/caveman", Args: "[off|lite|full|ultra]", Description: "Caveman ultra-terse output mode to save tokens", Category: "Optimization"},
+	{Name: "/compress", Aliases: []string{"/rtk"}, Args: "[on|off]", Description: "RTK-style CLI output compression before entering AI context", Category: "Optimization"},
+	{Name: "/effort", Args: "[auto|low|medium|high|xhigh|max]", Description: "Set reasoning effort (`agy --effort`)", Category: "Optimization"},
+	{Name: "/mcp", Args: "[list|add|remove|enable|disable]", Description: "Manage and connect MCP servers via `agy mcp`", Category: "Extensions"},
+	{Name: "/remember", Aliases: []string{"/rule"}, Args: "[rule|clear|edit]", Description: "Save persistent per-repo correction rules (zero repo clutter)", Category: "Extensions"},
+	{Name: "/worktree", Aliases: []string{"/wt"}, Args: "[list|add|remove]", Description: "Manage git worktrees (list, add, or remove)", Category: "Extensions"},
+	{Name: "/model", Aliases: []string{"/models"}, Args: "[heavy] [fast]", Description: "Switch heavy/fast model pair", Category: "Execution"},
+	{Name: "/mode", Args: "[loop|direct|ask]", Description: "Switch execution mode (LOOP / DIRECT / ASK)", Category: "Execution"},
+	{Name: "/quick", Aliases: []string{"/q!"}, Args: "<prompt>", Description: "One-shot fast turn outside the 5-phase loop", Category: "Execution", NeedsArgs: true},
+	{Name: "/done", Description: "Finish Discovery phase and generate PLAN.md", Category: "Execution"},
+	{Name: "/steer", Args: "<instruction>", Description: "Immediate steer: interrupt active turn & apply correction", Category: "Execution", NeedsArgs: true},
 
-	// Config & Sistem
-	{Name: "/commands", Description: "Daftar seluruh built-in & custom commands", Category: "Sistem"},
-	{Name: "/config", Description: "Tampilkan lokasi & ringkasan config.toml", Category: "Sistem"},
-	{Name: "/reload", Description: "Muat ulang config.toml, konvensi repo & custom commands", Category: "Sistem"},
-	{Name: "/status", Description: "Tampilkan status runtime sesi & file status herdr", Category: "Sistem"},
-	{Name: "/hotkeys", Description: "Tampilkan daftar seluruh shortcut keyboard", Category: "Sistem"},
-	{Name: "/help", Aliases: []string{"/h", "/?"}, Description: "Tampilkan bantuan lengkap", Category: "Sistem"},
+	// Config & System
+	{Name: "/commands", Description: "List all built-in and custom commands", Category: "System"},
+	{Name: "/config", Description: "Show global config.toml location & summary", Category: "System"},
+	{Name: "/reload", Description: "Reload config.toml, repo conventions & custom commands", Category: "System"},
+	{Name: "/status", Description: "Show session runtime status & herdr status file", Category: "System"},
+	{Name: "/hotkeys", Description: "Show all keyboard shortcuts", Category: "System"},
+	{Name: "/help", Aliases: []string{"/h", "/?"}, Description: "Show full help", Category: "System"},
 }
 
 const slashPopupMaxRows = 8
@@ -247,7 +247,7 @@ func (m *Model) renderSlashPopup(w int) string {
 
 	var b strings.Builder
 	b.WriteString(sAccent.Render("/ Commands"))
-	b.WriteString(sDim.Render("  ↑/↓ pilih · Tab lengkapi · Enter jalankan · Esc tutup"))
+	b.WriteString(sDim.Render("  ↑/↓ select · Tab complete · Enter run · Esc close"))
 	b.WriteByte('\n')
 	for i := start; i < end; i++ {
 		c := m.slash.matches[i]

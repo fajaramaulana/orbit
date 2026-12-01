@@ -46,35 +46,35 @@ func FormatGoalMD(g GoalContract, maxIter int) string {
 			fmt.Fprintf(&b, "- [ ] %s\n", c)
 		}
 	} else {
-		b.WriteString("- [ ] Implementasi memenuhi seluruh objektif secara lengkap tanpa regresi\n")
-		b.WriteString("- [ ] Unit test & verifikasi lokal lulus bersih\n")
-		b.WriteString("- [ ] Reviewer independen menyetujui hasil akhir (VERDICT: APPROVE)\n")
+		b.WriteString("- [ ] Implementation satisfies the full objective without regressions\n")
+		b.WriteString("- [ ] Unit tests and local verification pass cleanly\n")
+		b.WriteString("- [ ] Independent reviewer approves the final result (VERDICT: APPROVE)\n")
 	}
 	b.WriteByte('\n')
 
-	scopeDesc := "Standar (perubahan terarah + unit test)"
+	scopeDesc := "Standard (focused changes + unit tests)"
 	switch strings.ToLower(strings.TrimSpace(g.ScopeMode)) {
 	case GoalScopeStrict:
-		scopeDesc = "Ketat (minimal diff, jaga kompatibilitas penuh)"
+		scopeDesc = "Strict (minimal diff, full backwards compatibility)"
 	case GoalScopeOpen:
-		scopeDesc = "Fleksibel (refactor struktur diperbolehkan bila diperlukan)"
+		scopeDesc = "Flexible (structural refactors allowed when helpful)"
 	}
 	b.WriteString("## Scope & Guardrails\n")
 	fmt.Fprintf(&b, "- **Scope Mode:** %s\n", scopeDesc)
 	if out := strings.TrimSpace(g.OutOfScope); out != "" {
-		fmt.Fprintf(&b, "- **Out of Scope / Batasan:** %s\n", out)
+		fmt.Fprintf(&b, "- **Out of Scope / Boundaries:** %s\n", out)
 	}
 	verifyDesc := "Auto-detect repository"
 	switch strings.TrimSpace(g.VerifyCmd) {
 	case "":
 	case "skip", "SKIP":
-		verifyDesc = "Dilewati (bergantung pada Reviewer independen)"
+		verifyDesc = "Skipped (relies on independent Reviewer)"
 	default:
 		verifyDesc = "`" + strings.TrimSpace(g.VerifyCmd) + "`"
 	}
 	fmt.Fprintf(&b, "- **Verification Gate:** %s\n", verifyDesc)
-	fmt.Fprintf(&b, "- **Iteration Budget:** %d iterasi maksimal\n", max(1, maxIter))
-	fmt.Fprintf(&b, "- **Approval Gate:** %s\n", ternaryStr(g.AutoApprove, "Auto-approve setelah PLAN tersusun", "Approval manual user ([Y] Approve)"))
+	fmt.Fprintf(&b, "- **Iteration Budget:** %d max iterations\n", max(1, maxIter))
+	fmt.Fprintf(&b, "- **Approval Gate:** %s\n", ternaryStr(g.AutoApprove, "Auto-approve once PLAN is ready", "Manual user approval ([Y] Approve)"))
 	return b.String()
 }
 
@@ -83,24 +83,24 @@ func FormatGoalMD(g GoalContract, maxIter int) string {
 func FormatGoalSpecMD(g GoalContract, repo RepoInfo) string {
 	var b strings.Builder
 	b.WriteString("# SPEC\n\n")
-	b.WriteString("## Ringkasan Tujuan\n")
+	b.WriteString("## Objective Summary\n")
 	b.WriteString(strings.TrimSpace(g.Objective))
-	b.WriteString("\n\n## Konteks Repository\n")
+	b.WriteString("\n\n## Repository Context\n")
 	fmt.Fprintf(&b, "- Repo: `%s`", repo.Name)
 	if repo.Branch != "" {
 		fmt.Fprintf(&b, " (branch `%s`)", repo.Branch)
 	}
-	b.WriteString("\n\n## Kriteria Keberhasilan\n")
+	b.WriteString("\n\n## Success Criteria\n")
 	criteria := cleanCriteria(g.SuccessCriteria)
 	if len(criteria) > 0 {
 		for _, c := range criteria {
 			fmt.Fprintf(&b, "- %s\n", c)
 		}
 	} else {
-		b.WriteString("- Seluruh perubahan terimplementasi bersih dan lolos verifikasi lokal serta review independen.\n")
+		b.WriteString("- All changes implemented cleanly and passing local verification and independent review.\n")
 	}
 	if out := strings.TrimSpace(g.OutOfScope); out != "" {
-		b.WriteString("\n## Batasan (Out of Scope)\n")
+		b.WriteString("\n## Constraints (Out of Scope)\n")
 		b.WriteString(out)
 		b.WriteByte('\n')
 	}
@@ -131,7 +131,7 @@ func ternaryStr(cond bool, t, f string) string {
 func (e *Engine) StartGuidedGoal(g GoalContract, maxIter int, skipInterview bool) error {
 	g.Objective = strings.TrimSpace(g.Objective)
 	if g.Objective == "" {
-		return errors.New("objektif goal kosong")
+		return errors.New("empty goal objective")
 	}
 	if strings.TrimSpace(g.ScopeMode) == "" {
 		g.ScopeMode = GoalScopeStandard
@@ -146,7 +146,7 @@ func (e *Engine) StartGuidedGoal(g GoalContract, maxIter int, skipInterview bool
 	return e.startJob("goal", func(ctx context.Context) error {
 		s, err := NewSession(e.Repo(), g.Objective, maxIter)
 		if err != nil {
-			return fmt.Errorf("gagal membuat sesi goal: %w", err)
+			return fmt.Errorf("failed to create goal session: %w", err)
 		}
 		gCopy := g
 		gCopy.SuccessCriteria = cleanCriteria(g.SuccessCriteria)
@@ -158,10 +158,10 @@ func (e *Engine) StartGuidedGoal(g GoalContract, maxIter int, skipInterview bool
 			At:   time.Now(),
 		})
 		if err := s.WriteDoc("GOAL.md", goalMD); err != nil {
-			return fmt.Errorf("gagal menyimpan GOAL.md: %w", err)
+			return fmt.Errorf("failed to save GOAL.md: %w", err)
 		}
 		if err := s.Save(); err != nil {
-			return fmt.Errorf("gagal menyimpan sesi goal: %w", err)
+			return fmt.Errorf("failed to save goal session: %w", err)
 		}
 		s.AppendTimeline("START_GOAL objective=%q max_iter=%d skip_interview=%v auto_approve=%v",
 			oneLineStr(gCopy.Objective, 80), maxIter, skipInterview, gCopy.AutoApprove)
@@ -172,8 +172,8 @@ func (e *Engine) StartGuidedGoal(g GoalContract, maxIter int, skipInterview bool
 		e.resetRateLimits()
 
 		e.emit(ClearMsg{})
-		e.info(LSuccess, "🎯 Guided Goal aktif (sesi %s, budget %d iterasi)", s.ID, maxIter)
-		e.info(LDim, "Kontrak: %s/GOAL.md", s.Dir())
+		e.info(LSuccess, "🎯 Guided Goal active (session %s, budget %d iterations)", s.ID, maxIter)
+		e.info(LDim, "Contract: %s/GOAL.md", s.Dir())
 		e.emit(MarkdownMsg{Body: goalMD})
 		e.emit(DocsMsg{Goal: goalMD})
 
@@ -183,7 +183,7 @@ func (e *Engine) StartGuidedGoal(g GoalContract, maxIter int, skipInterview bool
 
 		specMD := FormatGoalSpecMD(gCopy, e.Repo())
 		if err := s.WriteDoc("SPEC.md", specMD); err != nil {
-			return fmt.Errorf("gagal menyimpan SPEC.md: %w", err)
+			return fmt.Errorf("failed to save SPEC.md: %w", err)
 		}
 		e.update(func(s *Session) {
 			s.Phase = PhasePlan
@@ -199,13 +199,13 @@ func formatInitialGoalPrompt(g GoalContract) string {
 	var b strings.Builder
 	b.WriteString(g.Objective)
 	if len(g.SuccessCriteria) > 0 {
-		b.WriteString("\n\nKriteria sukses awal:\n")
+		b.WriteString("\n\nInitial success criteria:\n")
 		for _, c := range g.SuccessCriteria {
 			fmt.Fprintf(&b, "- %s\n", c)
 		}
 	}
 	if strings.TrimSpace(g.OutOfScope) != "" {
-		fmt.Fprintf(&b, "\nBatasan scope: %s\n", g.OutOfScope)
+		fmt.Fprintf(&b, "\nScope boundaries: %s\n", g.OutOfScope)
 	}
 	return b.String()
 }
@@ -269,14 +269,14 @@ func (e *Engine) DeleteSession(id string) error {
 	}
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return errors.New("session ID kosong")
+		return errors.New("empty session ID")
 	}
 	dir := filepath.Join(SessionsRoot(e.Repo()), id)
 	if _, err := os.Stat(dir); err != nil {
-		return fmt.Errorf("sesi %s tidak ditemukan", id)
+		return fmt.Errorf("session %s not found", id)
 	}
 	if err := os.RemoveAll(dir); err != nil {
-		return fmt.Errorf("gagal menghapus sesi %s: %w", id, err)
+		return fmt.Errorf("failed to delete session %s: %w", id, err)
 	}
 	e.mu.Lock()
 	if e.sess != nil && e.sess.ID == id {

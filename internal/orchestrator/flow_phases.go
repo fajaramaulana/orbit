@@ -31,7 +31,7 @@ func (e *Engine) repoContext() string {
 	r := e.Repo()
 	vp := e.VerifyPlan()
 	var b strings.Builder
-	b.WriteString("# KONTEKS REPO (dari orbit)\n")
+	b.WriteString("# REPO CONTEXT (from orbit)\n")
 	fmt.Fprintf(&b, "- Working directory: %s\n", r.Cwd)
 	if r.IsGit {
 		fmt.Fprintf(&b, "- Git branch: %s\n", r.Branch)
@@ -39,16 +39,16 @@ func (e *Engine) repoContext() string {
 			fmt.Fprintf(&b, "- Git worktree: %s (main repo: %s)\n", r.WorktreeName, r.MainRepo)
 		}
 	}
-	fmt.Fprintf(&b, "- Stack terdeteksi: %s\n", vp.StackLabel())
+	fmt.Fprintf(&b, "- Detected stack: %s\n", vp.StackLabel())
 	if cmds := vp.Commands(); cmds != "" {
-		b.WriteString("- Verifikasi lokal yang dijalankan otomatis oleh orbit:\n")
+		b.WriteString("- Local verification commands run automatically by orbit:\n")
 		for ln := range strings.SplitSeq(cmds, "\n") {
 			b.WriteString("  ")
 			b.WriteString(ln)
 			b.WriteByte('\n')
 		}
 	} else {
-		b.WriteString("- Tidak ada perintah verifikasi terdeteksi.\n")
+		b.WriteString("- No local verification commands detected.\n")
 	}
 	return b.String()
 }
@@ -59,7 +59,7 @@ func (e *Engine) interview(ctx context.Context) error {
 	for {
 		s := e.session()
 		cfg := e.Config()
-		e.setPhase(PhaseDiscovery, "Fase 1 · DISCOVERY — interviewer · "+cfg.HeavyModel)
+		e.setPhase(PhaseDiscovery, "Phase 1 · DISCOVERY — interviewer · "+cfg.HeavyModel)
 		e.update(func(s *Session) { s.Status = StatusDiscovery })
 
 		last := s.Discovery[len(s.Discovery)-1].Text
@@ -70,7 +70,7 @@ func (e *Engine) interview(ctx context.Context) error {
 		}
 		full := prompts.Compose(role, e.repoContext(),
 			goalSection(s),
-			"# TASK DARI USER\n"+s.Task,
+			"# USER TASK\n"+s.Task,
 			bashCtx,
 			transcriptSection(s, true))
 		a := agentRun{
@@ -84,7 +84,7 @@ func (e *Engine) interview(ctx context.Context) error {
 		}
 		if s.ConvInterviewer != "" && len(s.Discovery) > 1 {
 			a.conv = s.ConvInterviewer
-			a.prompt = "Jawaban user:\n\n" + last
+			a.prompt = "User answer:\n\n" + last
 			if bashCtx != "" {
 				a.prompt = bashCtx + "\n\n" + a.prompt
 			}
@@ -102,15 +102,15 @@ func (e *Engine) interview(ctx context.Context) error {
 		})
 		if steers := e.drainSteering(); len(steers) > 0 {
 			joined := strings.Join(steers, "\n\n")
-			e.info(LInfo, "📌 Memproses %d follow-up dari antrean…", len(steers))
+			e.info(LInfo, "📌 Processing %d queued follow-up message(s)…", len(steers))
 			e.update(func(s *Session) {
 				s.Discovery = append(s.Discovery, Message{Role: "user", Text: joined, At: time.Now()})
 			})
 			continue
 		}
-		hint := "Jawab pertanyaan di atas (Enter kirim), atau ketik /done untuk menyusun PLAN."
+		hint := "Answer the questions above (Enter to send), or type /done to generate PLAN."
 		if ready {
-			hint = "Konteks dinilai cukup ✓ — ketik /done untuk lanjut ke PLAN, atau tambahkan detail."
+			hint = "Context looks complete ✓ — type /done to move to PLAN, or add more details."
 		}
 		e.awaitMode(AwaitDiscovery, hint)
 		return nil
@@ -130,14 +130,14 @@ func transcriptSection(s *Session, includeLast bool) string {
 	if t == "" {
 		return ""
 	}
-	return "# TRANSKRIP DISCOVERY SEJAUH INI\n" + runner.TruncateMiddle(t, 40*1024)
+	return "# DISCOVERY TRANSCRIPT SO FAR\n" + runner.TruncateMiddle(t, 40*1024)
 }
 
 func (e *Engine) writeSpec(ctx context.Context) error {
 	s := e.session()
 	cfg := e.Config()
-	e.setPhase(PhaseDiscovery, "Fase 1 · Menyusun SPEC.md — interviewer · "+cfg.HeavyModel)
-	full := prompts.Compose(prompts.Interviewer, e.repoContext(), goalSection(s), "# TASK DARI USER\n"+s.Task,
+	e.setPhase(PhaseDiscovery, "Phase 1 · Writing SPEC.md — interviewer · "+cfg.HeavyModel)
+	full := prompts.Compose(prompts.Interviewer, e.repoContext(), goalSection(s), "# USER TASK\n"+s.Task,
 		transcriptSection(s, true), prompts.Get(prompts.SpecRequest))
 	a := agentRun{role: prompts.Interviewer, model: cfg.HeavyModel, chain: cfg.EffectiveHeavyChain(), mode: cfg.ReadOnlyMode,
 		prompt: full, timeout: 10 * time.Minute, log: "spec.ndjson"}
@@ -158,7 +158,7 @@ func (e *Engine) writeSpec(ctx context.Context) error {
 	})
 	s.AppendTimeline("SPEC written (%d bytes)", len(spec))
 	e.emit(DocsMsg{Goal: s.ReadDoc("GOAL.md"), Spec: spec, Plan: s.ReadDoc("PLAN.md")})
-	e.info(LSuccess, "✓ SPEC.md tersimpan → %s/SPEC.md", s.Dir())
+	e.info(LSuccess, "✓ SPEC.md saved → %s/SPEC.md", s.Dir())
 	return nil
 }
 
@@ -166,9 +166,9 @@ func (e *Engine) writeSpec(ctx context.Context) error {
 func (e *Engine) planPhase(ctx context.Context, feedback string) error {
 	s := e.session()
 	cfg := e.Config()
-	title := "Fase 2 · PLAN — planner · " + cfg.HeavyModel
+	title := "Phase 2 · PLAN — planner · " + cfg.HeavyModel
 	if feedback != "" {
-		title = "Fase 2 · Revisi PLAN — planner · " + cfg.HeavyModel
+		title = "Phase 2 · Revising PLAN — planner · " + cfg.HeavyModel
 	}
 	e.setPhase(PhasePlan, title)
 	e.update(func(s *Session) { s.Status = StatusPlanning })
@@ -183,15 +183,15 @@ func (e *Engine) planPhase(ctx context.Context, feedback string) error {
 		full = prompts.Compose(prompts.Planner, e.repoContext(), conventions,
 			goalSec,
 			"# SPEC.md\n"+runner.TruncateMiddle(spec, capSpec),
-			"# PLAN SEBELUMNYA\n"+runner.TruncateMiddle(prevPlan, capPlan),
-			"# FEEDBACK REVISI DARI USER\n"+feedback+"\n\nTulis ulang PLAN lengkap yang sudah direvisi.")
+			"# PREVIOUS PLAN\n"+runner.TruncateMiddle(prevPlan, capPlan),
+			"# REVISION FEEDBACK FROM USER\n"+feedback+"\n\nRewrite the complete revised PLAN.")
 	}
 	a := agentRun{role: prompts.Planner, model: cfg.HeavyModel, chain: cfg.EffectiveHeavyChain(), mode: cfg.ReadOnlyMode,
 		prompt: full, timeout: 15 * time.Minute, log: fmt.Sprintf("plan-%s.ndjson", time.Now().Format("150405"))}
 	if feedback != "" && s.ConvPlanner != "" {
 		a.conv = s.ConvPlanner
-		a.prompt = "# FEEDBACK REVISI DARI USER\n" + feedback +
-			"\n\nRevisi PLAN sesuai feedback. Output HANYA dokumen PLAN lengkap, baris pertama `# PLAN`."
+		a.prompt = "# REVISION FEEDBACK FROM USER\n" + feedback +
+			"\n\nRevise the PLAN according to the feedback. Output ONLY the full PLAN document, first line `# PLAN`."
 		a.fallback = full
 	}
 	res, err := e.runAgent(ctx, a)
@@ -216,10 +216,10 @@ func (e *Engine) planPhase(ctx context.Context, feedback string) error {
 	})
 	s.AppendTimeline("PLAN written (%d bytes) revision=%v", len(plan), feedback != "")
 	e.emit(DocsMsg{Goal: goalDoc, Spec: spec, Plan: plan})
-	e.info(LSuccess, "✓ PLAN.md tersimpan → %s/PLAN.md", s.Dir())
+	e.info(LSuccess, "✓ PLAN.md saved → %s/PLAN.md", s.Dir())
 	if autoApprove {
 		s.AppendTimeline("PLAN AUTO-APPROVED (Goal Mode)")
-		e.info(LSuccess, "🎯 Goal Auto-Approve aktif — langsung mulai loop CODE → VERIFY → REVIEW")
+		e.info(LSuccess, "🎯 Goal Auto-Approve enabled — starting CODE → VERIFY → REVIEW loop")
 		return e.loop(ctx)
 	}
 	e.awaitMode(AwaitApproval, "")
@@ -238,7 +238,7 @@ func (e *Engine) loop(ctx context.Context) error {
 			return nil
 		}
 		if !first {
-			e.info(LDim, "⏱  jeda %s sebelum iterasi %d…", cfg.IterDelay(), iter)
+			e.info(LDim, "⏱  pausing %s before iteration %d…", cfg.IterDelay(), iter)
 			if err := e.sleepFunc(ctx, cfg.IterDelay()); err != nil {
 				return err
 			}
@@ -266,7 +266,7 @@ func (e *Engine) loop(ctx context.Context) error {
 		}
 
 		// ---- Phase 4, gate 1: local verifier (0 quota)
-		e.setPhase(PhaseVerify, fmt.Sprintf("Fase 4 · Gerbang 1 — verifikasi lokal · iterasi %d/%d", iter, s.MaxIter))
+		e.setPhase(PhaseVerify, fmt.Sprintf("Phase 4 · Gate 1 — local verification · iteration %d/%d", iter, s.MaxIter))
 		rep := e.runVerifier(ctx, fmt.Sprintf("iter-%02d-verify.log", iter))
 		if rep.Canceled || ctx.Err() != nil {
 			return context.Canceled
@@ -315,7 +315,7 @@ func (e *Engine) loop(ctx context.Context) error {
 		e.update(func(s *Session) {
 			s.Verdict = verdict
 			s.LastFailure = "review"
-			s.LastFeedback = "Reviewer independen: VERDICT " + verdict + "\n\n" + runner.TruncateMiddle(body, capFeedback)
+			s.LastFeedback = "Independent reviewer: VERDICT " + verdict + "\n\n" + runner.TruncateMiddle(body, capFeedback)
 			s.RecordAttempt(IterAttempt{
 				Iter:    iter,
 				Model:   cfg.HeavyModel,
@@ -325,14 +325,14 @@ func (e *Engine) loop(ctx context.Context) error {
 			s.CompletedIter = iter
 			s.ResumeAt = ""
 		})
-		e.info(LWarn, "↺ Reviewer: %s — temuan dikirim ke coder.", verdict)
+		e.info(LWarn, "↺ Reviewer: %s — findings sent back to coder.", verdict)
 	}
 }
 
 func (e *Engine) finishMaxIter(maxIter, nextExtra int) {
-	e.update(func(s *Session) { s.Status = StatusMaxIter; s.PauseReason = "MAX_ITER tercapai" })
+	e.update(func(s *Session) { s.Status = StatusMaxIter; s.PauseReason = "MAX_ITER reached" })
 	e.displayPhase(PhaseIdle)
-	e.info(LError, "✗ MAX_ITER (%d) tercapai tanpa APPROVE. Lihat /diff. /resume memberi %d iterasi tambahan.", maxIter, nextExtra)
+	e.info(LError, "✗ MAX_ITER (%d) reached without APPROVE. Check /diff. /resume adds %d more iterations.", maxIter, nextExtra)
 	e.emit(MarkdownMsg{Body: "```\n" + GitDiffStat(e.Repo().Cwd) + "\n```"})
 	e.awaitMode(AwaitIdle, "")
 }
@@ -365,7 +365,7 @@ func (e *Engine) handleVerifyFailure(iter int, cfg Config, rep verifier.Report) 
 	var sameCount int
 	e.update(func(s *Session) {
 		s.LastFailure = "verify"
-		s.LastFeedback = "Verifier lokal GAGAL:\n\n" + log
+		s.LastFeedback = "Local verifier FAILED:\n\n" + log
 		if slices.Contains(fastChain, s.LastModel) {
 			s.FastFails++
 		}
@@ -387,11 +387,11 @@ func (e *Engine) handleVerifyFailure(iter int, cfg Config, rep verifier.Report) 
 		s.ResumeAt = ""
 		s.Verdict = "-"
 	})
-	e.info(LError, "✗ Gerbang 1 FAIL — reviewer dilewati, log error dikirim ke coder.")
+	e.info(LError, "✗ Gate 1 FAIL — skipping reviewer, sending error log to coder.")
 
 	if sameCount >= 3 {
-		e.pause(StatusPaused, fmt.Sprintf("watchdog: error verifier identik %dx (%s) — butuh arahan user", sameCount, errHash))
-		e.info(LError, "🛑 WATCHDOG: Error verifier identik %dx berturut-turut (hash %s). Loop di-PAUSE — beri arahan atau /rewind lalu /resume.", sameCount, errHash)
+		e.pause(StatusPaused, fmt.Sprintf("watchdog: identical verifier error %dx (%s) — needs user guidance", sameCount, errHash))
+		e.info(LError, "🛑 WATCHDOG: Identical verifier error %dx in a row (hash %s). Loop PAUSED — provide guidance or /rewind then /resume.", sameCount, errHash)
 		e.awaitMode(AwaitIdle, "")
 		return true
 	}
@@ -399,10 +399,10 @@ func (e *Engine) handleVerifyFailure(iter int, cfg Config, rep verifier.Report) 
 		e.update(func(s *Session) {
 			s.FastFails = 2
 			s.ForceReset = true
-			s.CompactionNote = fmt.Sprintf("WATCHDOG: Error verifier identik 2x berturut-turut (hash %s). Pendekatan sebelumnya GAGAL — wajib ganti strategi!", errHash)
+			s.CompactionNote = fmt.Sprintf("WATCHDOG: Identical verifier error 2x in a row (hash %s). Previous approach FAILED — must change strategy!", errHash)
 			s.AppendTimeline("WATCHDOG_ESCALATE iter=%d hash=%s", iter, errHash)
 		})
-		e.info(LWarn, "⚠ WATCHDOG: Error verifier identik 2x (hash %s) — compaction terstruktur + eskalasi ke model terkuat!", errHash)
+		e.info(LWarn, "⚠ WATCHDOG: Identical verifier error 2x (hash %s) — structured compaction + escalating to strongest model!", errHash)
 	}
 	return false
 }
@@ -412,14 +412,14 @@ func (e *Engine) injectSteering(iter int, steers []string) {
 		return
 	}
 	var b strings.Builder
-	b.WriteString("## ARAHAN STEERING DARI USER (WAJIB DIPATUHI)\n")
+	b.WriteString("## USER STEERING INSTRUCTIONS (MUST FOLLOW)\n")
 	for _, st := range steers {
 		b.WriteString("- ")
 		b.WriteString(strings.TrimSpace(st))
 		b.WriteByte('\n')
 	}
 	block := strings.TrimSpace(b.String())
-	e.info(LInfo, "📌 Menyuntikkan %d arahan steering ke iterasi %d…", len(steers), iter)
+	e.info(LInfo, "📌 Injecting %d steering instruction(s) into iteration %d…", len(steers), iter)
 	e.update(func(s *Session) {
 		s.ResumeAt = ""
 		if strings.TrimSpace(s.LastFeedback) == "" {
@@ -443,11 +443,11 @@ func (e *Engine) codeStep(ctx context.Context, iter int) error {
 			e.update(func(s *Session) {
 				s.ForceReset = true
 				s.ConvCoder = ""
-				s.CompactionNote = fmt.Sprintf("Auto-compact otomatis pada iterasi %d (konteks %d%% ≥ %d%%)", iter, snap.ContextPct, cfg.AutoCompactPct)
+				s.CompactionNote = fmt.Sprintf("Auto-compact triggered at iteration %d (context %d%% ≥ %d%%)", iter, snap.ContextPct, cfg.AutoCompactPct)
 				_ = s.WriteDoc("COMPACT.md", BuildCompactionHandoff(s, cwd))
 				s.AppendTimeline("AUTO_COMPACT iter=%d ctx=%d%%", iter, snap.ContextPct)
 			})
-			e.info(LWarn, "🗜️ Auto-compact dipicu (konteks %d%% ≥ %d%%) — reset conversation dengan handoff terstruktur.", snap.ContextPct, cfg.AutoCompactPct)
+			e.info(LWarn, "🗜️ Auto-compact triggered (context %d%% ≥ %d%%) — resetting conversation with structured handoff.", snap.ContextPct, cfg.AutoCompactPct)
 			s = e.session()
 		}
 	}
@@ -455,9 +455,9 @@ func (e *Engine) codeStep(ctx context.Context, iter int) error {
 	fresh := NeedsFreshConversation(s, iter, cfg.ResetEvery)
 	note := reason
 	if fresh && iter > 1 {
-		note += " · conversation di-reset (konteks ringkas)"
+		note += " · conversation reset (condensed context)"
 	}
-	e.setPhase(PhaseCode, fmt.Sprintf("Fase 3 · CODE — coder · iterasi %d/%d · %s", iter, s.MaxIter, model))
+	e.setPhase(PhaseCode, fmt.Sprintf("Phase 3 · CODE — coder · iteration %d/%d · %s", iter, s.MaxIter, model))
 	e.info(LDim, "model: %s (%s)", model, note)
 
 	spec := runner.TruncateMiddle(s.ReadDoc("SPEC.md"), capSpec)
@@ -477,7 +477,7 @@ func (e *Engine) codeStep(ctx context.Context, iter int) error {
 			e.consumeBashContexts(),
 			goalSec,
 			"# SPEC.md\n"+spec, "# PLAN.md (APPROVED)\n"+plan,
-			fmt.Sprintf("# INSTRUKSI\nIterasi %d/%d. Implementasikan PLAN secara penuh sekarang, termasuk unit test.%s", iter, s.MaxIter, extra))
+			fmt.Sprintf("# INSTRUCTIONS\nIteration %d/%d. Implement the full PLAN now, including unit tests.%s", iter, s.MaxIter, extra))
 	case fresh:
 		prompt = e.condensedCoderPrompt(s, iter, spec, plan, e.consumeBashContexts())
 	default:
@@ -486,7 +486,7 @@ func (e *Engine) codeStep(ctx context.Context, iter int) error {
 		if bc := e.consumeBashContexts(); bc != "" {
 			bashSec = bc + "\n\n"
 		}
-		prompt = fmt.Sprintf("%s# FEEDBACK — iterasi %d/%d\n\n%s\n\nPerbaiki semua masalah di atas secara presisi tanpa merusak perilaku lain. Jangan commit.",
+		prompt = fmt.Sprintf("%s# FEEDBACK — iteration %d/%d\n\n%s\n\nFix all issues above precisely without breaking existing behavior. Do not commit.",
 			bashSec, iter, s.MaxIter, s.LastFeedback)
 	}
 	chain := cfg.EffectiveHeavyChain()
@@ -534,8 +534,8 @@ func (e *Engine) handleCoderFailure(ctx context.Context, iter int, model string,
 			s.ToolLoopCount++
 			loops = s.ToolLoopCount
 			s.LastFailure = "coder_error"
-			s.LastFeedback = err.Error() + "\nHentikan pengulangan tool call dan ubah pendekatan!"
-			s.CompactionNote = "WATCHDOG: " + err.Error() + " — pendekatan sebelumnya terjebak loop tool call."
+			s.LastFeedback = err.Error() + "\nStop repeating tool calls and change your approach!"
+			s.CompactionNote = "WATCHDOG: " + err.Error() + " — previous approach got stuck in a tool-call loop."
 			s.RecordAttempt(IterAttempt{
 				Iter:    iter,
 				Model:   model,
@@ -549,18 +549,18 @@ func (e *Engine) handleCoderFailure(ctx context.Context, iter int, model string,
 			s.AppendTimeline("WATCHDOG_TOOL_LOOP iter=%d count=%d", iter, loops)
 		})
 		if loops >= 2 {
-			e.pause(StatusPaused, "watchdog: tool loop berulang 2x — butuh arahan user")
-			e.info(LError, "🛑 WATCHDOG: Tool call berulang terdeteksi %dx. Loop di-PAUSE — beri arahan atau /rewind lalu /resume.", loops)
+			e.pause(StatusPaused, "watchdog: repeated tool loop 2x — needs user guidance")
+			e.info(LError, "🛑 WATCHDOG: Repeated tool-call loop detected %dx. Loop PAUSED — provide guidance or /rewind then /resume.", loops)
 			e.awaitMode(AwaitIdle, "")
 			return errWatchdogPause
 		}
-		e.info(LWarn, "⚠ WATCHDOG: %v — reset konteks terstruktur & eskalasi ke model terkuat.", err)
+		e.info(LWarn, "⚠ WATCHDOG: %v — structured context reset & escalating to strongest model.", err)
 		return errIterationFailed
 	}
 	e.info(LError, "✗ coder error: %v", err)
 	e.update(func(s *Session) {
 		s.LastFailure = "coder_error"
-		s.LastFeedback = "Run coder sebelumnya gagal/terputus: " + err.Error() + "\nPeriksa state working tree (git diff) dan lanjutkan implementasi."
+		s.LastFeedback = "Previous coder run failed/interrupted: " + err.Error() + "\nInspect the working tree state (git diff) and continue implementation."
 		s.RecordAttempt(IterAttempt{
 			Iter:    iter,
 			Model:   model,
@@ -577,32 +577,34 @@ func (e *Engine) handleCoderFailure(ctx context.Context, iter int, model string,
 func (e *Engine) condensedCoderPrompt(s *Session, iter int, spec, plan, bashCtx string) string {
 	handoff := BuildCompactionHandoff(s, e.Repo().Cwd)
 	return prompts.Compose(prompts.Coder, e.repoContext(), LoadRepoConventions(e.Repo()),
+		e.pinnedFilesSection(),
 		bashCtx,
 		goalSection(s),
 		"# SPEC.md\n"+spec,
 		"# PLAN.md (APPROVED)\n"+plan,
-		fmt.Sprintf("# STATUS SAAT INI (COMPACTION HANDOFF — iterasi %d/%d)\n%s", iter, s.MaxIter, handoff),
-		"# INSTRUKSI\nLanjutkan dari kondisi working tree saat ini tanpa mengulangi pendekatan yang gagal di atas, perbaiki feedback terakhir, dan pastikan seluruh PLAN terpenuhi. Jangan commit.")
+		fmt.Sprintf("# CURRENT STATUS (COMPACTION HANDOFF — iteration %d/%d)\n%s", iter, s.MaxIter, handoff),
+		"# INSTRUCTIONS\nContinue from the current working tree without repeating failed approaches above, fix the latest feedback, and satisfy the full PLAN. Do not commit.")
 }
 
 func (e *Engine) reviewStep(ctx context.Context, iter int) (string, string, error) {
 	s := e.session()
 	cfg := e.Config()
 	repo := e.Repo()
-	e.setPhase(PhaseReview, fmt.Sprintf("Fase 4 · Gerbang 2 — reviewer independen · %s", cfg.HeavyModel))
+	e.setPhase(PhaseReview, fmt.Sprintf("Phase 4 · Gate 2 — independent reviewer · %s", cfg.HeavyModel))
 	diff := GitDiff(repo.Cwd)
 	diffNote := ""
 	if len(diff) > capDiff {
-		diffNote = "\n(diff dipotong — jalankan `git diff` sendiri untuk bagian lengkap)"
+		diffNote = "\n(diff truncated — run `git diff` directly for the full output)"
 	}
 	goalSec := goalSection(s)
 	prompt := prompts.Compose(prompts.Reviewer, e.repoContext(), LoadRepoConventions(repo),
+		e.pinnedFilesSection(),
 		goalSec,
 		"# SPEC.md\n"+runner.TruncateMiddle(s.ReadDoc("SPEC.md"), capSpec),
 		"# PLAN.md\n"+runner.TruncateMiddle(s.ReadDoc("PLAN.md"), capPlan),
-		"# HASIL GERBANG 1 (verifier lokal): PASS",
+		"# GATE 1 RESULT (local verifier): PASS",
 		"# GIT DIFF (working tree vs HEAD)\n```diff\n"+runner.TruncateMiddle(diff, capDiff)+"\n```"+diffNote,
-		sectionIf("# FILE BARU (untracked)\n", UntrackedContents(repo.Cwd, capUntracked)),
+		sectionIf("# NEW FILES (untracked)\n", UntrackedContents(repo.Cwd, capUntracked)),
 	)
 	a := agentRun{role: prompts.Reviewer, model: cfg.HeavyModel, chain: cfg.EffectiveHeavyChain(), mode: cfg.ReadOnlyMode, prompt: prompt,
 		timeout: 15 * time.Minute, log: fmt.Sprintf("iter-%02d-review.ndjson", iter)}
@@ -613,7 +615,7 @@ func (e *Engine) reviewStep(ctx context.Context, iter int) (string, string, erro
 		if err == nil || errors.Is(err, ErrRateLimited) || ctx.Err() != nil {
 			break
 		}
-		e.info(LWarn, "reviewer error (percobaan %d): %v", attempt, err)
+		e.info(LWarn, "reviewer error (attempt %d): %v", attempt, err)
 	}
 	if err != nil {
 		return "", "", err
@@ -621,9 +623,9 @@ func (e *Engine) reviewStep(ctx context.Context, iter int) (string, string, erro
 	verdict, body := ParseVerdict(res.Response)
 	_ = os.WriteFile(s.LogPath(fmt.Sprintf("iter-%02d-review.md", iter)), []byte(res.Response), 0o644)
 	if verdict == VerdictUnknown {
-		e.info(LWarn, "Reviewer tidak mengeluarkan baris VERDICT — dianggap REQUEST_CHANGES.")
+		e.info(LWarn, "Reviewer did not emit a VERDICT line — treating as REQUEST_CHANGES.")
 		verdict = VerdictRequestChanges
-		body = "Reviewer tidak mengikuti format VERDICT. Output reviewer:\n" + body
+		body = "Reviewer did not follow the VERDICT format. Reviewer output:\n" + body
 	}
 	s.AppendTimeline("REVIEW iter=%d verdict=%s", iter, verdict)
 	return verdict, body, nil
@@ -639,9 +641,9 @@ func (e *Engine) runVerifier(ctx context.Context, logName string) verifier.Repor
 	vp := e.activeVerifyPlan()
 	if len(vp.Steps) == 0 {
 		if vp.StackLabel() == "goal-skip" {
-			e.info(LDim, "Verifikasi lokal dilewati oleh kontrak Goal — Gerbang 1 dianggap PASS.")
+			e.info(LDim, "Local verification skipped by Goal contract — Gate 1 treated as PASS.")
 		} else {
-			e.info(LWarn, "Tidak ada perintah verifikasi terdeteksi (set ORBIT_VERIFY untuk override) — Gerbang 1 dianggap PASS.")
+			e.info(LWarn, "No verification commands detected (set ORBIT_VERIFY to override) — Gate 1 treated as PASS.")
 		}
 	}
 	hooks := verifier.Hooks{
@@ -653,7 +655,7 @@ func (e *Engine) runVerifier(ctx context.Context, logName string) verifier.Repor
 	if logF != nil {
 		rep = verifier.Run(ctx, e.Repo().Cwd, vp, hooks, logF)
 		if cerr := logF.Close(); cerr != nil {
-			e.info(LWarn, "gagal menutup log verifikasi %s: %v", logName, cerr)
+			e.info(LWarn, "failed to close verification log %s: %v", logName, cerr)
 		}
 	} else {
 		rep = verifier.Run(ctx, e.Repo().Cwd, vp, hooks, nil)
@@ -671,7 +673,7 @@ func (e *Engine) runVerifier(ctx context.Context, logName string) verifier.Repor
 	e.verify = status
 	e.lastVerifyOut = rep.FailureLog(capFeedback)
 	if e.lastVerifyOut == "" && status == "PASS" {
-		e.lastVerifyOut = "Gerbang 1 PASS (semua perintah verifikasi lulus)"
+		e.lastVerifyOut = "Gate 1 PASS (all verification commands passed)"
 	}
 	if e.sess != nil {
 		e.sess.VerifyStatus = status
@@ -680,7 +682,7 @@ func (e *Engine) runVerifier(ctx context.Context, logName string) verifier.Repor
 	e.mu.Unlock()
 	e.emitStatus()
 	if status == "PASS" {
-		e.info(LSuccess, "✓ Gerbang 1 PASS")
+		e.info(LSuccess, "✓ Gate 1 PASS")
 	}
 	return rep
 }
@@ -699,24 +701,24 @@ func (e *Engine) success(iter int) {
 	stat := GitDiffStat(e.Repo().Cwd)
 	e.displayPhase(PhaseIdle)
 	dur := time.Since(s.CreatedAt).Round(time.Second)
-	summary := fmt.Sprintf(`## ✅ SELESAI — loop sukses
+	summary := fmt.Sprintf(`## ✅ DONE — loop succeeded
 
 | | |
 |---|---|
 | Task | %s |
-| Iterasi | %d/%d |
-| Gerbang 1 (lokal) | PASS |
+| Iterations | %d/%d |
+| Gate 1 (local) | PASS |
 | Reviewer | VERDICT: APPROVE |
-| Durasi sesi | %s |
-| Token | %d |
+| Session duration | %s |
+| Tokens | %d |
 
 ### git diff --stat
 `+"```"+`
 %s
 `+"```"+`
 
-> Perubahan **belum di-commit**. Cek dengan `+"`/diff`"+`, lalu commit manual bila sudah puas.
-> Ketik instruksi lanjutan atau task baru di bawah.`,
+> Changes are **not committed**. Inspect with `+"`/diff`"+`, then commit manually when ready.
+> Type a follow-up instruction or a new task below.`,
 		oneLineStr(s.Task, 80), iter, s.MaxIter, dur, s.TotalTokens, stat)
 	_ = s.WriteDoc("SUMMARY.md", summary)
 	s.AppendTimeline("SUCCESS iter=%d", iter)

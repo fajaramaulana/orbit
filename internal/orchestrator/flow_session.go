@@ -14,23 +14,23 @@ import (
 func (e *Engine) StartTask(task string) error {
 	task = strings.TrimSpace(task)
 	if task == "" {
-		return errors.New("task kosong")
+		return errors.New("empty task")
 	}
 	return e.startJob("discovery", func(ctx context.Context) error {
 		cfg := e.Config()
 		s, err := NewSession(e.Repo(), task, cfg.MaxIter)
 		if err != nil {
-			return fmt.Errorf("gagal membuat sesi: %w", err)
+			return fmt.Errorf("failed to create session: %w", err)
 		}
 		s.Discovery = append(s.Discovery, Message{Role: "user", Text: e.ExpandContextMentions(task), At: time.Now()})
 		if err := s.Save(); err != nil {
-			return fmt.Errorf("gagal menyimpan sesi: %w", err)
+			return fmt.Errorf("failed to save session: %w", err)
 		}
 		s.AppendTimeline("START task=%q", task)
 		e.mu.Lock()
 		e.sess = s
 		e.mu.Unlock()
-		e.info(LDim, "Sesi %s · state: %s", s.ID, s.Dir())
+		e.info(LDim, "Session %s · state: %s", s.ID, s.Dir())
 		return e.interview(ctx)
 	})
 }
@@ -43,7 +43,7 @@ func (e *Engine) Reply(text string) error {
 	}
 	s := e.session()
 	if s == nil || (s.Status != StatusDiscovery && s.Status != StatusInterrupted && s.Status != StatusPaused) {
-		return errors.New("tidak ada sesi discovery aktif")
+		return errors.New("no active discovery session")
 	}
 	return e.startJob("discovery", func(ctx context.Context) error {
 		expanded := e.ExpandContextMentions(text)
@@ -58,7 +58,7 @@ func (e *Engine) Reply(text string) error {
 // FinishDiscovery (/done) writes SPEC.md and moves to Phase 2.
 func (e *Engine) FinishDiscovery() error {
 	if s := e.session(); s == nil || s.Phase != PhaseDiscovery {
-		return errors.New("/done hanya berlaku saat fase DISCOVERY")
+		return errors.New("/done is only valid during the DISCOVERY phase")
 	}
 	return e.startJob("spec", func(ctx context.Context) error {
 		if err := e.writeSpec(ctx); err != nil {
@@ -72,7 +72,7 @@ func (e *Engine) FinishDiscovery() error {
 func (e *Engine) RevisePlan(feedback string) error {
 	feedback = strings.TrimSpace(feedback)
 	if feedback == "" {
-		return errors.New("feedback revisi kosong")
+		return errors.New("empty revision feedback")
 	}
 	return e.startJob("plan", func(ctx context.Context) error { return e.planPhase(ctx, feedback) })
 }
@@ -81,7 +81,7 @@ func (e *Engine) RevisePlan(feedback string) error {
 func (e *Engine) Approve() error {
 	s := e.session()
 	if s == nil || s.ReadDoc("PLAN.md") == "" {
-		return errors.New("belum ada PLAN untuk di-approve")
+		return errors.New("no PLAN available to approve")
 	}
 	return e.startJob("loop", func(ctx context.Context) error {
 		e.update(func(s *Session) {
@@ -97,7 +97,7 @@ func (e *Engine) Approve() error {
 func (e *Engine) CancelPlan() {
 	e.update(func(s *Session) { s.Status = StatusCancelled })
 	e.displayPhase(PhaseIdle)
-	e.info(LWarn, "Plan dibatalkan — kembali ke IDLE.")
+	e.info(LWarn, "Plan cancelled — returning to IDLE.")
 	e.awaitMode(AwaitIdle, "")
 }
 
@@ -105,12 +105,12 @@ func (e *Engine) CancelPlan() {
 func (e *Engine) Quick(prompt string) error {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
-		return errors.New("pemakaian: /quick <prompt>")
+		return errors.New("usage: /quick <prompt>")
 	}
 	return e.startJob("quick", func(ctx context.Context) error {
 		cfg := e.Config()
 		e.emit(PhaseMsg{Phase: PhaseIdle, Title: "⚡ QUICK · " + cfg.FastModel})
-		promptBody := "# PERMINTAAN\n" + e.ExpandContextMentions(prompt)
+		promptBody := "# REQUEST\n" + e.ExpandContextMentions(prompt)
 		if bashCtx := e.consumeBashContexts(); bashCtx != "" {
 			promptBody = bashCtx + "\n\n" + promptBody
 		}
@@ -125,7 +125,7 @@ func (e *Engine) Quick(prompt string) error {
 		if err != nil {
 			return err
 		}
-		e.info(LSuccess, "✓ Quick selesai.")
+		e.info(LSuccess, "✓ Quick complete.")
 		e.awaitMode(e.currentAwait(), "")
 		return nil
 	})
@@ -135,7 +135,7 @@ func (e *Engine) Quick(prompt string) error {
 func (e *Engine) Verify() error {
 	return e.startJob("verify", func(ctx context.Context) error {
 		prev := e.Snapshot().Phase
-		e.setPhaseDisplayOnly(PhaseVerify, "Gerbang 1 · Verifikasi lokal (manual)")
+		e.setPhaseDisplayOnly(PhaseVerify, "Gate 1 · Local verification (manual)")
 		rep := e.runVerifier(ctx, "manual-verify.log")
 		e.displayPhase(prev)
 		if rep.Canceled {
@@ -208,7 +208,7 @@ func (e *Engine) Rewind(iter int) error {
 	}
 	s := e.session()
 	if s == nil {
-		return errors.New("tidak ada sesi aktif untuk /rewind")
+		return errors.New("no active session to /rewind")
 	}
 	repo := e.Repo()
 	if !repo.IsGit {
@@ -223,7 +223,7 @@ func (e *Engine) Rewind(iter int) error {
 		}
 	}
 	if target == nil {
-		return fmt.Errorf("snapshot untuk iterasi %d tidak ditemukan", iter)
+		return fmt.Errorf("snapshot for iteration %d not found", iter)
 	}
 	if err := RestoreGitSnapshot(repo.Root, target.Hash); err != nil {
 		return err
@@ -238,16 +238,16 @@ func (e *Engine) Rewind(iter int) error {
 		s.VerifyStatus = "-"
 		s.Verdict = "-"
 		s.Status = StatusPaused
-		s.PauseReason = fmt.Sprintf("rewind ke snapshot pra-iterasi %d (%s)", iter, short(target.Hash))
+		s.PauseReason = fmt.Sprintf("rewound to pre-iteration %d snapshot (%s)", iter, short(target.Hash))
 		s.AppendTimeline("REWIND iter=%d hash=%s", iter, short(target.Hash))
 	})
 	e.displayPhase(PhaseIdle)
-	e.info(LSuccess, "↺ Working tree dikembalikan ke snapshot pra-iterasi %d (%s). Gunakan /diff untuk cek atau /resume untuk lanjut.", iter, short(target.Hash))
+	e.info(LSuccess, "↺ Working tree restored to pre-iteration %d snapshot (%s). Check with /diff or continue with /resume.", iter, short(target.Hash))
 	e.awaitMode(AwaitIdle, "")
 	return nil
 }
 
-// Compact (/compact [fokus]) builds a structured handoff summary, resets saved
+// Compact (/compact [focus]) builds a structured handoff summary, resets saved
 // conversation IDs, and forces the next turn to start cleanly with the handoff.
 func (e *Engine) Compact(focus ...string) error {
 	if e.Busy() {
@@ -255,15 +255,15 @@ func (e *Engine) Compact(focus ...string) error {
 	}
 	s := e.session()
 	if s == nil {
-		return errors.New("tidak ada sesi aktif untuk /compact")
+		return errors.New("no active session to /compact")
 	}
 	focusText := ""
 	if len(focus) > 0 {
 		focusText = strings.TrimSpace(strings.Join(focus, " "))
 	}
-	note := fmt.Sprintf("Manual compaction pada %s", time.Now().Format("15:04:05"))
+	note := fmt.Sprintf("Manual compaction at %s", time.Now().Format("15:04:05"))
 	if focusText != "" {
-		note += " · fokus: " + focusText
+		note += " · focus: " + focusText
 	}
 	var handoff string
 	var writeErr error
@@ -279,10 +279,10 @@ func (e *Engine) Compact(focus ...string) error {
 		s.AppendTimeline("COMPACT (%d bytes) focus=%q", len(handoff), focusText)
 	})
 	if writeErr != nil {
-		return fmt.Errorf("gagal menulis COMPACT.md: %w", writeErr)
+		return fmt.Errorf("failed to write COMPACT.md: %w", writeErr)
 	}
 	e.emit(MarkdownMsg{Body: "## 🗜️ Compaction Handoff\n\n" + handoff})
-	e.info(LSuccess, "✓ Konteks di-compact & conversation di-reset. Iterasi berikutnya memakai handoff terstruktur.")
+	e.info(LSuccess, "✓ Context compacted & conversations reset. Next iteration will use the structured handoff.")
 	return nil
 }
 
@@ -293,7 +293,7 @@ func (e *Engine) Resume(id string) error {
 	}
 	s, err := LoadSession(e.Repo(), id)
 	if err != nil {
-		return fmt.Errorf("gagal memuat sesi %s: %w", id, err)
+		return fmt.Errorf("failed to load session %s: %w", id, err)
 	}
 	e.mu.Lock()
 	e.sess = s
@@ -304,10 +304,10 @@ func (e *Engine) Resume(id string) error {
 	e.mu.Unlock()
 	e.resetRateLimits()
 	e.emit(ClearMsg{})
-	e.info(LInfo, "↻ Melanjutkan sesi %s (%s, fase %s, iterasi %d/%d)", s.ID, s.Status, s.Phase, s.CompletedIter, s.MaxIter)
+	e.info(LInfo, "↻ Resuming session %s (%s, phase %s, iteration %d/%d)", s.ID, s.Status, s.Phase, s.CompletedIter, s.MaxIter)
 	e.emit(MarkdownMsg{Body: "**Task:** " + s.Task})
 	if s.PauseReason != "" {
-		e.info(LDim, "Alasan berhenti sebelumnya: %s", s.PauseReason)
+		e.info(LDim, "Previous stop reason: %s", s.PauseReason)
 	}
 	goalDoc, spec, plan := s.ReadDoc("GOAL.md"), s.ReadDoc("SPEC.md"), s.ReadDoc("PLAN.md")
 	e.emit(DocsMsg{Goal: goalDoc, Spec: spec, Plan: plan})
@@ -352,7 +352,7 @@ func (e *Engine) Resume(id string) error {
 		if n := len(s.Discovery); n == 0 || s.Discovery[n-1].Role == "user" {
 			return e.startJob("discovery", e.interview)
 		}
-		e.awaitMode(AwaitDiscovery, "Lanjutkan menjawab, atau /done untuk menyusun PLAN.")
+		e.awaitMode(AwaitDiscovery, "Continue answering, or type /done to generate PLAN.")
 		return nil
 	}
 }

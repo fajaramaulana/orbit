@@ -12,10 +12,10 @@ import (
 )
 
 // ErrRateLimited signals that agy reported a rate limit / quota exhaustion.
-var ErrRateLimited = errors.New("rate limit / kuota habis")
+var ErrRateLimited = errors.New("rate limit / quota exhausted")
 
 // ErrToolLoop signals that the stream watchdog detected a repetitive tool loop.
-var ErrToolLoop = errors.New("watchdog: tool call berulang tanpa progres")
+var ErrToolLoop = errors.New("watchdog: repeated tool calls without progress")
 
 var rateLimitRe = regexp.MustCompile(`(?i)(\b429\b|rate[\s_-]?limit(ed|s)?|resource[\s_-]?exhausted|too many requests|quota[\s_-]*(exceeded|exhausted|reached|limit)|exceeded[^.\n]{0,40}quota|usage[\s_-]?limit|out of (credits|quota)|capacity (exceeded|exhausted))`)
 
@@ -110,18 +110,18 @@ func ExtractDoc(resp, heading string) string {
 		}
 	}
 	if s == "" {
-		return heading + "\n\n(kosong)"
+		return heading + "\n\n(empty)"
 	}
 	return heading + "\n\n" + s
 }
 
 // Model selection reasons.
 const (
-	reasonFirst    = "iterasi pertama → heavy"
-	reasonMinor    = "perbaikan lint/test minor → fast"
-	reasonEscalate = "fast gagal 2x berturut-turut → eskalasi heavy"
-	reasonReview   = "temuan reviewer → heavy"
-	reasonError    = "run sebelumnya error → heavy"
+	reasonFirst    = "first iteration → heavy"
+	reasonMinor    = "minor lint/test fix → fast"
+	reasonEscalate = "fast failed 2x in a row → escalate to heavy"
+	reasonReview   = "reviewer findings → heavy"
+	reasonError    = "previous run errored → heavy"
 )
 
 // PickModel implements the quota-saving strategy: heavy on the first
@@ -182,7 +182,7 @@ func SummarizeFailure(s string, maxLen int) string {
 // latest error log.
 func BuildCompactionHandoff(s *Session, cwd string) string {
 	var b strings.Builder
-	b.WriteString("### Yang Sudah Diubah (working tree)\n```\n")
+	b.WriteString("### Current Changes (working tree)\n```\n")
 	b.WriteString(GitDiffStat(cwd))
 	b.WriteString("\n```\n")
 
@@ -193,13 +193,13 @@ func BuildCompactionHandoff(s *Session, cwd string) string {
 		}
 	}
 	if len(failed) > 0 {
-		b.WriteString("\n### Pendekatan Sebelumnya yang Gagal (JANGAN DIULANG)\n")
+		b.WriteString("\n### Previous Failed Approaches (DO NOT REPEAT)\n")
 		for _, a := range failed {
 			model := a.Model
 			if model == "" {
 				model = "-"
 			}
-			fmt.Fprintf(&b, "- Iterasi %d (`%s`, `%s`): %s", a.Iter, model, a.Outcome, a.Summary)
+			fmt.Fprintf(&b, "- Iteration %d (`%s`, `%s`): %s", a.Iter, model, a.Outcome, a.Summary)
 			if a.ErrHash != "" {
 				fmt.Fprintf(&b, " [err:%s]", a.ErrHash[:min(8, len(a.ErrHash))])
 			}
@@ -208,14 +208,14 @@ func BuildCompactionHandoff(s *Session, cwd string) string {
 	}
 
 	if note := strings.TrimSpace(s.CompactionNote); note != "" {
-		b.WriteString("\n### Catatan Watchdog / Compaction\n")
+		b.WriteString("\n### Watchdog / Compaction Notes\n")
 		b.WriteString(note)
 		b.WriteByte('\n')
 	}
 
 	fb := strings.TrimSpace(s.LastFeedback)
 	if fb != "" {
-		b.WriteString("\n### Error / Feedback Terakhir\n")
+		b.WriteString("\n### Last Error / Feedback\n")
 		b.WriteString(runner.TruncateMiddle(fb, capFeedback))
 		b.WriteString("\n")
 	}

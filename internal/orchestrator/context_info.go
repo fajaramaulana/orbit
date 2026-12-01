@@ -25,7 +25,7 @@ var (
 )
 
 // ParsePlanProgress extracts checklist completion (`- [x]` vs `- [ ]`) or,
-// when checkboxes are absent, numbered steps under `## Langkah Implementasi`
+// when checkboxes are absent, numbered steps under `## Implementation Steps`
 // (or any top-level numbered steps).
 func ParsePlanProgress(planMD string, completedIter int) PlanProgress {
 	var p PlanProgress
@@ -44,14 +44,16 @@ func ParsePlanProgress(planMD string, completedIter int) PlanProgress {
 		return p
 	}
 
-	// Fallback: numbered steps in PLAN.md (`## Langkah Implementasi` preferred).
+	// Fallback: numbered steps in PLAN.md (`## Implementation Steps` preferred).
 	inSteps := false
-	hasStepsSection := strings.Contains(strings.ToLower(planMD), "langkah implementasi")
+	lowPlan := strings.ToLower(planMD)
+	hasStepsSection := strings.Contains(lowPlan, "implementation steps") || strings.Contains(lowPlan, "langkah implementasi")
 	var steps []string
 	for _, ln := range lines {
 		trim := strings.TrimSpace(ln)
 		if strings.HasPrefix(trim, "## ") {
-			inSteps = strings.Contains(strings.ToLower(trim), "langkah implementasi")
+			lowTrim := strings.ToLower(trim)
+			inSteps = strings.Contains(lowTrim, "implementation steps") || strings.Contains(lowTrim, "langkah implementasi")
 			continue
 		}
 		if hasStepsSection && !inSteps {
@@ -77,29 +79,31 @@ func ParsePlanProgress(planMD string, completedIter int) PlanProgress {
 // ContextStats summarizes active prompt/context usage for `/context` and the
 // status bar context meter.
 type ContextStats struct {
-	ActiveModel     string
-	ActiveRole      string
-	HeavyModel      string
-	FastModel       string
-	Caveman         string
-	Effort          string
-	TokenCompress   bool
-	SavedTokens     int
-	AutoCompactPct  int
-	EstimatedTokens int
-	ContextWindow   int
-	Percent         int
-	LastInputTokens int
-	GoalBytes       int
-	SpecBytes       int
-	PlanBytes       int
-	CompactBytes    int
-	FeedbackBytes   int
-	RulesBytes      int
-	PinnedBytes     int
-	BashBytes       int
-	ConventionFiles []string
-	PinnedFiles     []string
+	ActiveModel      string
+	ActiveRole       string
+	HeavyModel       string
+	FastModel        string
+	Caveman          string
+	Effort           string
+	TokenCompress    bool
+	SavedTokens      int
+	AutoCompactPct   int
+	EstimatedTokens  int
+	ContextWindow    int
+	Percent          int
+	LastInputTokens  int
+	GoalBytes        int
+	SpecBytes        int
+	PlanBytes        int
+	CompactBytes     int
+	FeedbackBytes    int
+	RulesBytes       int
+	GlobalRulesBytes int
+	PinnedBytes      int
+	BashBytes        int
+	ConventionFiles  []string
+	GlobalRuleFiles  []string
+	PinnedFiles      []string
 }
 
 // ContextStats calculates live context usage estimates for the active session.
@@ -121,6 +125,7 @@ func (e *Engine) ContextStats() ContextStats {
 		AutoCompactPct:  cfg.AutoCompactPct,
 		ContextWindow:   cfg.ContextWindow,
 		ConventionFiles: RepoConventionFiles(repo),
+		GlobalRuleFiles: GlobalRuleFiles(),
 		PinnedFiles:     e.PinnedFiles(),
 	}
 	if st.ContextWindow <= 0 {
@@ -133,6 +138,9 @@ func (e *Engine) ContextStats() ContextStats {
 	}
 	if rules := LoadRepoRules(repo); rules != "" {
 		st.RulesBytes = len(rules)
+	}
+	if gr := LoadGlobalRules(); gr != "" {
+		st.GlobalRulesBytes = len(gr)
 	}
 	if pinned := e.pinnedFilesSection(); pinned != "" {
 		st.PinnedBytes = len(pinned)
@@ -169,7 +177,7 @@ func (e *Engine) ContextStats() ContextStats {
 func (e *Engine) PinFile(pathArg string) (string, error) {
 	pathArg = strings.TrimSpace(strings.TrimPrefix(pathArg, "@"))
 	if pathArg == "" {
-		return "", errors.New("pemakaian: /pin <path-file>")
+		return "", errors.New("usage: /pin <file-path>")
 	}
 	repo := e.Repo()
 	abs := pathArg
@@ -178,10 +186,10 @@ func (e *Engine) PinFile(pathArg string) (string, error) {
 	}
 	info, err := os.Stat(abs)
 	if err != nil {
-		return "", fmt.Errorf("file tidak ditemukan: %s", pathArg)
+		return "", fmt.Errorf("file not found: %s", pathArg)
 	}
 	if info.IsDir() {
-		return "", fmt.Errorf("%s adalah direktori, bukan file", pathArg)
+		return "", fmt.Errorf("%s is a directory, not a file", pathArg)
 	}
 	rel := pathArg
 	if r, err := filepath.Rel(repo.Cwd, abs); err == nil && !strings.HasPrefix(r, "..") {
@@ -238,7 +246,7 @@ func (e *Engine) pinnedFilesSection() string {
 	}
 	repo := e.Repo()
 	var b strings.Builder
-	b.WriteString("# PINNED FILES (/pin — selalu dimuat ke konteks)\n")
+	b.WriteString("# PINNED FILES (/pin — always included in context)\n")
 	total := 0
 	const maxTotal = 48 * 1024
 	for _, rel := range paths {

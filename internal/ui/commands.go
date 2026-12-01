@@ -15,7 +15,7 @@ import (
 func (m *Model) submit(text string) tea.Cmd {
 	if shellCmd, attach, ok := ParseInlineBash(text); ok {
 		m.addUser(text)
-		m.addInfo(orchestrator.LDim, "⏳ Menjalankan `"+shellCmd+"`…")
+		m.addInfo(orchestrator.LDim, "⏳ Running `"+shellCmd+"`…")
 		return tea.Batch(m.switchTab(tabStream), runInlineBashCmd(m.repo.Cwd, shellCmd, attach))
 	}
 	if strings.HasPrefix(text, "/") {
@@ -93,9 +93,9 @@ func (m *Model) runCommand(text string) tea.Cmd {
 		m.blocks[0].invalidate()
 		m.refreshStream(false)
 		if err != nil {
-			m.addInfo(orchestrator.LWarn, fmt.Sprintf("⚠ Reload selesai dengan catatan: %v", err))
+			m.addInfo(orchestrator.LWarn, fmt.Sprintf("⚠ Reload completed with warning: %v", err))
 		} else {
-			m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Config, konvensi repo, dan %d custom command dimuat ulang.", n))
+			m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Reloaded config, repo conventions, and %d custom commands.", n))
 		}
 		return nil
 	case "/done":
@@ -119,7 +119,7 @@ func (m *Model) runCommand(text string) tea.Cmd {
 				m.openGoalWizard("")
 				return nil
 			}
-			m.addInfo(orchestrator.LInfo, "Belum ada kontrak Goal aktif. Jalankan `/guided-goal` untuk membuatnya.")
+			m.addInfo(orchestrator.LInfo, "No active Goal contract yet. Run `/guided-goal` to create one.")
 			return nil
 		}
 		m.addUser("🎯 /goal " + rest)
@@ -154,7 +154,7 @@ func (m *Model) runCommand(text string) tea.Cmd {
 		return m.cmdWorktree(rest)
 	case "/quick", "/q!":
 		if rest == "" {
-			m.addInfo(orchestrator.LWarn, "pemakaian: /quick <prompt>")
+			m.addInfo(orchestrator.LWarn, "usage: /quick <prompt>")
 			return nil
 		}
 		m.addUser("⚡ " + rest)
@@ -162,7 +162,7 @@ func (m *Model) runCommand(text string) tea.Cmd {
 		return m.switchTab(tabStream)
 	case "/steer":
 		if rest == "" {
-			m.addInfo(orchestrator.LWarn, "pemakaian: /steer <instruksi koreksi>")
+			m.addInfo(orchestrator.LWarn, "usage: /steer <correction instruction>")
 			return nil
 		}
 		m.addUser("⚡ steer: " + rest)
@@ -212,7 +212,7 @@ func (m *Model) runCommand(text string) tea.Cmd {
 		if err != nil {
 			report(err)
 		} else {
-			m.addInfo(orchestrator.LSuccess, "✓ Sesi diekspor ke "+tildify(p))
+			m.addInfo(orchestrator.LSuccess, "✓ Session exported to "+tildify(p))
 		}
 		return nil
 	case "/rewind":
@@ -223,7 +223,7 @@ func (m *Model) runCommand(text string) tea.Cmd {
 		if rest != "" {
 			n, err := strconv.Atoi(rest)
 			if err != nil || n <= 0 {
-				m.addInfo(orchestrator.LWarn, "pemakaian: /rewind [nomor-iterasi]")
+				m.addInfo(orchestrator.LWarn, "usage: /rewind [iteration-number]")
 				return nil
 			}
 			report(m.eng.Rewind(n))
@@ -244,7 +244,7 @@ func (m *Model) runCommand(text string) tea.Cmd {
 			m.applyModels(heavy, fast)
 			return nil
 		}
-		m.addInfo(orchestrator.LDim, "memuat daftar model dari `agy models`…")
+		m.addInfo(orchestrator.LDim, "loading model list from `agy models`…")
 		return m.loadModels()
 	case "/clear":
 		m.clearViewportOnly()
@@ -259,7 +259,7 @@ func (m *Model) runCommand(text string) tea.Cmd {
 	if m.tryRunCustomCommand(cmd, rest) {
 		return m.switchTab(tabStream)
 	}
-	m.addInfo(orchestrator.LWarn, "Perintah tidak dikenal: "+cmd+" — ketik /help atau /commands")
+	m.addInfo(orchestrator.LWarn, "Unknown command: "+cmd+" — type /help or /commands")
 	return nil
 }
 
@@ -268,18 +268,18 @@ func (m *Model) cmdMode(arg string) tea.Cmd {
 		next := m.eng.CycleExecMode()
 		m.snap = m.eng.Snapshot()
 		m.updatePlaceholder()
-		m.addInfo(orchestrator.LInfo, "Mode eksekusi: "+string(next))
+		m.addInfo(orchestrator.LInfo, "Execution mode: "+string(next))
 		return nil
 	}
 	mode, ok := orchestrator.ParseExecMode(arg)
 	if !ok {
-		m.addInfo(orchestrator.LWarn, "pemakaian: /mode [loop|direct|ask]")
+		m.addInfo(orchestrator.LWarn, "usage: /mode [loop|direct|ask]")
 		return nil
 	}
 	m.eng.SetExecMode(mode)
 	m.snap = m.eng.Snapshot()
 	m.updatePlaceholder()
-	m.addInfo(orchestrator.LInfo, "Mode eksekusi: "+string(mode))
+	m.addInfo(orchestrator.LInfo, "Execution mode: "+string(mode))
 	return nil
 }
 
@@ -302,7 +302,7 @@ func (m *Model) cmdCaveman(arg string) tea.Cmd {
 		return nil
 	}
 	m.snap = m.eng.Snapshot()
-	m.addInfo(orchestrator.LSuccess, "🪨 Caveman mode: "+m.snap.Caveman+" (tersimpan di config.toml)")
+	m.addInfo(orchestrator.LSuccess, "🪨 Caveman mode: "+m.snap.Caveman+" (saved to config.toml)")
 	return nil
 }
 
@@ -315,7 +315,7 @@ func (m *Model) cmdCompress(arg string) tea.Cmd {
 		on = false
 	case "":
 	default:
-		m.addInfo(orchestrator.LWarn, "pemakaian: /compress [on|off] (alias /rtk)")
+		m.addInfo(orchestrator.LWarn, "usage: /compress [on|off] (alias /rtk)")
 		return nil
 	}
 	if err := m.eng.SetTokenCompress(on); err != nil {
@@ -325,7 +325,7 @@ func (m *Model) cmdCompress(arg string) tea.Cmd {
 	m.snap = m.eng.Snapshot()
 	state := "OFF"
 	if on {
-		state = "ON (RTK-style CLI output compressor aktif)"
+		state = "ON (RTK-style CLI output compressor enabled)"
 	}
 	m.addInfo(orchestrator.LSuccess, "⚡ Token compress: "+state)
 	return nil
@@ -335,9 +335,9 @@ func (m *Model) cmdEffort(arg string) tea.Cmd {
 	if arg == "" {
 		cur := m.eng.Config().Effort
 		if cur == "" {
-			cur = "auto (default agy)"
+			cur = "auto (agy default)"
 		}
-		m.addInfo(orchestrator.LInfo, "Effort saat ini: "+cur+" — gunakan `/effort auto|low|medium|high|xhigh|max`")
+		m.addInfo(orchestrator.LInfo, "Current effort: "+cur+" — use `/effort auto|low|medium|high|xhigh|max`")
 		return nil
 	}
 	if err := m.eng.SetEffort(arg); err != nil {
@@ -358,7 +358,7 @@ func (m *Model) cmdRemember(arg string) tea.Cmd {
 	case "":
 		rules := orchestrator.LoadRepoRules(m.repo)
 		if rules == "" {
-			m.addInfo(orchestrator.LInfo, "Belum ada aturan persisten untuk repo ini. Tambah dengan `/remember <aturan>` (disimpan di "+tildify(orchestrator.RepoRulesPath(m.repo))+").")
+			m.addInfo(orchestrator.LInfo, "No persistent rules for this repo yet. Add one with `/remember <rule>` (saved to "+tildify(orchestrator.RepoRulesPath(m.repo))+").")
 			return nil
 		}
 		m.add(&block{kind: bkMarkdown, text: rules, final: true})
@@ -368,7 +368,7 @@ func (m *Model) cmdRemember(arg string) tea.Cmd {
 		if err := orchestrator.ClearRepoRules(m.repo); err != nil {
 			m.addInfo(orchestrator.LError, "✗ "+err.Error())
 		} else {
-			m.addInfo(orchestrator.LSuccess, "✓ Aturan persisten repo ini dihapus.")
+			m.addInfo(orchestrator.LSuccess, "✓ Cleared persistent rules for this repo.")
 		}
 		return nil
 	case "edit":
@@ -377,7 +377,7 @@ func (m *Model) cmdRemember(arg string) tea.Cmd {
 		if err := orchestrator.AddRepoRule(m.repo, arg); err != nil {
 			m.addInfo(orchestrator.LError, "✗ "+err.Error())
 		} else {
-			m.addInfo(orchestrator.LSuccess, "✓ Aturan disimpan di "+tildify(orchestrator.RepoRulesPath(m.repo))+" (otomatis disuntikkan ke prompt repo ini).")
+			m.addInfo(orchestrator.LSuccess, "✓ Rule saved to "+tildify(orchestrator.RepoRulesPath(m.repo))+" (auto-injected into prompts for this repo).")
 		}
 		return nil
 	}
@@ -396,7 +396,7 @@ func (m *Model) tryRunCustomCommand(cmd, rest string) bool {
 		args := orchestrator.SplitCommandArgs(rest)
 		expanded := orchestrator.ExpandCommandTemplate(cc.Template, args)
 		if expanded == "" {
-			m.addInfo(orchestrator.LWarn, "Template custom command kosong.")
+			m.addInfo(orchestrator.LWarn, "Custom command template is empty.")
 			return true
 		}
 		m.addUser(cmd + " " + rest)
@@ -429,7 +429,7 @@ func (m *Model) tryRunCustomCommand(cmd, rest string) bool {
 func (m *Model) cmdSubagent(rest string) tea.Cmd {
 	args := orchestrator.SplitCommandArgs(rest)
 	if len(args) == 0 {
-		m.addInfo(orchestrator.LWarn, "pemakaian: /subagent [research|review|coder] [--model <id>] <task>")
+		m.addInfo(orchestrator.LWarn, "usage: /subagent [research|review|coder] [--model <id>] <task>")
 		return nil
 	}
 	role := "research"
@@ -448,7 +448,7 @@ func (m *Model) cmdSubagent(rest string) tea.Cmd {
 	}
 	task := strings.TrimSpace(strings.Join(args[i:], " "))
 	if task == "" {
-		m.addInfo(orchestrator.LWarn, "pemakaian: /subagent [research|review|coder] [--model <id>] <task>")
+		m.addInfo(orchestrator.LWarn, "usage: /subagent [research|review|coder] [--model <id>] <task>")
 		return nil
 	}
 	m.addUser("🤖 /subagent " + role + ": " + task)
@@ -470,11 +470,11 @@ func (m *Model) cmdParallel(rest string) tea.Cmd {
 func (m *Model) showAgents() {
 	agents := m.eng.AgentsSnapshot()
 	if len(agents) == 0 {
-		m.addInfo(orchestrator.LInfo, "Belum ada aktivitas agent/subagent pada sesi ini. Coba `/subagent research <task>` atau `/parallel <t1> ;; <t2>`.")
+		m.addInfo(orchestrator.LInfo, "No agent/subagent activity in this session yet. Try `/subagent research <task>` or `/parallel <t1> ;; <t2>`.")
 		return
 	}
 	var b strings.Builder
-	b.WriteString("### 🤖 Live & Riwayat Agent / Subagent\n\n| Nama | Model | Status | Tool / Durasi | Token | Tugas |\n|---|---|---|---|---|---|\n")
+	b.WriteString("### 🤖 Live & History: Agents / Subagents\n\n| Name | Model | Status | Tool / Duration | Tokens | Task |\n|---|---|---|---|---|---|\n")
 	for _, a := range agents {
 		stIcon := "✓ done"
 		switch a.Status {
@@ -508,7 +508,7 @@ func (m *Model) cmdPin(rest string) tea.Cmd {
 	if strings.TrimSpace(rest) == "" {
 		pins := m.eng.PinnedFiles()
 		if len(pins) == 0 {
-			m.addInfo(orchestrator.LInfo, "Belum ada file yang di-pin. Gunakan `/pin <path-file>` agar file selalu masuk ke konteks.")
+			m.addInfo(orchestrator.LInfo, "No pinned files yet. Use `/pin <file-path>` to always include a file in context.")
 			return nil
 		}
 		var b strings.Builder
@@ -526,7 +526,7 @@ func (m *Model) cmdPin(rest string) tea.Cmd {
 		return nil
 	}
 	m.snap = m.eng.Snapshot()
-	m.addInfo(orchestrator.LSuccess, "📌 File `"+rel+"` di-pin ke konteks sesi.")
+	m.addInfo(orchestrator.LSuccess, "📌 Pinned file `"+rel+"` to session context.")
 	return nil
 }
 
@@ -534,10 +534,10 @@ func (m *Model) cmdUnpin(rest string) tea.Cmd {
 	n := m.eng.UnpinFile(rest)
 	m.snap = m.eng.Snapshot()
 	if n == 0 {
-		m.addInfo(orchestrator.LInfo, "Tidak ada file pin yang cocok untuk dilepas.")
+		m.addInfo(orchestrator.LInfo, "No matching pinned files to unpin.")
 		return nil
 	}
-	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ %d file pin dilepas dari konteks.", n))
+	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Unpinned %d file(s) from context.", n))
 	return nil
 }
 
@@ -550,7 +550,7 @@ func (m *Model) cmdWorktree(rest string) tea.Cmd {
 			return nil
 		}
 		var b strings.Builder
-		b.WriteString("### 🌳 Git Worktrees\n\n| Aktif | Branch | HEAD | Path |\n|---|---|---|---|\n")
+		b.WriteString("### 🌳 Git Worktrees\n\n| Active | Branch | HEAD | Path |\n|---|---|---|---|\n")
 		for _, wt := range wts {
 			mark := ""
 			if wt.Current {
@@ -558,7 +558,7 @@ func (m *Model) cmdWorktree(rest string) tea.Cmd {
 			}
 			fmt.Fprintf(&b, "| %s | `%s` | `%s` | `%s` |\n", mark, wt.Branch, wt.Head, tildify(wt.Path))
 		}
-		b.WriteString("\n> Tambah: `/worktree add <branch> [path]` · Hapus: `/worktree remove <path>`")
+		b.WriteString("\n> Add: `/worktree add <branch> [path]` · Remove: `/worktree remove <path>`")
 		m.add(&block{kind: bkMarkdown, text: b.String(), final: true})
 		m.refreshStream(true)
 		return m.switchTab(tabStream)
@@ -566,7 +566,7 @@ func (m *Model) cmdWorktree(rest string) tea.Cmd {
 	switch strings.ToLower(args[0]) {
 	case "add":
 		if len(args) < 2 {
-			m.addInfo(orchestrator.LWarn, "pemakaian: /worktree add <branch> [path]")
+			m.addInfo(orchestrator.LWarn, "usage: /worktree add <branch> [path]")
 			return nil
 		}
 		target := ""
@@ -578,32 +578,36 @@ func (m *Model) cmdWorktree(rest string) tea.Cmd {
 			m.addInfo(orchestrator.LError, "✗ "+err.Error())
 			return nil
 		}
-		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("🌳 Worktree dibuat di `%s` (branch `%s`). Jalankan `orbit -dir %s` untuk membukanya.", tildify(dst), args[1], dst))
+		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("🌳 Created worktree at `%s` (branch `%s`). Run `orbit -dir %s` to open it.", tildify(dst), args[1], dst))
 		return nil
 	case "remove", "rm":
 		if len(args) < 2 {
-			m.addInfo(orchestrator.LWarn, "pemakaian: /worktree remove <path>")
+			m.addInfo(orchestrator.LWarn, "usage: /worktree remove <path>")
 			return nil
 		}
 		if err := orchestrator.RemoveWorktree(m.repo, args[1]); err != nil {
 			m.addInfo(orchestrator.LError, "✗ "+err.Error())
 			return nil
 		}
-		m.addInfo(orchestrator.LSuccess, "✓ Worktree `"+args[1]+"` dihapus.")
+		m.addInfo(orchestrator.LSuccess, "✓ Removed worktree `"+args[1]+"`.")
 		return nil
 	default:
-		m.addInfo(orchestrator.LWarn, "pemakaian: /worktree [list | add <branch> [path] | remove <path>]")
+		m.addInfo(orchestrator.LWarn, "usage: /worktree [list | add <branch> [path] | remove <path>]")
 		return nil
 	}
 }
 
 func (m *Model) showContext() {
 	st := m.eng.ContextStats()
-	conv := "(tidak ada)"
+	conv := "(none)"
 	if len(st.ConventionFiles) > 0 {
 		conv = strings.Join(st.ConventionFiles, ", ")
 	}
-	pins := "(tidak ada)"
+	grules := "(none)"
+	if len(st.GlobalRuleFiles) > 0 {
+		grules = strings.Join(st.GlobalRuleFiles, ", ")
+	}
+	pins := "(none)"
 	if len(st.PinnedFiles) > 0 {
 		pins = strings.Join(st.PinnedFiles, ", ")
 	}
@@ -620,21 +624,23 @@ func (m *Model) showContext() {
 	md := fmt.Sprintf(
 		"### Context Breakdown\n\n"+
 			"`[%s]` **%d%%** · **%s / %s tok** (auto-compact: %d%%)\n\n"+
-			"| Komponen | Nilai |\n"+
+			"| Component | Value |\n"+
 			"|---|---|\n"+
-			"| Model aktif | `%s` (heavy: `%s` · fast: `%s`) |\n"+
-			"| Optimasi token | caveman: `%s` · effort: `%s` · rtk compress: %v (hemat ~%s tok) |\n"+
-			"| Input token turn terakhir | %s tok |\n"+
-			"| Konvensi repo (`AGENTS.md`/`CLAUDE.md`) | %s |\n"+
-			"| Rules `/remember` | %d bytes |\n"+
+			"| Active model | `%s` (heavy: `%s` · fast: `%s`) |\n"+
+			"| Token optimization | caveman: `%s` · effort: `%s` · rtk compress: %v (saved ~%s tok) |\n"+
+			"| Last turn input tokens | %s tok |\n"+
+			"| Repo conventions (`AGENTS.md`/`CLAUDE.md`) | %s |\n"+
+			"| Local user rules (auto-loaded) | %s (%d bytes) |\n"+
+			"| `/remember` rules | %d bytes |\n"+
 			"| Pinned files (`/pin`) | %s (%d bytes) |\n"+
 			"| `GOAL.md` / `SPEC.md` / `PLAN.md` | %d / %d / %d bytes |\n"+
 			"| `COMPACT.md` / Feedback / `!bash` | %d / %d / %d bytes |\n\n"+
-			"> Gunakan `/pin <file>` untuk mengunci file penting ke konteks, atau `/compact [fokus]` untuk meringkas manual.",
+			"> Use `/pin <file>` to lock important files into context, or `/compact [focus]` to summarize manually.",
 		bar, st.Percent, humanInt(st.EstimatedTokens), humanInt(st.ContextWindow), st.AutoCompactPct,
 		roleInfo, st.HeavyModel, st.FastModel,
 		st.Caveman, effort, st.TokenCompress, humanInt(st.SavedTokens),
 		humanInt(st.LastInputTokens), conv,
+		grules, st.GlobalRulesBytes,
 		st.RulesBytes,
 		pins, st.PinnedBytes,
 		st.GoalBytes, st.SpecBytes, st.PlanBytes,
@@ -645,7 +651,7 @@ func (m *Model) showContext() {
 
 func (m *Model) showCommands() {
 	var b strings.Builder
-	b.WriteString("### Daftar Slash Commands\n\n| Command | Kategori | Fungsi |\n|---|---|---|\n")
+	b.WriteString("### Slash Commands\n\n| Command | Category | Description |\n|---|---|---|\n")
 	for _, c := range builtinCommands {
 		name := c.Name
 		if c.Args != "" {
@@ -655,7 +661,7 @@ func (m *Model) showCommands() {
 	}
 	customs := m.eng.CustomCommands()
 	if len(customs) > 0 {
-		fmt.Fprintf(&b, "\n#### Custom Commands (`%s`)\n\n| Command | Mode | Deskripsi |\n|---|---|---|\n", tildify(orchestrator.CommandsDir()))
+		fmt.Fprintf(&b, "\n#### Custom Commands (`%s`)\n\n| Command | Mode | Description |\n|---|---|---|\n", tildify(orchestrator.CommandsDir()))
 		for _, cc := range customs {
 			mode := cc.Mode
 			if mode == "" {
@@ -670,7 +676,7 @@ func (m *Model) showCommands() {
 
 func (m *Model) showConfig() {
 	cfg := m.eng.Config()
-	md := fmt.Sprintf(`### Konfigurasi Global
+	md := fmt.Sprintf(`### Global Configuration
 
 - **File:** `+"`%s`"+`
 - **Custom commands:** `+"`%s`"+`
@@ -680,9 +686,9 @@ func (m *Model) showConfig() {
 - **Coder mode:** `+"`%s`"+` · **Print timeout:** `+"`%s`"+`
 - **Notifications (OSC 9 / BEL / notify-send):** %v
 - **Context window:** %s tok
-- **Per-repo overrides:** %d repo
+- **Per-repo overrides:** %d repo(s)
 
-> Edit file di atas lalu jalankan `+"`/reload`"+` untuk menerapkan tanpa restart TUI.`,
+> Edit the file above and run `+"`/reload`"+` to apply without restarting the TUI.`,
 		tildify(orchestrator.ConfigPath()),
 		tildify(orchestrator.CommandsDir()),
 		cfg.HeavyModel, strings.Join(cfg.EffectiveHeavyChain(), " → "),
@@ -715,7 +721,7 @@ func (m *Model) showStatus() {
 			"- **State:** `%s` · **Mode:** `%s` · **Phase:** `%s`\n"+
 			"- **Folder:** `%s`\n"+
 			"- **Branch:** `%s`%s\n"+
-			"- **Session:** `%s` · **Iterasi:** %d/%d\n"+
+			"- **Session:** `%s` · **Iteration:** %d/%d\n"+
 			"- **Model:** `%s` · **Context:** %d%%\n"+
 			"- **Verify:** `%s` · **Review:** `%s`\n"+
 			"- **Status file (`herdr`):** `%s/%d.json`",
@@ -731,30 +737,30 @@ func (m *Model) showStatus() {
 }
 
 func (m *Model) showHotkeys() {
-	md := `### Shortcut Keyboard
+	md := `### Keyboard Shortcuts
 
-| Shortcut | Fungsi |
+| Shortcut | Action |
 |---|---|
-| ` + "`Enter`" + ` | Kirim prompt / Follow-up queue saat agent bekerja |
-| ` + "`Alt+Enter` / `Ctrl+J`" + ` | Baris baru di kotak input |
+| ` + "`Enter`" + ` | Send prompt / queue follow-up while agent is working |
+| ` + "`Alt+Enter` / `Ctrl+J`" + ` | Insert newline in input box |
 | ` + "`Shift+Tab`" + ` | Cycle mode (` + "`LOOP → DIRECT → ASK`" + `) |
-| ` + "`Tab`" + ` | Pindah tab (` + "`Stream` / `Plan` / `Diff`" + `), atau lengkapi ` + "`/`" + ` / ` + "`@file`" + ` |
-| ` + "`Alt+S`" + ` | Immediate steer (potong turn aktif & kirim koreksi di input) |
-| ` + "`Ctrl+R`" + ` | Reverse fuzzy search riwayat prompt |
-| ` + "`Ctrl+G`" + ` | Edit prompt di ` + "`$EDITOR`" + ` (atau edit ` + "`PLAN.md`" + ` saat di tab Plan/Approval) |
-| ` + "`Ctrl+V`" + ` | Paste gambar PNG sebagai lampiran ` + "`@path`" + ` atau paste teks |
-| ` + "`Ctrl+O`" + ` | Expand / collapse detail output tool & verifier |
-| ` + "`↑` / `↓`" + ` | Telusuri riwayat prompt / navigasi popup |
+| ` + "`Tab`" + ` | Switch tab (` + "`Stream` / `Plan` / `Diff`" + `), or autocomplete ` + "`/`" + ` / ` + "`@file`" + ` |
+| ` + "`Alt+S`" + ` | Immediate steer (interrupt active turn & send correction from input) |
+| ` + "`Ctrl+R`" + ` | Reverse fuzzy search prompt history |
+| ` + "`Ctrl+G`" + ` | Edit prompt in ` + "`$EDITOR`" + ` (or edit ` + "`PLAN.md`" + ` while on Plan/Approval tab) |
+| ` + "`Ctrl+V`" + ` | Paste PNG image as ` + "`@path`" + ` attachment or paste text |
+| ` + "`Ctrl+O`" + ` | Expand / collapse tool & verifier output details |
+| ` + "`↑` / `↓`" + ` | Browse prompt history / navigate popup |
 | ` + "`PgUp` / `PgDn`" + ` | Scroll viewport |
-| ` + "`Ctrl+C`" + ` | Hentikan proses ` + "`agy`" + ` aktif (process group) atau keluar saat idle |
-| ` + "`!cmd` / `!!cmd`" + ` | Jalankan shell inline (` + "`!`" + ` lampirkan ke konteks, ` + "`!!`" + ` lokal saja) |`
+| ` + "`Ctrl+C`" + ` | Stop active ` + "`agy`" + ` process (process group) or quit when idle |
+| ` + "`!cmd` / `!!cmd`" + ` | Run inline shell (` + "`!`" + ` attaches to context, ` + "`!!`" + ` stays local) |`
 	m.add(&block{kind: bkMarkdown, text: md, final: true})
 	m.refreshStream(true)
 }
 
 func (m *Model) showHelp() {
 	var b strings.Builder
-	b.WriteString("### Bantuan orbit\n\n| Perintah | Fungsi |\n|---|---|\n")
+	b.WriteString("### Orbit Help\n\n| Command | Description |\n|---|---|\n")
 	for _, c := range builtinCommands {
 		name := c.Name
 		if c.Args != "" {
@@ -762,10 +768,10 @@ func (m *Model) showHelp() {
 		}
 		fmt.Fprintf(&b, "| `%s` | %s |\n", name, c.Description)
 	}
-	b.WriteString("\n**Mode (`Shift+Tab`):** `LOOP` (5 fase penuh) · `DIRECT` (edit cepat) · `ASK` (read-only Q&A).\n\n" +
-		"**Inline shell:** `!cmd` (hasil dilampirkan ke prompt berikutnya) · `!!cmd` (output lokal saja).\n\n" +
-		"**Shortcut:** `Ctrl+R` history search · `Ctrl+G` `$EDITOR` · `Ctrl+V` paste gambar/teks · `Alt+S` immediate steer · `Ctrl+O` expand/collapse tool · `Ctrl+C` stop/keluar.\n\n" +
-		"Orbit **tidak pernah** menjalankan `git commit`/`git push`.")
+	b.WriteString("\n**Modes (`Shift+Tab`):** `LOOP` (full 5 phases) · `DIRECT` (quick edits) · `ASK` (read-only Q&A).\n\n" +
+		"**Inline shell:** `!cmd` (output attached to next prompt) · `!!cmd` (local output only).\n\n" +
+		"**Shortcuts:** `Ctrl+R` history search · `Ctrl+G` `$EDITOR` · `Ctrl+V` paste image/text · `Alt+S` immediate steer · `Ctrl+O` expand/collapse tool · `Ctrl+C` stop/quit.\n\n" +
+		"Orbit **never** runs `git commit`/`git push`.")
 	m.add(&block{kind: bkMarkdown, text: b.String(), final: true})
 	m.refreshStream(true)
 }

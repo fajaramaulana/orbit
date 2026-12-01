@@ -29,7 +29,7 @@ func runHeadless(args []string) int {
 	)
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "orbit v%s — Headless / Non-Interactive Runner\n\n", version)
-		fmt.Fprintf(os.Stderr, "Pemakaian:\n  orbit run [flags] <prompt>\n\nFlags:\n")
+		fmt.Fprintf(os.Stderr, "Usage:\n  orbit run [flags] <prompt>\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -72,7 +72,7 @@ func runHeadless(args []string) int {
 	if *cavemanFlag != "" {
 		norm, ok := orchestrator.NormalizeCaveman(*cavemanFlag)
 		if !ok {
-			fmt.Fprintf(os.Stderr, "orbit run: caveman tidak valid: %q\n", *cavemanFlag)
+			fmt.Fprintf(os.Stderr, "orbit run: invalid caveman level: %q\n", *cavemanFlag)
 			return 2
 		}
 		cfg.Caveman = norm
@@ -80,7 +80,7 @@ func runHeadless(args []string) int {
 	if *effortFlag != "" {
 		norm, ok := orchestrator.NormalizeEffort(*effortFlag)
 		if !ok {
-			fmt.Fprintf(os.Stderr, "orbit run: effort tidak valid: %q\n", *effortFlag)
+			fmt.Fprintf(os.Stderr, "orbit run: invalid effort level: %q\n", *effortFlag)
 			return 2
 		}
 		cfg.Effort = norm
@@ -88,7 +88,7 @@ func runHeadless(args []string) int {
 
 	mode, ok := orchestrator.ParseExecMode(*modeFlag)
 	if !ok {
-		fmt.Fprintf(os.Stderr, "orbit run: mode tidak valid %q (gunakan direct|ask|loop)\n", *modeFlag)
+		fmt.Fprintf(os.Stderr, "orbit run: invalid mode %q (use direct|ask|loop)\n", *modeFlag)
 		return 2
 	}
 
@@ -100,7 +100,7 @@ func runHeadless(args []string) int {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
 		<-sigCh
-		fmt.Fprintln(os.Stderr, "\n[orbit] menghentikan proses…")
+		fmt.Fprintln(os.Stderr, "\n[orbit] stopping process…")
 		eng.Shutdown()
 	}()
 

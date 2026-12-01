@@ -38,30 +38,30 @@ type gwOption struct {
 }
 
 var gwVerifyOpts = []gwOption{
-	{label: "Auto-detect repository (standar)", desc: "pakai perintah verifikasi yang terdeteksi + scope standar"},
-	{label: "Auto-detect + Scope Ketat (minimal diff)", desc: "jaga kompatibilitas penuh, hindari refactor luas"},
-	{label: "Auto-detect + Bebas Refactor", desc: "izinkan perapian struktur bila dibutuhkan"},
-	{label: "Custom command…", desc: "tentukan perintah verifikasi khusus untuk goal ini"},
-	{label: "Lewati verifier lokal", desc: "hanya mengandalkan Gerbang 2 (Reviewer independen)"},
+	{label: "Auto-detect repository (standard)", desc: "use detected repo verifier + standard scope"},
+	{label: "Auto-detect + Strict Scope (minimal diff)", desc: "preserve full compatibility, avoid wide refactors"},
+	{label: "Auto-detect + Open Refactor", desc: "allow structural cleanups when helpful"},
+	{label: "Custom command…", desc: "specify a custom verification command for this goal"},
+	{label: "Skip local verifier", desc: "rely solely on Gate 2 (independent Reviewer)"},
 }
 
 var gwBudgetOpts = []gwOption{
-	{label: "5 iterasi (Standar)", desc: "cocok untuk mayoritas fitur & bugfix"},
-	{label: "8 iterasi (Menengah)", desc: "fitur multi-file atau refactor kompleks"},
-	{label: "12 iterasi (Deep Goal)", desc: "eksekusi panjang dengan banyak verifikasi"},
-	{label: "3 iterasi (Cepat)", desc: "perubahan terfokus dengan iterasi singkat"},
+	{label: "5 iterations (Standard)", desc: "good for most features & bugfixes"},
+	{label: "8 iterations (Medium)", desc: "multi-file features or complex refactors"},
+	{label: "12 iterations (Deep Goal)", desc: "long-horizon execution with thorough verification"},
+	{label: "3 iterations (Fast)", desc: "focused change with tight iteration cap"},
 }
 
 var gwLaunchOpts = []gwOption{
-	{label: "Guided AI Interview → PLAN → Approve", desc: "AI menggali kriteria sukses & edge case dulu (disarankan)"},
-	{label: "Langsung Susun PLAN → Approve", desc: "lewati interview, langsung buat GOAL + SPEC + PLAN"},
-	{label: "Guided AI Interview → PLAN → Auto-Run", desc: "auto-approve loop setelah /done & PLAN siap"},
-	{label: "Full Autonomous (Plan → Auto-Run)", desc: "langsung susun PLAN lalu jalankan loop otomatis"},
+	{label: "Guided AI Interview → PLAN → Approve", desc: "AI clarifies DoD criteria & edge cases first (recommended)"},
+	{label: "Direct to PLAN → Approve", desc: "skip interview, generate GOAL + SPEC + PLAN immediately"},
+	{label: "Guided AI Interview → PLAN → Auto-Run", desc: "auto-approve loop once /done & PLAN are ready"},
+	{label: "Full Autonomous (Plan → Auto-Run)", desc: "generate PLAN and run loop automatically"},
 }
 
 func (m *Model) openGoalWizard(initialObjective string) {
 	if m.eng.Busy() {
-		m.addInfo(orchestrator.LWarn, "Tunggu proses aktif selesai atau hentikan dengan Ctrl+C sebelum memulai /guided-goal.")
+		m.addInfo(orchestrator.LWarn, "Wait for the active process to finish or press Ctrl+C before starting /guided-goal.")
 		return
 	}
 	cfg := m.eng.Config()
@@ -126,7 +126,7 @@ func (m *Model) handleGoalWizardTextKey(k tea.KeyMsg, gw *goalWizard) (tea.Cmd, 
 		switch gw.step {
 		case gwObjective:
 			if val == "" {
-				m.addInfo(orchestrator.LWarn, "Tulis objektif goal terlebih dahulu (atau Esc untuk batal).")
+				m.addInfo(orchestrator.LWarn, "Enter a goal objective first (or press Esc to cancel).")
 				return nil, true
 			}
 			gw.objective = val
@@ -314,26 +314,26 @@ func (m *Model) renderGoalWizard(w int) string {
 	stepTag := ""
 	switch gw.step {
 	case gwObjective:
-		stepTag = "Langkah 1/5 — Objektif Akhir"
+		stepTag = "Step 1/5 — Final Objective"
 	case gwCriteria:
-		stepTag = "Langkah 2/5 — Kriteria Sukses (Definition of Done)"
+		stepTag = "Step 2/5 — Success Criteria (Definition of Done)"
 	case gwVerify:
-		stepTag = "Langkah 3/5 — Scope & Verification Gate"
+		stepTag = "Step 3/5 — Scope & Verification Gate"
 	case gwVerifyCustom:
-		stepTag = "Langkah 3/5 — Custom Verification Command"
+		stepTag = "Step 3/5 — Custom Verification Command"
 	case gwBudget:
-		stepTag = "Langkah 4/5 — Iteration Budget"
+		stepTag = "Step 4/5 — Iteration Budget"
 	case gwLaunch:
-		stepTag = "Langkah 5/5 — Alur Eksekusi"
+		stepTag = "Step 5/5 — Execution Flow"
 	}
 	b.WriteString(sSel.Render(title))
 	b.WriteString(sDim.Render("  " + stepTag))
 	b.WriteByte('\n')
 
 	if gw.objective != "" && gw.step != gwObjective {
-		summary := "Tujuan: " + oneLine(gw.objective)
+		summary := "Goal: " + oneLine(gw.objective)
 		if gw.criteriaRaw != "" && gw.step > gwCriteria {
-			summary += " · Kriteria: " + oneLine(gw.criteriaRaw)
+			summary += " · Criteria: " + oneLine(gw.criteriaRaw)
 		}
 		if gw.step > gwVerify {
 			vLabel := "auto"
@@ -355,7 +355,7 @@ func (m *Model) renderGoalWizard(w int) string {
 	if m.goalWizardWantsText() {
 		b.WriteString(m.ta.View())
 		b.WriteByte('\n')
-		b.WriteString(sFaint.Render("  Enter lanjut · Esc kembali/batal"))
+		b.WriteString(sFaint.Render("  Enter next · Esc back/cancel"))
 		return sPicker.Width(max(10, w)).Render(b.String())
 	}
 
@@ -374,6 +374,6 @@ func (m *Model) renderGoalWizard(w int) string {
 		b.WriteString(truncStr(line, max(10, w-4)))
 		b.WriteByte('\n')
 	}
-	b.WriteString(sFaint.Render("  ↑/↓ pilih · Enter konfirmasi · Esc kembali"))
+	b.WriteString(sFaint.Render("  ↑/↓ select · Enter confirm · Esc back"))
 	return sPicker.Width(max(10, w)).Render(strings.TrimRight(b.String(), "\n"))
 }

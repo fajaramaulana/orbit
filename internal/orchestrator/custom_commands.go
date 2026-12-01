@@ -24,8 +24,8 @@ const sampleCustomCommand = `---
 description: Quick code review of current git diff
 mode: ask
 ---
-Tinjau perubahan kode pada repository ini (cek ` + "`git diff`" + `) dengan fokus: $ARGUMENTS
-Berikan temuan ringkas per file dan saran perbaikan.
+Review the code changes in this repository (check ` + "`git diff`" + `) focusing on: $ARGUMENTS
+Provide concise per-file findings and suggested fixes.
 `
 
 // LoadCustomCommands scans dir for *.md templates. When dir does not exist

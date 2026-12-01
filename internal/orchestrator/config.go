@@ -20,7 +20,7 @@ import (
 
 // ErrNotGitRepo is returned by git-only operations such as Rewind when run
 // outside a git working tree.
-var ErrNotGitRepo = errors.New("direktori ini bukan repo git")
+var ErrNotGitRepo = errors.New("this directory is not a git repository")
 
 // RepoConfig holds per-repository overrides stored in global config.toml
 // so the target repository stays 100% clutter-free.
@@ -69,7 +69,7 @@ func DefaultConfig() Config {
 		Notifications:   true,
 		ContextWindow:   200000,
 		AutoCompactPct:  85,
-		Caveman:         "off",
+		Caveman:         CavemanFull,
 		TokenCompress:   true,
 		Effort:          "",
 		Repos:           map[string]RepoConfig{},
@@ -176,6 +176,9 @@ func (c *Config) normalize() {
 	}
 	if c.ContextWindow <= 0 {
 		c.ContextWindow = d.ContextWindow
+	}
+	if c.Caveman == "" {
+		c.Caveman = d.Caveman
 	}
 	if c.Repos == nil {
 		c.Repos = map[string]RepoConfig{}
@@ -331,13 +334,16 @@ func LoadRepoConventions(r RepoInfo) string {
 			sections = append(sections, "### "+rel+"\n"+runner.TruncateMiddle(txt, 16*1024))
 		}
 	}
+	if globalRules := LoadGlobalRules(); globalRules != "" {
+		sections = append(sections, globalRules)
+	}
 	if rules := LoadRepoRules(r); rules != "" {
 		sections = append(sections, rules)
 	}
 	if len(sections) == 0 {
 		return ""
 	}
-	return "# KONVENSI REPO (auto-loaded)\n" + strings.Join(sections, "\n\n")
+	return "# REPOSITORY & USER CONVENTIONS (auto-loaded)\n" + strings.Join(sections, "\n\n")
 }
 
 // RepoConventionFiles lists the relative paths of detected convention files

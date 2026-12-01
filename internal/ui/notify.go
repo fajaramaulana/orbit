@@ -95,20 +95,20 @@ func (m *Model) notifyTransition(prevState, nextState string, snap orchestrator.
 	var summary string
 	switch nextState {
 	case "waiting":
-		reason := "menunggu input"
+		reason := "waiting for input"
 		switch snap.Await {
 		case orchestrator.AwaitApproval:
-			reason = "menunggu approval PLAN"
+			reason = "waiting for PLAN approval"
 		case orchestrator.AwaitDiscovery:
-			reason = "menunggu jawaban Discovery"
+			reason = "waiting for Discovery answers"
 		}
 		summary = fmt.Sprintf("orbit [%s]: %s", m.repo.Name, reason)
 	case "done":
-		summary = fmt.Sprintf("orbit [%s]: selesai ✓", m.repo.Name)
+		summary = fmt.Sprintf("orbit [%s]: done ✓", m.repo.Name)
 	case "paused":
 		summary = fmt.Sprintf("orbit [%s]: paused (%s)", m.repo.Name, snap.PauseReason)
 	case "error":
-		summary = fmt.Sprintf("orbit [%s]: berhenti dengan error", m.repo.Name)
+		summary = fmt.Sprintf("orbit [%s]: stopped with error", m.repo.Name)
 	default:
 		return
 	}

@@ -128,7 +128,7 @@ func (e *Engine) EnqueueSteering(text string) int {
 		e.sess.AppendTimeline("STEER_ENQUEUE #%d: %s", n, text)
 	}
 	e.mu.Unlock()
-	e.info(LInfo, "📌 Antrean steering #%d — akan disuntikkan ke iterasi/turn berikutnya.", n)
+	e.info(LInfo, "📌 Queued steering #%d — will be injected into the next iteration/turn.", n)
 	e.emitStatus()
 	return n
 }
@@ -342,7 +342,7 @@ func (e *Engine) update(fn func(s *Session)) {
 // ---- jobs ----------------------------------------------------------------
 
 // ErrBusy is returned when a job is already running.
-var ErrBusy = errors.New("masih ada proses berjalan — tekan Ctrl+C untuk menghentikan")
+var ErrBusy = errors.New("a process is already running — press Ctrl+C to stop")
 
 func (e *Engine) startJob(name string, fn func(ctx context.Context) error) error {
 	e.mu.Lock()
@@ -438,7 +438,7 @@ func (e *Engine) consumeBashContexts() string {
 	e.emitStatus()
 
 	var b strings.Builder
-	b.WriteString("# OUTPUT COMMAND LOKAL (!command) DARI USER\n")
+	b.WriteString("# LOCAL COMMAND OUTPUT (!command) FROM USER\n")
 	for _, it := range items {
 		fmt.Fprintf(&b, "## $ %s\n```\n%s\n```\n\n", it.Command, it.Output)
 	}
@@ -450,12 +450,12 @@ func (e *Engine) consumeBashContexts() string {
 func (e *Engine) ImmediateSteer(instruction string) error {
 	instruction = strings.TrimSpace(instruction)
 	if instruction == "" {
-		return errors.New("instruksi steer kosong")
+		return errors.New("empty steer instruction")
 	}
 	e.mu.Lock()
 	if !e.busy || e.cancel == nil {
 		e.mu.Unlock()
-		return errors.New("tidak ada proses agy yang sedang berjalan untuk immediate steer")
+		return errors.New("no active agy process running for immediate steer")
 	}
 	e.immediateSteer = instruction
 	e.steerRequested = true
@@ -464,7 +464,7 @@ func (e *Engine) ImmediateSteer(instruction string) error {
 	}
 	cancel := e.cancel
 	e.mu.Unlock()
-	e.info(LWarn, "⚡ Immediate Steer: menghentikan turn aktif dan langsung menerapkan koreksi…")
+	e.info(LWarn, "⚡ Immediate Steer: stopping active turn and applying correction immediately…")
 	cancel()
 	return nil
 }
@@ -533,8 +533,8 @@ func (e *Engine) handleJobError(err error) {
 	sess := e.session()
 	switch {
 	case errors.Is(err, ErrRateLimited):
-		e.pause(StatusPaused, "rate limit / kuota habis")
-		e.info(LWarn, "⏸  Rate limit / kuota terdeteksi — loop di-PAUSE dan checkpoint disimpan. Lanjutkan nanti dengan /resume.")
+		e.pause(StatusPaused, "rate limit / quota exhausted")
+		e.info(LWarn, "⏸  Rate limit / quota detected — loop PAUSED and checkpoint saved. Continue later with /resume.")
 		e.awaitMode(AwaitIdle, "")
 	case errors.Is(err, context.Canceled):
 		if inst, ok := e.consumeImmediateSteer(); ok && e.root.Err() == nil {
@@ -542,29 +542,29 @@ func (e *Engine) handleJobError(err error) {
 			return
 		}
 		if sess != nil && sess.Status == StatusDiscovery && sess.Phase == PhaseDiscovery {
-			e.info(LWarn, "■ Dihentikan. Kamu bisa lanjut menjawab, ketik /done, atau /new.")
+			e.info(LWarn, "■ Stopped. You can keep answering, type /done, or start /new.")
 			e.awaitMode(AwaitDiscovery, "")
 			return
 		}
 		if sess != nil && sess.Status != StatusSuccess {
-			e.pause(StatusInterrupted, "dihentikan user (Ctrl+C)")
-			e.info(LWarn, "■ Dihentikan. Checkpoint tersimpan — /resume untuk melanjutkan.")
+			e.pause(StatusInterrupted, "stopped by user (Ctrl+C)")
+			e.info(LWarn, "■ Stopped. Checkpoint saved — run /resume to continue.")
 		} else {
 			e.displayPhase(PhaseIdle)
-			e.info(LWarn, "■ Dihentikan.")
+			e.info(LWarn, "■ Stopped.")
 		}
 		e.awaitMode(AwaitIdle, "")
 	default:
 		e.info(LError, "✗ %v", err)
 		switch {
 		case sess != nil && sess.Status == StatusDiscovery:
-			e.awaitMode(AwaitDiscovery, "Coba kirim ulang jawabanmu, atau /done.")
+			e.awaitMode(AwaitDiscovery, "Try resending your answer, or type /done.")
 		case sess != nil && sess.Status == StatusAwaitApprov && sess.ReadDoc("PLAN.md") != "":
 			e.awaitMode(AwaitApproval, "")
 		default:
 			if sess != nil && sess.Status != StatusSuccess {
 				e.pause(StatusPaused, err.Error())
-				e.info(LDim, "Checkpoint tersimpan — /resume untuk mencoba lagi.")
+				e.info(LDim, "Checkpoint saved — run /resume to retry.")
 			}
 			e.displayPhase(PhaseIdle)
 			e.awaitMode(AwaitIdle, "")
@@ -584,7 +584,7 @@ func (e *Engine) handleImmediateSteerRelaunch(inst string) {
 		})
 		_ = e.startJob("loop", e.loop)
 	case sess != nil && sess.Phase == PhasePlan:
-		e.info(LInfo, "⚡ Immediate Steer: merevisi PLAN dengan arahan baru…")
+		e.info(LInfo, "⚡ Immediate Steer: revising PLAN with new instruction…")
 		_ = e.startJob("plan", func(ctx context.Context) error { return e.planPhase(ctx, inst) })
 	case sess != nil && sess.Phase == PhaseDiscovery:
 		e.update(func(s *Session) {
@@ -668,7 +668,7 @@ func (e *Engine) resetRateLimits() {
 func (e *Engine) runAgent(ctx context.Context, a agentRun) (runner.Result, error) {
 	candidates := e.modelCandidates(a.model, a.chain)
 	if len(candidates) == 0 {
-		e.info(LError, "✗ Semua model dalam chain sudah terkena rate limit/kuota.")
+		e.info(LError, "✗ All models in the fallback chain are rate-limited/exhausted.")
 		return runner.Result{}, ErrRateLimited
 	}
 	var lastRes runner.Result
@@ -686,10 +686,10 @@ func (e *Engine) runAgent(ctx context.Context, a agentRun) (runner.Result, error
 		e.markRateLimited(model)
 		if i+1 < len(candidates) {
 			next := candidates[i+1]
-			e.info(LWarn, "⚠ Model %s kena rate limit/kuota — fallback otomatis ke %s…", model, next)
+			e.info(LWarn, "⚠ Model %s hit rate limit/quota — falling back automatically to %s…", model, next)
 			continue
 		}
-		e.info(LError, "✗ Seluruh model fallback chain habis (%s).", strings.Join(candidates, " → "))
+		e.info(LError, "✗ Entire model fallback chain exhausted (%s).", strings.Join(candidates, " → "))
 		return res, ErrRateLimited
 	}
 	return lastRes, ErrRateLimited
@@ -698,7 +698,7 @@ func (e *Engine) runAgent(ctx context.Context, a agentRun) (runner.Result, error
 func (e *Engine) runAgentWithConvFallback(ctx context.Context, a agentRun) (runner.Result, error) {
 	res, err := e.runAgentOnce(ctx, a)
 	if err != nil && a.conv != "" && a.fallback != "" && ctx.Err() == nil && !IsRateLimited(res, err) {
-		e.info(LWarn, "Gagal melanjutkan conversation %s — mencoba ulang dengan konteks ringkas baru…", short(a.conv))
+		e.info(LWarn, "Failed to resume conversation %s — retrying with fresh condensed context…", short(a.conv))
 		a.conv, a.prompt = "", a.fallback
 		res, err = e.runAgentOnce(ctx, a)
 	}
@@ -877,7 +877,7 @@ func (e *Engine) runAgentOnce(ctx context.Context, a agentRun) (runner.Result, e
 	case ctx.Err() != nil:
 		return res, ctx.Err()
 	case guardCtx.Err() == context.DeadlineExceeded:
-		return res, fmt.Errorf("agy melebihi batas waktu %s", timeout)
+		return res, fmt.Errorf("agy exceeded timeout %s", timeout)
 	case err != nil && IsRateLimited(res, err):
 		return res, fmt.Errorf("%w: %v", ErrRateLimited, err)
 	}

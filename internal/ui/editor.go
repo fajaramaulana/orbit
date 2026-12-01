@@ -42,19 +42,19 @@ func (m *Model) openExternalEditor() tea.Cmd {
 	}
 	f, err := os.CreateTemp("", "orbit-prompt-*.md")
 	if err != nil {
-		m.addInfo(orchestrator.LError, "✗ Gagal membuat file sementara editor: "+err.Error())
+		m.addInfo(orchestrator.LError, "✗ Failed to create temporary editor file: "+err.Error())
 		return nil
 	}
 	tmpPath := f.Name()
 	if _, werr := f.WriteString(m.ta.Value()); werr != nil {
 		_ = f.Close()
 		_ = os.Remove(tmpPath)
-		m.addInfo(orchestrator.LError, "✗ Gagal menulis temp file: "+werr.Error())
+		m.addInfo(orchestrator.LError, "✗ Failed to write temp file: "+werr.Error())
 		return nil
 	}
 	if cerr := f.Close(); cerr != nil {
 		_ = os.Remove(tmpPath)
-		m.addInfo(orchestrator.LError, "✗ Gagal menutup temp file: "+cerr.Error())
+		m.addInfo(orchestrator.LError, "✗ Failed to close temp file: "+cerr.Error())
 		return nil
 	}
 	cmd := exec.Command("sh", "-c", editor+` "$1"`, "_", tmpPath)
@@ -66,7 +66,7 @@ func (m *Model) openExternalEditor() tea.Cmd {
 func (m *Model) openGoalEditor() tea.Cmd {
 	goalPath := m.eng.ActiveGoalPath()
 	if goalPath == "" {
-		m.addInfo(orchestrator.LWarn, "Belum ada file GOAL.md aktif. Jalankan `/guided-goal` dulu.")
+		m.addInfo(orchestrator.LWarn, "No active GOAL.md file yet. Run `/guided-goal` first.")
 		return nil
 	}
 	editor := resolveEditor()
@@ -79,7 +79,7 @@ func (m *Model) openGoalEditor() tea.Cmd {
 func (m *Model) openRulesEditor() tea.Cmd {
 	rulesPath := orchestrator.RepoRulesPath(m.repo)
 	if _, err := os.Stat(rulesPath); os.IsNotExist(err) {
-		_ = orchestrator.AddRepoRule(m.repo, "Tambahkan aturan repo di sini")
+		_ = orchestrator.AddRepoRule(m.repo, "Add repository rules here")
 	}
 	editor := resolveEditor()
 	cmd := exec.Command("sh", "-c", editor+` "$1"`, "_", rulesPath)
@@ -93,28 +93,28 @@ func (m *Model) handleEditorFinished(msg editorFinishedMsg) {
 		defer func() { _ = os.Remove(msg.tempPath) }()
 	}
 	if msg.err != nil {
-		m.addInfo(orchestrator.LError, "✗ Editor selesai dengan error: "+msg.err.Error())
+		m.addInfo(orchestrator.LError, "✗ Editor exited with error: "+msg.err.Error())
 		return
 	}
 	switch msg.target {
 	case "plan":
 		if m.eng.ReloadPlanFromDisk() {
-			m.addInfo(orchestrator.LSuccess, "✓ PLAN.md dimuat ulang dari editor.")
+			m.addInfo(orchestrator.LSuccess, "✓ PLAN.md reloaded from editor.")
 		}
 		return
 	case "goal":
 		if m.eng.ReloadGoalFromDisk() {
-			m.addInfo(orchestrator.LSuccess, "✓ GOAL.md dimuat ulang dari editor.")
+			m.addInfo(orchestrator.LSuccess, "✓ GOAL.md reloaded from editor.")
 		}
 		return
 	case "rules":
-		m.addInfo(orchestrator.LSuccess, "✓ Aturan repo (`/remember`) disimpan.")
+		m.addInfo(orchestrator.LSuccess, "✓ Repository rules (`/remember`) saved.")
 		return
 	}
 	if msg.tempPath != "" {
 		b, err := os.ReadFile(msg.tempPath)
 		if err != nil {
-			m.addInfo(orchestrator.LError, "✗ Gagal membaca hasil editor: "+err.Error())
+			m.addInfo(orchestrator.LError, "✗ Failed to read editor output: "+err.Error())
 			return
 		}
 		m.ta.SetValue(strings.TrimRight(string(b), "\r\n"))

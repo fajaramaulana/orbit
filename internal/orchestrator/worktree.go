@@ -77,7 +77,7 @@ func AddWorktree(repo RepoInfo, branch, targetPath string) (string, error) {
 	}
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
-		return "", errors.New("pemakaian: /worktree add <branch> [path]")
+		return "", errors.New("usage: /worktree add <branch> [path]")
 	}
 	dst := strings.TrimSpace(targetPath)
 	if dst == "" {
@@ -120,7 +120,7 @@ func RemoveWorktree(repo RepoInfo, targetPath string) error {
 	}
 	dst := strings.TrimSpace(targetPath)
 	if dst == "" {
-		return errors.New("pemakaian: /worktree remove <path>")
+		return errors.New("usage: /worktree remove <path>")
 	}
 	cmd := exec.Command("git", "worktree", "remove", dst)
 	cmd.Dir = repo.Root

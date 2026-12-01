@@ -19,16 +19,16 @@ literally.
 
 ```
 # PLAN
-## Ringkasan
-## Perubahan File
-| File | Aksi (create/modify/delete) | Detail |
-## Langkah Implementasi
+## Summary
+## File Changes
+| File | Action (create/modify/delete) | Details |
+## Implementation Steps
 1. … (ordered, deterministic, each step verifiable)
-## Skenario Unit Test
+## Unit Test Scenarios
 - `TestName` — file — Given / When / Then
-## Verifikasi
+## Verification
 (the exact local commands that must pass)
-## Risiko & Mitigasi
+## Risks & Mitigations
 ```
 
 When asked to revise, output the complete revised plan (same rules), not a diff.

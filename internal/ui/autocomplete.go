@@ -147,8 +147,8 @@ func (m *Model) renderAtPopup(w int) string {
 	}
 	end := min(total, start+atMaxVisible)
 	var b strings.Builder
-	b.WriteString(sSel.Render("@file"))
-	b.WriteString(sDim.Render("  ↑/↓ pilih · Tab/Enter sisipkan · Esc tutup"))
+	b.WriteString(sSel.Render("@file / @context"))
+	b.WriteString(sDim.Render("  ↑/↓ select · Tab/Enter insert · Esc close"))
 	b.WriteByte('\n')
 	for i := start; i < end; i++ {
 		f := m.at.matches[i]

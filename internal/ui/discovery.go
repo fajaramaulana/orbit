@@ -8,14 +8,14 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-const defaultDiscoveryFallback = "Gunakan semua default yang disarankan"
+const defaultDiscoveryFallback = "Use all suggested defaults"
 
 var (
 	discBulletOptRe    = regexp.MustCompile(`^(?:[-*]\s+\[\s*\]\s+|[-*]\s+([A-Za-z0-9])[).]\s+|([A-Za-z])[).]\s+|\[(\d+)\]\s+)(.+)$`)
 	discNumberedRe     = regexp.MustCompile(`^(\d+)\.\s+(.+)$`)
 	discBoldRe         = regexp.MustCompile(`\*\*[^*]+\*\*`)
 	discItalicRe       = regexp.MustCompile(`\*([^*]+)\*`)
-	discDefaultLabelRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(default|rekomendasi)_*\s*:_*\s*(.+)$`)
+	discDefaultLabelRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(default|recommended|rekomendasi)_*\s*:_*\s*(.+)$`)
 )
 
 // parseDiscoveryOptions extracts selectable choices or quick-default actions
@@ -90,7 +90,7 @@ func parseDiscoveryOptions(resp string) []pickItem {
 	} else if len(questions) > 0 {
 		opts = append(opts, pickItem{
 			label: "✓ " + defaultDiscoveryFallback,
-			desc:  "lanjut dengan asumsi standar",
+			desc:  "proceed with standard assumptions",
 			value: defaultDiscoveryFallback,
 		})
 	}
@@ -196,8 +196,8 @@ func (m *Model) renderDiscoveryWidget(w int) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString(sInfo.Bold(true).Render("Pilihan Cepat Discovery"))
-	b.WriteString(sDim.Render("  Ctrl+N/P pilih · Enter kirim · Tab edit · Alt+1..5"))
+	b.WriteString(sInfo.Bold(true).Render("Quick Discovery Choices"))
+	b.WriteString(sDim.Render("  Ctrl+N/P select · Enter send · Tab edit · Alt+1..5"))
 	b.WriteByte('\n')
 	for i, opt := range m.discOpts {
 		prefix := "  "

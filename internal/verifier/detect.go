@@ -48,7 +48,7 @@ func (p Plan) Commands() string {
 // gofmtCheck lists unformatted Go files (tracked + new untracked, excluding
 // vendor/ and testdata/) using null-delimited paths so spaces and special
 // characters are handled safely. Read-only.
-const gofmtCheck = `out=$( { if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -z -co --exclude-standard -- '*.go' 2>/dev/null; else find . -name '*.go' -not -path './.git/*' -print0; fi; } | grep -z -v -e '^vendor/' -e '^\./vendor/' -e '/testdata/' -e '^testdata/' | xargs -0 -r sh -c 'for f do [ -f "$f" ] && gofmt -l "$f"; done' _ 2>&1 ); if [ -n "$out" ]; then echo "File belum di-gofmt:"; echo "$out"; exit 1; fi; echo "gofmt OK"`
+const gofmtCheck = `out=$( { if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then git ls-files -z -co --exclude-standard -- '*.go' 2>/dev/null; else find . -name '*.go' -not -path './.git/*' -print0; fi; } | grep -z -v -e '^vendor/' -e '^\./vendor/' -e '/testdata/' -e '^testdata/' | xargs -0 -r sh -c 'for f do [ -f "$f" ] && gofmt -l "$f"; done' _ 2>&1 ); if [ -n "$out" ]; then echo "Unformatted Go files:"; echo "$out"; exit 1; fi; echo "gofmt OK"`
 
 // LookPath is overridable in tests.
 var LookPath = exec.LookPath

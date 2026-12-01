@@ -158,15 +158,16 @@ orbit run -mode loop -max-iter 6 -verify "go test ./..." "Implement caching laye
 
 All configuration and runtime files live outside your git repositories:
 
-- **Global config:** `~/.config/orbit/config.toml`
+- **Global config:** `~/.config/orbit/config.toml` (Caveman `full` and RTK-style `token_compress = true` are enabled automatically by default; override via `/caveman off|lite|full|ultra` or `/compress off`)
 - **Custom slash commands:** `~/.config/orbit/commands/*.md` (YAML frontmatter `description`, `mode`, `model` + `$ARGUMENTS`, `$1`, `$2` substitution)
-- **Per-repo rules:** `~/.config/orbit/rules/<repo-hash>.md`
+- **Local user rules (auto-loaded):** `~/.config/orbit/rules/global.md`, `~/.gemini/GEMINI.md`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.agents/rules/*.md`, and `~/.cursor/rules/*.mdc` (`alwaysApply: true`)
+- **Per-repo rules:** `~/.config/orbit/rules/<repo-hash>.md` (managed via `/remember`)
 - **Sessions & artifacts (`GOAL.md`, `SPEC.md`, `PLAN.md`, logs):** `~/.local/share/orbit/sessions/<repo-hash>/<session-id>/`
 - **Prompt history:** `~/.local/share/orbit/history.jsonl`
 - **Exports:** `~/.local/share/orbit/exports/`
 - **Runtime status (`herdr`):** `~/.local/share/orbit/status/<pid>.json`
 
-Environment variable overrides: `ORBIT_CONFIG`, `ORBIT_HOME`, `ORBIT_HEAVY`, `ORBIT_FAST`, `ORBIT_MAX_ITER`, `ORBIT_VERIFY`, `ORBIT_SKIP_PERMISSIONS`.
+Environment variable overrides: `ORBIT_CONFIG`, `ORBIT_HOME`, `ORBIT_HEAVY`, `ORBIT_FAST`, `ORBIT_MAX_ITER`, `ORBIT_VERIFY`, `ORBIT_SKIP_PERMISSIONS`, `ORBIT_NO_GLOBAL_RULES`.
 
 ---
 

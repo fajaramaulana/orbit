@@ -264,5 +264,5 @@ func tailLines(s string, n int) string {
 	if len(lines) <= n {
 		return s
 	}
-	return fmt.Sprintf("… (%d baris disembunyikan)\n", len(lines)-n) + strings.Join(lines[len(lines)-n:], "\n")
+	return fmt.Sprintf("… (%d lines hidden)\n", len(lines)-n) + strings.Join(lines[len(lines)-n:], "\n")
 }

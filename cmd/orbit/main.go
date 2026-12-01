@@ -28,12 +28,12 @@ func main() {
 		heavyFlag      = flag.String("heavy", "", "alias for --model-heavy")
 		fastFlag       = flag.String("fast", "", "alias for --model-fast")
 		maxIterFlag    = flag.Int("max-iter", 0, "override MAX_ITER (default: 5)")
-		resumeFlag     = flag.String("resume", "", "langsung lanjutkan session ID tertentu saat TUI terbuka")
-		showVersion    = flag.Bool("version", false, "tampilkan versi orbit")
+		resumeFlag     = flag.String("resume", "", "resume a specific session ID on startup")
+		showVersion    = flag.Bool("version", false, "print orbit version")
 	)
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "orbit v%s — Interactive Agentic Coding TUI (wrapping official `agy` CLI)\n\n", version)
-		fmt.Fprintf(os.Stderr, "Pemakaian:\n  orbit [flags] [initial task prompt]\n  orbit run [flags] <prompt>   (mode headless / non-interaktif)\n\nFlags:\n")
+		fmt.Fprintf(os.Stderr, "Usage:\n  orbit [flags] [initial task prompt]\n  orbit run [flags] <prompt>   (headless / non-interactive mode)\n\nFlags:\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -48,7 +48,7 @@ func main() {
 		var err error
 		cwd, err = os.Getwd()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "orbit: gagal membaca direktori kerja: %v\n", err)
+			fmt.Fprintf(os.Stderr, "orbit: failed to read working directory: %v\n", err)
 			os.Exit(1)
 		}
 	}

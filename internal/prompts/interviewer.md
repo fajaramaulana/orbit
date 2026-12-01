@@ -12,7 +12,7 @@ interview BEFORE any code is written.
 - Keep repository inspection brief (a handful of tool calls) — just enough to
   ask sharp, repo-specific questions.
 - Never write the implementation and never produce a plan yet.
-- Reply in the same language the user writes in (default: Bahasa Indonesia).
+- Reply in the same language the user writes in (default: English).
 
 ## First turn
 1. One or two sentences on what you understood + the relevant parts of the repo.

@@ -43,7 +43,7 @@ func (m *Model) runMCPCmd(args ...string) tea.Cmd {
 func (m *Model) cmdMCP(rest string) tea.Cmd {
 	args := orchestrator.SplitCommandArgs(rest)
 	if len(args) == 0 || strings.EqualFold(args[0], "list") {
-		m.addInfo(orchestrator.LDim, "memuat daftar MCP server dari `agy mcp list`…")
+		m.addInfo(orchestrator.LDim, "loading MCP server list from `agy mcp list`…")
 		return m.loadMCPListCmd()
 	}
 	sub := strings.ToLower(args[0])
@@ -53,20 +53,20 @@ func (m *Model) cmdMCP(rest string) tea.Cmd {
 			args[0] = "remove"
 		}
 		if len(args) < 2 {
-			m.addInfo(orchestrator.LWarn, "pemakaian: /mcp "+args[0]+" <name> [cmdOrUrl args...]")
+			m.addInfo(orchestrator.LWarn, "usage: /mcp "+args[0]+" <name> [cmdOrUrl args...]")
 			return nil
 		}
-		m.addInfo(orchestrator.LDim, "⏳ Menjalankan `agy mcp "+strings.Join(args, " ")+"`…")
+		m.addInfo(orchestrator.LDim, "⏳ Running `agy mcp "+strings.Join(args, " ")+"`…")
 		return m.runMCPCmd(args...)
 	default:
 		m.add(&block{
 			kind: bkMarkdown,
-			text: "### Manajemen MCP (`agy mcp`)\n\n" +
-				"- `/mcp` atau `/mcp list` — buka picker interaktif server MCP\n" +
-				"- `/mcp add <name> <cmd|url> [args...]` — tambah/update server MCP (stdio / http)\n" +
-				"- `/mcp enable <name>` / `/mcp disable <name>` — aktifkan / nonaktifkan server\n" +
-				"- `/mcp remove <name>` — hapus server MCP\n\n" +
-				"Contoh:\n```bash\n/mcp add fs npx -y @modelcontextprotocol/server-filesystem .\n/mcp add docs https://example.com/mcp\n```",
+			text: "### MCP Management (`agy mcp`)\n\n" +
+				"- `/mcp` or `/mcp list` — open interactive MCP server picker\n" +
+				"- `/mcp add <name> <cmd|url> [args...]` — add/update an MCP server (stdio / http)\n" +
+				"- `/mcp enable <name>` / `/mcp disable <name>` — enable or disable a server\n" +
+				"- `/mcp remove <name>` — remove an MCP server\n\n" +
+				"Examples:\n```bash\n/mcp add fs npx -y @modelcontextprotocol/server-filesystem .\n/mcp add docs https://example.com/mcp\n```",
 			final: true,
 		})
 		m.refreshStream(true)
@@ -80,7 +80,7 @@ func (m *Model) handleMCPList(msg mcpListMsg) {
 		return
 	}
 	if len(msg.servers) == 0 {
-		m.addInfo(orchestrator.LInfo, "Belum ada MCP server terpasang. Tambah dengan `/mcp add <name> <cmd|url> [args...]`.")
+		m.addInfo(orchestrator.LInfo, "No MCP servers configured. Add one with `/mcp add <name> <cmd|url> [args...]`.")
 		return
 	}
 	items := make([]pickItem, 0, len(msg.servers))
@@ -96,7 +96,7 @@ func (m *Model) handleMCPList(msg mcpListMsg) {
 		})
 	}
 	m.openPicker(&picker{
-		title: "🔌 MCP Servers (Enter: toggle ON/OFF · d: hapus)",
+		title: "🔌 MCP Servers (Enter: toggle ON/OFF · d: remove)",
 		items: items,
 		onSelect: func(m *Model, it pickItem) tea.Cmd {
 			name, badge, _ := strings.Cut(it.value, "|")
