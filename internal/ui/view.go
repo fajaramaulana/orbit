@@ -1,0 +1,602 @@
+package ui
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"orbit/internal/orchestrator"
+
+	"github.com/charmbracelet/lipgloss"
+)
+
+// View implements tea.Model with an omp-style layout:
+// clean top strip -> spacious viewport -> docked bordered editor -> bottom powerline footer.
+func (m *Model) View() string {
+	if !m.ready {
+		return "\n  memuat orbit…"
+	}
+	parts := []string{m.renderTopBar()}
+	if ps := m.renderPlanStrip(); ps != "" {
+		parts = append(parts, ps)
+	}
+	parts = append(parts, m.vps[m.tab].View())
+	if as := m.renderAgentStrip(); as != "" {
+		parts = append(parts, as)
+	}
+	if h := m.renderHint(); h != "" {
+		parts = append(parts, h)
+	}
+	parts = append(parts, m.renderInput(), m.renderStatus())
+	return lipgloss.JoinVertical(lipgloss.Left, parts...)
+}
+
+// layout recomputes component sizes after every update.
+func (m *Model) layout() {
+	if !m.ready {
+		return
+	}
+	m.ta.SetWidth(max(10, m.width-6))
+	lines := m.ta.LineCount()
+	m.ta.SetHeight(clamp(lines, 1, 6))
+	used := lipgloss.Height(m.renderTopBar()) + lipgloss.Height(m.renderInput()) + lipgloss.Height(m.renderStatus())
+	if ps := m.renderPlanStrip(); ps != "" {
+		used += lipgloss.Height(ps)
+	}
+	if as := m.renderAgentStrip(); as != "" {
+		used += lipgloss.Height(as)
+	}
+	if h := m.renderHint(); h != "" {
+		used += lipgloss.Height(h)
+	}
+	vh := max(3, m.height-used)
+	for i := range m.vps {
+		if m.vps[i].Width != m.width || m.vps[i].Height != vh {
+			m.vps[i].Width = m.width
+			m.vps[i].Height = vh
+			if i == tabStream {
+				m.vps[i].GotoBottom()
+			}
+		}
+	}
+}
+
+func (m *Model) renderTopBar() string {
+	w := max(1, m.width)
+	var ph []string
+	for _, p := range orchestrator.Phases {
+		if p == m.snap.Phase {
+			ph = append(ph, sPhaseOn.Render(string(p)))
+		} else {
+			ph = append(ph, sPhaseOff.Render(string(p)))
+		}
+	}
+	left := " " + sLogo.Render("◆ orbit") + sFaint.Render(" │ ") + strings.Join(ph, sFaint.Render(" · "))
+	if m.snap.SessionName != "" {
+		left += sFaint.Render(" · ") + sWarn.Render(truncStr(m.snap.SessionName, 20))
+	}
+	if m.snap.GoalObjective != "" {
+		left += sFaint.Render(" · ") + sOK.UnsetBold().Render("🎯 "+truncStr(m.snap.GoalObjective, 26))
+	}
+
+	var tabs []string
+	for i, name := range tabNames {
+		lbl := name
+		if i == tabPlan && (m.plan != "" || m.spec != "" || m.goalDoc != "") {
+			lbl += " ●"
+		}
+		if i == m.tab {
+			tabs = append(tabs, sTabOn.Render(lbl))
+		} else {
+			tabs = append(tabs, sTabOff.Render(lbl))
+		}
+	}
+	right := strings.Join(tabs, " ") + " "
+
+	gap := w - lipgloss.Width(left) - lipgloss.Width(right)
+	var topLine string
+	if gap >= 1 {
+		topLine = left + strings.Repeat(" ", gap) + right
+	} else {
+		topLine = truncStr(left+"  "+right, w)
+	}
+	hairline := sFaint.Render(strings.Repeat("─", w))
+	return topLine + "\n" + hairline
+}
+
+func (m *Model) renderPlanStrip() string {
+	s := m.snap
+	if s.PlanTotal <= 0 {
+		return ""
+	}
+	if s.Phase != orchestrator.PhaseCode && s.Phase != orchestrator.PhaseVerify && s.Phase != orchestrator.PhaseReview {
+		return ""
+	}
+	line := fmt.Sprintf("  ◆ Plan: %d/%d", s.PlanDone, s.PlanTotal)
+	if s.PlanCurrent != "" {
+		line += " • " + s.PlanCurrent
+	}
+	return sInfo.Render(truncStr(line, max(10, m.width-2)))
+}
+
+// renderAgentStrip renders a compact live panel right above the editor showing
+// every currently running agent/subagent, its exact model, current tool, and
+// elapsed duration (matching and exceeding omp's subagent visibility).
+func (m *Model) renderAgentStrip() string {
+	var running []orchestrator.AgentActivity
+	for _, a := range m.snap.Agents {
+		if a.Status == "running" {
+			running = append(running, a)
+		}
+	}
+	if len(running) == 0 {
+		return ""
+	}
+	w := max(10, m.width-2)
+	var lines []string
+	for _, a := range running {
+		icon := "◆"
+		nameSt := sInfo
+		if a.IsSubagent {
+			icon = "🤖"
+			nameSt = sAccent
+		}
+		elapsed := fmtDur(time.Since(a.StartedAt))
+		row := fmt.Sprintf("  %s %s %s %s %s",
+			icon,
+			sInfo.Render(m.spin.View()),
+			nameSt.Render(a.Name),
+			sFaint.Render("·"),
+			sBold.Render(a.Model))
+		if a.CurrentTool != "" {
+			row += " " + sWarn.Render("▸ "+a.CurrentTool)
+		}
+		if a.Task != "" {
+			row += " " + sDim.Render("— "+a.Task)
+		}
+		row += " " + sFaint.Render("("+elapsed+")")
+		lines = append(lines, truncStr(row, w))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func modeBadge(mode orchestrator.ExecMode) string {
+	switch mode {
+	case orchestrator.ModeDirect:
+		return sModeDirect.Render("DIRECT")
+	case orchestrator.ModeAsk:
+		return sModeAsk.Render("ASK")
+	default:
+		return sModeLoop.Render("LOOP")
+	}
+}
+
+func modeBorderColor(mode orchestrator.ExecMode, busy, revise bool) lipgloss.AdaptiveColor {
+	if busy && !revise {
+		return cFaint
+	}
+	switch mode {
+	case orchestrator.ModeDirect:
+		return cAccent2
+	case orchestrator.ModeAsk:
+		return cGreen
+	default:
+		return cAccent
+	}
+}
+
+// renderStatus renders the omp-style powerline footer docked at the bottom edge.
+func (m *Model) renderStatus() string {
+	s := m.snap
+	sep := sBarSep.Render(" ❯ ")
+	var state string
+	if s.Busy {
+		state = sBar.Foreground(cAccent2).Render(m.spin.View() + " " + s.Job)
+	} else {
+		col := cDim
+		switch s.Status {
+		case orchestrator.StatusSuccess:
+			col = cGreen
+		case orchestrator.StatusPaused, orchestrator.StatusInterrupted, orchestrator.StatusMaxIter:
+			col = cYellow
+		case orchestrator.StatusAwaitApprov, orchestrator.StatusDiscovery:
+			col = cAccent2
+		}
+		state = sBar.Foreground(col).Render("● " + s.Status)
+	}
+	model := s.Model
+	if model == "" {
+		model = s.Heavy
+	}
+	branch := m.repo.Branch
+	if branch == "" {
+		branch = "-"
+	}
+
+	modelLabel := "◆ " + model
+	if s.Busy && s.ActiveRole != "" {
+		modelLabel = fmt.Sprintf("◆ %s (%s)", model, s.ActiveRole)
+	}
+	pathLabel := abbreviatePath(m.repo.Cwd, 34)
+	gitLabel := sBarDim.Render(" ⎇ " + branch)
+	var dirtyParts []string
+	if m.repo.Staged > 0 {
+		dirtyParts = append(dirtyParts, sBar.Foreground(cGreen).Render(fmt.Sprintf("+%d", m.repo.Staged)))
+	}
+	if m.repo.Modified > 0 {
+		dirtyParts = append(dirtyParts, sBar.Foreground(cYellow).Render(fmt.Sprintf("~%d", m.repo.Modified)))
+	}
+	if m.repo.Untracked > 0 {
+		dirtyParts = append(dirtyParts, sBar.Foreground(cRed).Render(fmt.Sprintf("?%d", m.repo.Untracked)))
+	}
+	if len(dirtyParts) > 0 {
+		gitLabel += sBar.Render(" ") + strings.Join(dirtyParts, sBar.Render(" "))
+	}
+	if m.repo.IsWorktree {
+		wt := m.repo.WorktreeName
+		if wt == "" {
+			wt = "wt"
+		}
+		gitLabel += sBar.Foreground(cYellow).Bold(true).Render(" 🌳 wt:" + wt)
+	}
+	leftSegs := []string{
+		state,
+		sBar.Foreground(cBlue).Render(modelLabel),
+		sBar.Bold(true).Render("📁 "+pathLabel) + gitLabel,
+		sBarDim.Render("iter ") + sBar.Render(fmt.Sprintf("%d/%d", s.Iter, s.MaxIter)),
+		sBarDim.Render("v:") + verdictStyle(s.Verify).Render(s.Verify) + sBarDim.Render(" r:") + verdictStyle(s.Verdict).Render(s.Verdict),
+	}
+
+	var rightSegs []string
+	runningSub := 0
+	for _, a := range s.Agents {
+		if a.Status == "running" && a.IsSubagent {
+			runningSub++
+		}
+	}
+	if runningSub > 0 {
+		rightSegs = append(rightSegs, sBar.Foreground(cAccent).Bold(true).Render(fmt.Sprintf("🤖 %d sub", runningSub)))
+	}
+	if s.PinnedCount > 0 {
+		rightSegs = append(rightSegs, sBar.Foreground(cBlue).Render(fmt.Sprintf("📌%d", s.PinnedCount)))
+	}
+	if s.Caveman != "" && s.Caveman != orchestrator.CavemanOff {
+		rightSegs = append(rightSegs, sBar.Foreground(cYellow).Bold(true).Render("🪨 "+s.Caveman))
+	}
+	if s.Effort != "" {
+		rightSegs = append(rightSegs, sBarDim.Render("effort:"+s.Effort))
+	}
+	if s.SavedTokens > 0 {
+		rightSegs = append(rightSegs, sBar.Foreground(cGreen).Render("rtk -"+humanInt(s.SavedTokens)))
+	}
+	if s.BashCount > 0 {
+		rightSegs = append(rightSegs, sBar.Foreground(cAccent2).Render(fmt.Sprintf("📎%d", s.BashCount)))
+	}
+	if s.QueueLen > 0 {
+		rightSegs = append(rightSegs, sBar.Foreground(cYellow).Bold(true).Render(fmt.Sprintf("antrean %d", s.QueueLen)))
+	}
+	if s.Tokens > 0 {
+		rightSegs = append(rightSegs, sBarDim.Render(humanInt(s.Tokens)+" tok"))
+	}
+	if s.ContextPct > 0 || s.SessionID != "" {
+		rightSegs = append(rightSegs, contextMeterStyle(s.ContextPct).Render(fmt.Sprintf("ctx %d%% %s", s.ContextPct, miniContextBar(s.ContextPct))))
+	}
+	dur := "-"
+	if !s.StartedAt.IsZero() {
+		dur = fmtDur(time.Since(s.StartedAt))
+	}
+	rightSegs = append(rightSegs, sBarDim.Render("⏱ "+dur))
+
+	left := sBar.Render(" ") + strings.Join(leftSegs, sep)
+	right := strings.Join(rightSegs, sBarSep.Render(" · ")) + sBar.Render(" ")
+
+	w := max(1, m.width)
+	gap := w - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap >= 1 {
+		return left + sBar.Render(strings.Repeat(" ", gap)) + right
+	}
+	combined := truncStr(left+sBarSep.Render(" │ ")+right, w)
+	pad := max(0, w-lipgloss.Width(combined))
+	return combined + sBar.Render(strings.Repeat(" ", pad))
+}
+
+func miniContextBar(pct int) string {
+	filled := clamp((pct+10)/20, 0, 5)
+	return strings.Repeat("▰", filled) + strings.Repeat("▱", 5-filled)
+}
+
+func contextMeterStyle(pct int) lipgloss.Style {
+	switch {
+	case pct > 85:
+		return sBar.Foreground(cRed).Bold(true)
+	case pct >= 60:
+		return sBar.Foreground(cYellow).Bold(true)
+	default:
+		return sBar.Foreground(cGreen)
+	}
+}
+
+func verdictStyle(v string) lipgloss.Style {
+	switch v {
+	case "PASS", orchestrator.VerdictApprove:
+		return sBar.Foreground(cGreen).Bold(true)
+	case "FAIL", orchestrator.VerdictRequestChanges, orchestrator.VerdictUnknown:
+		return sBar.Foreground(cRed).Bold(true)
+	case "SKIP":
+		return sBar.Foreground(cYellow)
+	}
+	return sBarDim
+}
+
+func (m *Model) renderHint() string {
+	if m.mode == modePrompt && m.hint != "" && !m.slash.active && !m.at.active && !m.histSearch.active && !m.vpSearch.active {
+		return " " + sDim.Render(truncStr("💡 "+m.hint, max(10, m.width-2)))
+	}
+	return ""
+}
+
+func (m *Model) renderInput() string {
+	w := max(10, m.width-2)
+	switch m.mode {
+	case modeApproval:
+		bar := sWarn.Bold(true).Render("PLAN siap ✦ ") +
+			sKey.Render("y") + " Approve & Mulai Auto-Loop   " +
+			sKey.Render("r") + " Revisi Plan   " +
+			sKey.Render("c") + " Batal ke Idle   " +
+			sKey.Render("Ctrl+G") + " $EDITOR" +
+			sDim.Render("   (Tab → lihat PLAN)")
+		return sApproval.Width(w).Render(truncStr(bar, max(1, w-2)))
+	case modePicker:
+		if m.picker != nil {
+			return m.picker.view(w)
+		}
+	case modeGoalWizard:
+		if m.goalWiz != nil {
+			return m.renderGoalWizard(w)
+		}
+	}
+
+	inputView := m.renderOMPEditorBox(max(10, m.width))
+	if m.vpSearch.active {
+		if vs := m.renderViewportSearch(w); vs != "" {
+			return vs + "\n" + inputView
+		}
+	}
+	if m.histSearch.active {
+		if hs := m.renderHistorySearch(w); hs != "" {
+			return hs + "\n" + inputView
+		}
+	}
+	if m.slash.active {
+		if sp := m.renderSlashPopup(w); sp != "" {
+			return sp + "\n" + inputView
+		}
+	}
+	if m.at.active {
+		if popup := m.renderAtPopup(w); popup != "" {
+			return popup + "\n" + inputView
+		}
+	}
+	if m.mode == modePrompt && !m.snap.Busy && m.await == orchestrator.AwaitDiscovery && len(m.discOpts) > 0 {
+		if dw := m.renderDiscoveryWidget(w); dw != "" {
+			return dw + "\n" + inputView
+		}
+	}
+	return inputView
+}
+
+// renderOMPEditorBox draws an omp-style rounded editor box with the active mode
+// pill integrated into the top border and subtle key hints in the bottom border.
+func (m *Model) renderOMPEditorBox(totalW int) string {
+	bCol := modeBorderColor(m.snap.ExecMode, m.snap.Busy, m.mode == modeRevise)
+	bStyle := lipgloss.NewStyle().Foreground(bCol)
+	innerW := max(4, totalW-4)
+
+	topLeft := bStyle.Render("╭─ ") + modeBadge(m.snap.ExecMode)
+	if m.mode == modeRevise {
+		topLeft += bStyle.Render(" ") + sWarn.Render("REVISI PLAN")
+	} else if m.snap.Busy {
+		lbl := m.snap.Job
+		if m.snap.ActiveRole != "" {
+			lbl = m.snap.ActiveRole + " · " + m.snap.Model
+		}
+		topLeft += bStyle.Render(" ") + sInfo.Render(m.spin.View()+" "+lbl)
+	}
+	topLeft += bStyle.Render(" ")
+	topRight := bStyle.Render("─╮")
+	topFill := max(0, totalW-lipgloss.Width(topLeft)-lipgloss.Width(topRight))
+	topLine := topLeft + bStyle.Render(strings.Repeat("─", topFill)) + topRight
+
+	taLines := strings.Split(m.ta.View(), "\n")
+	var mid []string
+	for _, ln := range taLines {
+		padded := ln
+		if lw := lipgloss.Width(padded); lw < innerW {
+			padded += strings.Repeat(" ", innerW-lw)
+		} else if lw > innerW {
+			padded = truncStr(padded, innerW)
+		}
+		mid = append(mid, bStyle.Render("│ ")+padded+bStyle.Render(" │"))
+	}
+
+	toolHint := "Ctrl+O detail"
+	if m.expandTools {
+		toolHint = "Ctrl+O collapse"
+	}
+	botHint := sDim.Render("Shift+Tab mode · / cmd · @ ctx · ! bash · Ctrl+F cari · " + toolHint)
+	if m.snap.Busy {
+		botHint = sDim.Render("Enter queue · Alt+S steer · Ctrl+C stop · " + toolHint)
+	}
+	botLeft := bStyle.Render("╰─ ") + truncStr(botHint, max(4, totalW-12)) + bStyle.Render(" ")
+	botRight := bStyle.Render("─╯")
+	botFill := max(0, totalW-lipgloss.Width(botLeft)-lipgloss.Width(botRight))
+	botLine := botLeft + bStyle.Render(strings.Repeat("─", botFill)) + botRight
+
+	return topLine + "\n" + strings.Join(mid, "\n") + "\n" + botLine
+}
+
+// renderBanner renders an omp-style 2-column centered Welcome Card (collapsing
+// gracefully on narrow terminals).
+func (m *Model) renderBanner(w int) string {
+	cfg := m.eng.Config()
+	plan := m.eng.VerifyPlan()
+	bin, err := m.eng.AgyBinary()
+	agy := sOK.Render("✓ ") + sDim.Render(bin)
+	if err != nil {
+		agy = sFail.Render("✗ " + err.Error())
+	}
+	var vs []string
+	for _, s := range plan.Steps {
+		vs = append(vs, s.Name)
+	}
+	verify := strings.Join(vs, " → ")
+	if verify == "" {
+		verify = sWarn.Render("none (ORBIT_VERIFY)")
+	}
+	branch := m.repo.Branch
+	if branch == "" {
+		branch = "non-git"
+	}
+
+	// Left column: gradient brand logo + runtime environment + resumable sessions.
+	var left strings.Builder
+	logoLines := []struct {
+		text  string
+		color lipgloss.AdaptiveColor
+	}{
+		{"              _     _ _   ", cBlue},
+		{"   ___  _ __ | |__ (_) |_ ", cAccent},
+		{"  / _ \\| '__|| '_ \\| | __|", cAccent2},
+		{" | (_) | |   | |_) | | |_ ", cGreen},
+		{"  \\___/|_|   |_.__/|_|\\__|", cDim},
+	}
+	if w >= 86 {
+		for _, ll := range logoLines {
+			left.WriteString(lipgloss.NewStyle().Bold(true).Foreground(ll.color).Render(ll.text))
+			left.WriteByte('\n')
+		}
+		fmt.Fprintf(&left, "  %s  %s\n\n", sBold.Render("orbit v"+m.version), sDim.Render("autonomous loop · agy"))
+	} else {
+		fmt.Fprintf(&left, "%s %s\n\n", sLogo.Render("◆ orbit"), sDim.Render("v"+m.version))
+	}
+
+	kv := func(b *strings.Builder, k, v string) {
+		fmt.Fprintf(b, "%s %s\n", sDim.Render(fmt.Sprintf("%-7s", k)), v)
+	}
+	branchVal := sInfo.Render("⎇ " + branch)
+	if m.repo.IsWorktree {
+		branchVal += " " + sWarn.Bold(true).Render("🌳 worktree:"+m.repo.WorktreeName)
+	}
+	kv(&left, "Dir", sBold.Render(tildify(m.repo.Cwd)))
+	kv(&left, "Git", branchVal)
+	kv(&left, "Stack", sInfo.Render(plan.StackLabel())+sDim.Render(" · ")+verify)
+	kv(&left, "Model", sBold.Render(cfg.HeavyModel)+sDim.Render(" / ")+sDim.Render(cfg.FastModel))
+	kv(&left, "Loop", fmt.Sprintf("MAX_ITER %d · mode %s", cfg.MaxIter, cfg.CoderMode))
+	kv(&left, "agy", agy)
+
+	if n := len(m.eng.Sessions()); n > 0 {
+		left.WriteByte('\n')
+		left.WriteString(sWarn.Render(fmt.Sprintf("↻ %d sesi tersimpan — /resume atau /tree", n)))
+		left.WriteByte('\n')
+	}
+
+	// Right column: loaded context + quick commands + hotkeys.
+	var right strings.Builder
+	fmt.Fprintf(&right, "%s\n", sBold.Render("Konteks & Ekstensi"))
+	convs := orchestrator.RepoConventionFiles(m.repo)
+	if len(convs) > 0 {
+		fmt.Fprintf(&right, "%s%s\n", sDim.Render("  Konvensi: "), sInfo.Render(strings.Join(convs, ", ")))
+	} else {
+		fmt.Fprintf(&right, "%s\n", sDim.Render("  Konvensi: (AGENTS.md / CLAUDE.md tidak ditemukan)"))
+	}
+	if cc := m.eng.CustomCommands(); len(cc) > 0 {
+		fmt.Fprintf(&right, "%s%s%s\n", sDim.Render("  Commands: "), sOK.UnsetBold().Render(fmt.Sprintf("%d custom", len(cc))), sDim.Render(" ("+tildify(orchestrator.CommandsDir())+")"))
+	}
+	if orchestrator.LoadRepoRules(m.repo) != "" {
+		fmt.Fprintf(&right, "%s%s\n", sDim.Render("  Rules:    "), sOK.UnsetBold().Render("aktif (/remember)"))
+	}
+
+	fmt.Fprintf(&right, "\n%s%s\n", sBold.Render("Perintah Cepat"), sDim.Render("  (/ popup · /commands)"))
+	cmdPairs := [][2]string{
+		{"/guided-goal", "/goal"},
+		{"/done", "/quick"},
+		{"/plan", "/diff"},
+		{"/verify", "/compact"},
+		{"/rewind", "/fork"},
+		{"/tree", "/resume"},
+		{"/mcp", "/caveman"},
+		{"/remember", "/model"},
+		{"/new", "/quit"},
+	}
+	for _, pair := range cmdPairs {
+		fmt.Fprintf(&right, "  %s %s\n",
+			sAccent.Render(fmt.Sprintf("%-14s", pair[0])),
+			sInfo.Render(pair[1]))
+	}
+	fmt.Fprintf(&right, "\n%s", sDim.Render("Ctrl+R history · Ctrl+F cari · Ctrl+G $EDITOR · Ctrl+O detail"))
+
+	cardW := min(max(24, w-2), 116)
+	var body string
+	if cardW >= 82 {
+		leftW := (cardW - 7) / 2
+		rightW := cardW - 7 - leftW
+		lCol := lipgloss.NewStyle().Width(leftW).Render(strings.TrimRight(left.String(), "\n"))
+		rCol := lipgloss.NewStyle().Width(rightW).BorderLeft(true).BorderStyle(lipgloss.NormalBorder()).BorderForeground(cFaint).PaddingLeft(2).Render(strings.TrimRight(right.String(), "\n"))
+		body = lipgloss.JoinHorizontal(lipgloss.Top, lCol, " ", rCol)
+	} else {
+		body = strings.TrimRight(left.String(), "\n") + "\n\n" + strings.TrimRight(right.String(), "\n")
+	}
+	card := sWelcomeCard.Width(cardW).Render(body)
+	if pad := (w - lipgloss.Width(card)) / 2; pad > 1 {
+		return "\n" + lipgloss.NewStyle().PaddingLeft(pad).Render(card)
+	}
+	return "\n" + card
+}
+
+func abbreviatePath(p string, maxLen int) string {
+	t := tildify(p)
+	if len([]rune(t)) <= maxLen {
+		return t
+	}
+	parts := strings.Split(t, "/")
+	if len(parts) <= 2 {
+		return truncStr(t, maxLen)
+	}
+	// Keep first (~ or root) and last 2 segments, abbreviate middle dirs to 1 char.
+	for i := 1; i < len(parts)-2; i++ {
+		if r := []rune(parts[i]); len(r) > 1 {
+			parts[i] = string(r[:1])
+		}
+	}
+	return truncStr(strings.Join(parts, "/"), maxLen)
+}
+
+func tildify(p string) string {
+	home, err := os.UserHomeDir()
+	if err == nil && home != "" && home != "/" && strings.HasPrefix(p, home) {
+		return "~" + strings.TrimPrefix(p, home)
+	}
+	return p
+}
+
+func fmtDur(d time.Duration) string {
+	d = d.Round(time.Second)
+	h := int(d.Hours())
+	mnt := int(d.Minutes()) % 60
+	s := int(d.Seconds()) % 60
+	if h > 0 {
+		return fmt.Sprintf("%d:%02d:%02d", h, mnt, s)
+	}
+	return fmt.Sprintf("%02d:%02d", mnt, s)
+}
+
+func clamp(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}

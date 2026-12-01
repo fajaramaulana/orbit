@@ -1,0 +1,1403 @@
+package orchestrator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"orbit/internal/runner"
+	"orbit/internal/verifier"
+)
+
+// ---- helpers -------------------------------------------------------------
+
+type fakeAgyState struct {
+	mu             sync.Mutex
+	counts         map[string]int
+	calls          []string
+	rateLimitFirst bool
+	rateLimitModel string
+}
+
+func (f *fakeAgyState) run(_ context.Context, opts runner.Options, onEvent func(runner.Event)) (runner.Result, error) {
+	role := ""
+	switch {
+	case strings.Contains(opts.Prompt, "WRITE THE FINAL SPEC"):
+		role = "spec"
+	case strings.Contains(opts.Prompt, "ROLE: INTERVIEWER"), strings.Contains(opts.Prompt, "ROLE: GOAL INTERVIEWER"):
+		role = "interviewer"
+	case strings.Contains(opts.Prompt, "ROLE: PLANNER"):
+		role = "planner"
+	case strings.Contains(opts.Prompt, "ROLE: CODER"):
+		role = "coder"
+	case strings.Contains(opts.Prompt, "ROLE: REVIEWER"):
+		role = "reviewer"
+	case opts.Conversation != "":
+		role = strings.TrimPrefix(opts.Conversation, "conv-")
+	}
+
+	f.mu.Lock()
+	if f.counts == nil {
+		f.counts = map[string]int{}
+	}
+	f.counts[role]++
+	count := f.counts[role]
+	f.calls = append(f.calls, fmt.Sprintf("%s %s conv=%s", role, opts.Model, opts.Conversation))
+	rlFirst := f.rateLimitFirst
+	rlModel := f.rateLimitModel
+	f.mu.Unlock()
+
+	id := "conv-" + role
+	if role == "spec" {
+		id = "conv-interviewer"
+	}
+
+	var lines []any
+	lines = append(lines, map[string]any{"event": "init", "conversation_id": id, "init": map[string]any{}})
+
+	var resp string
+	switch role {
+	case "interviewer":
+		if count == 1 {
+			resp = "1. Apa tujuannya?\n2. Edge case?"
+		} else {
+			resp = "Sip.\nSTATUS: READY"
+		}
+	case "spec":
+		resp = "Berikut spec:\n# SPEC\n## Tujuan\nBuat ok.flag"
+	case "planner":
+		resp = "# PLAN\n## Ringkasan\nBuat file ok.flag\n"
+	case "coder":
+		if (rlFirst && count == 1) || (rlModel != "" && rlModel == opts.Model) {
+			ev := runner.Event{Kind: runner.KindStderr, Text: "Error: 429 RESOURCE_EXHAUSTED: quota exceeded for " + opts.Model}
+			if onEvent != nil {
+				onEvent(ev)
+			}
+			return runner.Result{Model: opts.Model, ExitCode: 1, Stderr: []string{ev.Text}}, fmt.Errorf("agy gagal (exit=1): %s", ev.Text)
+		}
+		lines = append(lines, map[string]any{"event": "step_update", "step_update": map[string]any{
+			"step_index": 2, "state": "ACTIVE", "step_type": "tool", "tool_name": "write_file",
+			"tool_info": map[string]any{"name": "write_file", "parameters": map[string]any{"Path": "ok.flag"}}}})
+		if count >= 2 { // first attempt "forgets" the file so gate 1 fails
+			if err := os.WriteFile(filepath.Join(opts.Dir, "ok.flag"), []byte("ok"), 0o644); err != nil {
+				return runner.Result{}, err
+			}
+		}
+		lines = append(lines, map[string]any{"event": "step_update", "step_update": map[string]any{
+			"step_index": 2, "state": "DONE", "step_type": "tool", "tool_name": "write_file"}})
+		resp = fmt.Sprintf("Iterasi coder %d selesai.", count)
+	case "reviewer":
+		if count == 1 {
+			resp = "VERDICT: REQUEST_CHANGES\n- [ok.flag:1] [MAJOR] kurang test — tambahkan"
+		} else {
+			resp = "**VERDICT: APPROVE**\n- none"
+		}
+	default:
+		resp = "OK"
+	}
+
+	lines = append(lines,
+		map[string]any{"event": "step_update", "step_update": map[string]any{
+			"conversation_id": id, "step_index": 3, "state": "DONE", "step_type": "agent_response", "text_delta": resp}},
+		map[string]any{"event": "result", "result": map[string]any{
+			"conversation_id": id, "status": "SUCCESS", "response": resp,
+			"usage": map[string]any{"total_tokens": 10}}},
+	)
+
+	for _, obj := range lines {
+		raw, _ := json.Marshal(obj)
+		for _, ev := range runner.ParseLine(raw) {
+			if onEvent != nil {
+				onEvent(ev)
+			}
+		}
+	}
+	return runner.Result{
+		ConversationID: id,
+		Model:          opts.Model,
+		Status:         "SUCCESS",
+		Response:       resp,
+		GotResult:      true,
+		Usage:          &runner.Usage{TotalTokens: 10},
+	}, nil
+}
+
+type harness struct {
+	t    *testing.T
+	e    *Engine
+	repo string
+	fake *fakeAgyState
+	msgs chan Msg
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	repo := t.TempDir()
+	t.Setenv("ORBIT_HOME", t.TempDir())
+	t.Setenv("ORBIT_VERIFY", "test -f ok.flag")
+	cfg := DefaultConfig()
+	cfg.AgyBin = "/usr/bin/true"
+	cfg.HeavyModel = "heavy-m"
+	cfg.FastModel = "fast-m"
+	cfg.HeavyChain = []string{"heavy-m"}
+	cfg.FastChain = []string{"fast-m"}
+	cfg.IterDelaySec = 0
+	e := New(repo, cfg)
+	fake := &fakeAgyState{}
+	e.sleepFunc = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+	e.runFunc = fake.run
+	h := &harness{t: t, e: e, repo: repo, fake: fake, msgs: make(chan Msg, 10000)}
+	go func() {
+		for m := range e.Events() {
+			h.msgs <- m
+		}
+	}()
+	t.Cleanup(e.Shutdown)
+	return h
+}
+
+func (h *harness) waitAwait(mode InputMode) []Msg {
+	h.t.Helper()
+	var seen []Msg
+	timeout := time.After(20 * time.Second)
+	for {
+		select {
+		case m := <-h.msgs:
+			seen = append(seen, m)
+			if a, ok := m.(AwaitMsg); ok && a.Mode == mode {
+				h.e.WaitIdle(5 * time.Second)
+				return seen
+			}
+		case <-timeout:
+			var kinds []string
+			for _, m := range seen {
+				kinds = append(kinds, fmt.Sprintf("%T%+v", m, m))
+			}
+			h.t.Fatalf("timeout waiting for await mode %d; seen:\n%s", mode, strings.Join(kinds, "\n"))
+		}
+	}
+}
+
+func (h *harness) calls() string {
+	h.fake.mu.Lock()
+	defer h.fake.mu.Unlock()
+	return strings.Join(h.fake.calls, "\n")
+}
+
+// ---- end-to-end ------------------------------------------------------------
+
+func TestEndToEndLoop(t *testing.T) {
+	h := newHarness(t)
+	if err := h.e.StartTask("buat ok.flag"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitAwait(AwaitDiscovery)
+	if err := h.e.Reply("tujuannya file ok.flag"); err != nil {
+		t.Fatal(err)
+	}
+	msgs := h.waitAwait(AwaitDiscovery)
+	if a := msgs[len(msgs)-1].(AwaitMsg); !strings.Contains(a.Hint, "cukup") {
+		t.Fatalf("expected READY hint, got %q", a.Hint)
+	}
+	if err := h.e.FinishDiscovery(); err != nil {
+		t.Fatal(err)
+	}
+	h.waitAwait(AwaitApproval)
+	s := h.e.session()
+	if !strings.HasPrefix(s.ReadDoc("SPEC.md"), "# SPEC") || !strings.HasPrefix(s.ReadDoc("PLAN.md"), "# PLAN") {
+		t.Fatalf("docs not written: %q / %q", s.ReadDoc("SPEC.md"), s.ReadDoc("PLAN.md"))
+	}
+	// Zero repo clutter: the target repo must contain nothing from orbit.
+	if ents, _ := os.ReadDir(h.repo); len(ents) != 0 {
+		t.Fatalf("repo cluttered: %v", ents)
+	}
+	if err := h.e.Approve(); err != nil {
+		t.Fatal(err)
+	}
+	h.waitAwait(AwaitIdle)
+	s = h.e.session()
+	if s.Status != StatusSuccess || s.Verdict != VerdictApprove || s.CompletedIter != 3 {
+		t.Fatalf("unexpected final state: status=%s verdict=%s iter=%d\ncalls:\n%s", s.Status, s.Verdict, s.CompletedIter, h.calls())
+	}
+	// iter1 heavy (verify FAIL) → iter2 fast (verify PASS, review REQUEST_CHANGES) → iter3 heavy → APPROVE
+	var coderModels []string
+	for _, ln := range strings.Split(h.calls(), "\n") {
+		if strings.HasPrefix(ln, "coder ") {
+			coderModels = append(coderModels, strings.Fields(ln)[1])
+		}
+	}
+	if strings.Join(coderModels, ",") != "heavy-m,fast-m,heavy-m" {
+		t.Fatalf("coder models = %v\n%s", coderModels, h.calls())
+	}
+	// interviewer follow-up must reuse the conversation
+	if !strings.Contains(h.calls(), "interviewer heavy-m conv=conv-interviewer") {
+		t.Fatalf("interviewer conversation not reused:\n%s", h.calls())
+	}
+	for _, f := range []string{"state.json", "SPEC.md", "PLAN.md", "SUMMARY.md", "logs/iter-01-verify.log", "logs/iter-03-review.md"} {
+		if _, err := os.Stat(filepath.Join(s.Dir(), f)); err != nil {
+			t.Errorf("missing %s: %v", f, err)
+		}
+	}
+}
+
+func TestRateLimitPausesAndResumes(t *testing.T) {
+	h := newHarness(t)
+	h.fake.mu.Lock()
+	h.fake.rateLimitFirst = true
+	h.fake.mu.Unlock()
+	_ = h.e.StartTask("x")
+	h.waitAwait(AwaitDiscovery)
+	_ = h.e.FinishDiscovery()
+	h.waitAwait(AwaitApproval)
+	_ = h.e.Approve()
+	msgs := h.waitAwait(AwaitIdle)
+	s := h.e.session()
+	if s.Status != StatusPaused || s.Phase != PhaseCode || s.CompletedIter != 0 {
+		t.Fatalf("expected paused in CODE at iter 0, got status=%s phase=%s iter=%d", s.Status, s.Phase, s.CompletedIter)
+	}
+	found := false
+	for _, m := range msgs {
+		if i, ok := m.(InfoMsg); ok && strings.Contains(i.Text, "/resume") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("user was not told about /resume")
+	}
+	list := h.e.Sessions()
+	if len(list) != 1 || list[0].ID != s.ID {
+		t.Fatalf("session list = %v", list)
+	}
+	if err := h.e.Resume(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.waitAwait(AwaitIdle)
+	s = h.e.session()
+	if s.Status != StatusSuccess {
+		t.Fatalf("resume did not finish: %s (%s)\n%s", s.Status, s.PauseReason, h.calls())
+	}
+}
+
+func TestModelFallbackChain(t *testing.T) {
+	h := newHarness(t)
+	h.e.mu.Lock()
+	h.e.cfg.HeavyChain = []string{"heavy-m", "heavy-backup"}
+	h.e.cfg.normalize()
+	h.e.mu.Unlock()
+	h.fake.mu.Lock()
+	h.fake.rateLimitModel = "heavy-m"
+	h.fake.mu.Unlock()
+
+	_ = h.e.StartTask("fallback test")
+	h.waitAwait(AwaitDiscovery)
+	_ = h.e.FinishDiscovery()
+	h.waitAwait(AwaitApproval)
+	_ = h.e.Approve()
+	msgs := h.waitAwait(AwaitIdle)
+
+	s := h.e.session()
+	if s.Status != StatusSuccess {
+		t.Fatalf("expected fallback chain to succeed without pausing, got status=%s (%s)\ncalls:\n%s", s.Status, s.PauseReason, h.calls())
+	}
+	sawFallback := false
+	for _, m := range msgs {
+		if info, ok := m.(InfoMsg); ok && strings.Contains(info.Text, "fallback otomatis ke heavy-backup") {
+			sawFallback = true
+		}
+	}
+	if !sawFallback {
+		t.Fatal("expected fallback info message in UI stream")
+	}
+	if !strings.Contains(h.calls(), "coder heavy-backup") {
+		t.Fatalf("expected coder to run with heavy-backup:\n%s", h.calls())
+	}
+}
+
+func TestInterruptKillsAndCheckpoints(t *testing.T) {
+	h := newHarness(t)
+	// Replace agy with a real hanging subprocess.
+	script := filepath.Join(t.TempDir(), "agy")
+	_ = os.WriteFile(script, []byte("#!/bin/sh\necho '{\"event\":\"init\",\"conversation_id\":\"c\"}'\nsleep 300\n"), 0o755)
+	h.e.mu.Lock()
+	h.e.agyBin = script
+	h.e.runFunc = runner.Run
+	h.e.mu.Unlock()
+	_ = h.e.StartTask("x")
+	time.Sleep(150 * time.Millisecond)
+	if !h.e.Interrupt() {
+		t.Fatal("interrupt reported nothing running")
+	}
+	h.waitAwait(AwaitDiscovery)
+	if h.e.Busy() {
+		t.Fatal("still busy after interrupt")
+	}
+}
+
+// ---- unit tests ----------------------------------------------------------
+
+func TestParseVerdict(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"VERDICT: APPROVE\n- none", VerdictApprove},
+		{"**VERDICT: REQUEST_CHANGES**\n- [a.go:1] [MAJOR] x", VerdictRequestChanges},
+		{"\n\nVerdict: approve\n", VerdictApprove},
+		{"VERDICT: APPROVE\n- [a.go:3] [BLOCKER] sql injection", VerdictRequestChanges},
+		{"Looks fine to me", VerdictUnknown},
+		{"intro\nVERDICT: REQUEST CHANGES", VerdictRequestChanges},
+	}
+	for _, c := range cases {
+		if got, _ := ParseVerdict(c.in); got != c.want {
+			t.Errorf("%q => %s want %s", c.in, got, c.want)
+		}
+	}
+}
+
+func TestRateLimitDetection(t *testing.T) {
+	yes := []string{"Error 429", "RESOURCE_EXHAUSTED", "rate limit exceeded", "Quota exceeded for model", "Too Many Requests", "You have exceeded your daily quota"}
+	no := []string{"warning: --mode auto is not available for this account", "all good", "quotation"}
+	for _, s := range yes {
+		if !LooksRateLimited(s) {
+			t.Errorf("should detect %q", s)
+		}
+	}
+	for _, s := range no {
+		if LooksRateLimited(s) {
+			t.Errorf("false positive %q", s)
+		}
+	}
+	// A successful run that *talks about* rate limits must not pause.
+	ok := runner.Result{GotResult: true, Status: "SUCCESS", Response: "implemented rate limit 429 handler"}
+	if IsRateLimited(ok, nil) {
+		t.Fatal("false positive on successful response")
+	}
+	bad := runner.Result{ExitCode: 1, Stderr: []string{"429 Too Many Requests"}}
+	if !IsRateLimited(bad, fmt.Errorf("x")) {
+		t.Fatal("missed stderr rate limit")
+	}
+}
+
+func TestPickModel(t *testing.T) {
+	s := &Session{}
+	if m, _, _ := PickModel(s, "H", "F"); m != "H" {
+		t.Fatal("iter1 must be heavy")
+	}
+	s.CompletedIter, s.LastFailure = 1, "verify"
+	if m, _, _ := PickModel(s, "H", "F"); m != "F" {
+		t.Fatal("verify fix must be fast")
+	}
+	s.FastFails = 2
+	if m, _, _ := PickModel(s, "H", "F"); m != "H" {
+		t.Fatal("2 fast fails must escalate")
+	}
+	s.FastFails, s.LastFailure = 0, "review"
+	if m, _, _ := PickModel(s, "H", "F"); m != "H" {
+		t.Fatal("review findings must use heavy")
+	}
+}
+
+func TestNeedsFreshConversation(t *testing.T) {
+	s := &Session{ConvCoder: "c"}
+	want := map[int]bool{2: false, 3: false, 4: true, 5: false, 7: true}
+	for iter, w := range want {
+		if got := NeedsFreshConversation(s, iter, 3); got != w {
+			t.Errorf("iter %d: got %v want %v", iter, got, w)
+		}
+	}
+	if !NeedsFreshConversation(&Session{}, 2, 3) {
+		t.Error("no conversation → fresh")
+	}
+}
+
+func TestExtractDoc(t *testing.T) {
+	if got := ExtractDoc("Sure!\n# PLAN\n## A\n", "# PLAN"); got != "# PLAN\n## A" {
+		t.Fatalf("%q", got)
+	}
+	if got := ExtractDoc("```markdown\n# SPEC\nx\n```", "# SPEC"); got != "# SPEC\nx" {
+		t.Fatalf("%q", got)
+	}
+	if got := ExtractDoc("no heading", "# PLAN"); !strings.HasPrefix(got, "# PLAN\n\nno heading") {
+		t.Fatalf("%q", got)
+	}
+}
+
+func TestSessionPersistence(t *testing.T) {
+	t.Setenv("ORBIT_HOME", t.TempDir())
+	repo := DetectRepo(t.TempDir())
+	s, err := NewSession(repo, "task", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Status = StatusPaused
+	s.CompletedIter = 2
+	_ = s.Save()
+	_ = s.WriteDoc("SPEC.md", "# SPEC")
+	got, err := LoadSession(repo, s.ID)
+	if err != nil || got.CompletedIter != 2 || got.ReadDoc("SPEC.md") != "# SPEC\n" {
+		t.Fatalf("load: %v %+v", err, got)
+	}
+	if !strings.HasPrefix(got.Dir(), filepath.Join(DataDir(), "sessions", repo.Hash)) {
+		t.Fatalf("dir %s", got.Dir())
+	}
+	if n := len(ListSessions(repo, true)); n != 1 {
+		t.Fatalf("list = %d", n)
+	}
+	got.Status = StatusSuccess
+	_ = got.Save()
+	if n := len(ListSessions(repo, true)); n != 0 {
+		t.Fatalf("finished session should be hidden, got %d", n)
+	}
+}
+
+func TestConfigTOMLAndRepoOverrides(t *testing.T) {
+	home := t.TempDir()
+	cfgFile := filepath.Join(home, "config", "orbit", "config.toml")
+	t.Setenv("ORBIT_HOME", filepath.Join(home, "data"))
+	t.Setenv("ORBIT_CONFIG", cfgFile)
+	t.Setenv("ORBIT_VERIFY", "")
+
+	// First run generates default config.toml.
+	cfg := LoadConfig()
+	if cfg.HeavyModel == "" || len(cfg.EffectiveHeavyChain()) == 0 {
+		t.Fatalf("expected default models, got %+v", cfg)
+	}
+	if cfg.CoderMode != "accept-edits" || !cfg.SkipPermissions {
+		t.Fatalf("expected default CoderMode=accept-edits and SkipPermissions=true, got mode=%q skip=%v", cfg.CoderMode, cfg.SkipPermissions)
+	}
+	if _, err := os.Stat(cfgFile); err != nil {
+		t.Fatalf("expected config.toml auto-generated at %s: %v", cfgFile, err)
+	}
+
+	// Write custom TOML with per-repo verify_cmd and custom chains.
+	repoDir := t.TempDir()
+	tomlBody := fmt.Sprintf(`
+heavy_model = "custom-heavy"
+fast_model = "custom-fast"
+heavy_chain = ["custom-heavy", "backup-heavy"]
+fast_chain = ["custom-fast", "backup-fast"]
+max_iter = 7
+
+[repos.%q]
+verify_cmd = "echo custom-ok"
+`, repoDir)
+	if err := os.WriteFile(cfgFile, []byte(tomlBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	loaded := LoadConfig()
+	if loaded.MaxIter != 7 || loaded.HeavyModel != "custom-heavy" {
+		t.Fatalf("unexpected loaded config: %+v", loaded)
+	}
+	if strings.Join(loaded.EffectiveHeavyChain(), ",") != "custom-heavy,backup-heavy" {
+		t.Fatalf("unexpected heavy chain: %v", loaded.EffectiveHeavyChain())
+	}
+	if strings.Join(loaded.EffectiveFastChain(), ",") != "custom-fast,backup-fast" {
+		t.Fatalf("unexpected fast chain: %v", loaded.EffectiveFastChain())
+	}
+
+	eng := New(repoDir, loaded)
+	defer eng.Shutdown()
+	if cmds := eng.VerifyPlan().Commands(); !strings.Contains(cmds, "echo custom-ok") {
+		t.Fatalf("per-repo verify_cmd not applied: %q", cmds)
+	}
+}
+
+func TestLoadRepoConventions(t *testing.T) {
+	repoDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repoDir, "AGENTS.md"), []byte("Rule A: always test"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "CLAUDE.md"), []byte("Rule B: keep clean"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conv := LoadRepoConventions(DetectRepo(repoDir))
+	if !strings.Contains(conv, "AGENTS.md") || !strings.Contains(conv, "Rule A: always test") {
+		t.Fatalf("AGENTS.md missing from conventions:\n%s", conv)
+	}
+	if !strings.Contains(conv, "CLAUDE.md") || !strings.Contains(conv, "Rule B: keep clean") {
+		t.Fatalf("CLAUDE.md missing from conventions:\n%s", conv)
+	}
+}
+
+func TestGitSnapshotAndRewind(t *testing.T) {
+	repoDir := t.TempDir()
+	t.Setenv("ORBIT_HOME", t.TempDir())
+	t.Setenv("ORBIT_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+
+	runGit := func(args ...string) string {
+		t.Helper()
+		out, err := gitOut(repoDir, args...)
+		if err != nil {
+			t.Fatalf("git %v failed: %v (%s)", args, err, out)
+		}
+		return out
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "main.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("init")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "user.name", "Tester")
+	runGit("add", "main.txt")
+	runGit("commit", "-m", "init")
+
+	// Modify tracked file + add an untracked file before snapshot 1.
+	if err := os.WriteFile(filepath.Join(repoDir, "main.txt"), []byte("v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "iter1.txt"), []byte("keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	hash1, err := CreateGitSnapshot(repoDir, 1)
+	if err != nil || hash1 == "" {
+		t.Fatalf("CreateGitSnapshot failed: %v hash=%q", err, hash1)
+	}
+	// Must not pollute git log, git stash list, or staged index.
+	if cnt := runGit("rev-list", "--count", "HEAD"); cnt != "1" {
+		t.Fatalf("HEAD commit count changed: %s", cnt)
+	}
+	if stashes := runGit("stash", "list"); stashes != "" {
+		t.Fatalf("git stash list polluted: %q", stashes)
+	}
+	if staged := runGit("diff", "--cached", "--name-only"); staged != "" {
+		t.Fatalf("real git index polluted: %q", staged)
+	}
+
+	// Simulate messy iteration 1 edits: overwrite main.txt, delete iter1.txt, add nested file.
+	_ = os.WriteFile(filepath.Join(repoDir, "main.txt"), []byte("broken\n"), 0o644)
+	_ = os.Remove(filepath.Join(repoDir, "iter1.txt"))
+	_ = os.MkdirAll(filepath.Join(repoDir, "nested/sub"), 0o755)
+	_ = os.WriteFile(filepath.Join(repoDir, "nested/sub/junk.txt"), []byte("junk"), 0o644)
+
+	eng := New(repoDir, LoadConfig())
+	defer eng.Shutdown()
+	s, err := NewSession(eng.Repo(), "rewind test", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.RecordSnapshot(SnapshotMeta{Iter: 1, Hash: hash1, DiffStat: "main.txt | 1 +", CreatedAt: time.Now()})
+	_ = s.Save()
+	eng.mu.Lock()
+	eng.sess = s
+	eng.mu.Unlock()
+
+	if err := eng.Rewind(1); err != nil {
+		t.Fatalf("Rewind failed: %v", err)
+	}
+	b, _ := os.ReadFile(filepath.Join(repoDir, "main.txt"))
+	if string(b) != "v2\n" {
+		t.Fatalf("main.txt = %q, want v2\\n", string(b))
+	}
+	b2, err := os.ReadFile(filepath.Join(repoDir, "iter1.txt"))
+	if err != nil || string(b2) != "keep\n" {
+		t.Fatalf("iter1.txt not restored: err=%v body=%q", err, string(b2))
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "nested/sub/junk.txt")); !os.IsNotExist(err) {
+		t.Fatalf("junk file should have been removed on rewind")
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, "nested")); !os.IsNotExist(err) {
+		t.Fatalf("empty nested dir should have been pruned")
+	}
+}
+
+func TestListRepoFilesRespectsIgnores(t *testing.T) {
+	repoDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(repoDir, "src"), 0o755)
+	_ = os.MkdirAll(filepath.Join(repoDir, "vendor/pkg"), 0o755)
+	_ = os.MkdirAll(filepath.Join(repoDir, "node_modules/x"), 0o755)
+	_ = os.WriteFile(filepath.Join(repoDir, "src/app.go"), []byte("package src"), 0o644)
+	_ = os.WriteFile(filepath.Join(repoDir, "vendor/pkg/a.go"), []byte("package pkg"), 0o644)
+	_ = os.WriteFile(filepath.Join(repoDir, "node_modules/x/index.js"), []byte(""), 0o644)
+
+	files := ListRepoFiles(repoDir, false)
+	joined := strings.Join(files, ",")
+	if !strings.Contains(joined, "src/app.go") {
+		t.Fatalf("missing src/app.go in %v", files)
+	}
+	if strings.Contains(joined, "vendor") || strings.Contains(joined, "node_modules") {
+		t.Fatalf("ignored dirs leaked into file list: %v", files)
+	}
+}
+
+func TestSteeringQueueInjection(t *testing.T) {
+	h := newHarness(t)
+	_ = h.e.StartTask("steering test")
+	h.waitAwait(AwaitDiscovery)
+	_ = h.e.FinishDiscovery()
+	h.waitAwait(AwaitApproval)
+
+	if n := h.e.EnqueueSteering("pakai nama variabel camelCase"); n != 1 {
+		t.Fatalf("queue len = %d", n)
+	}
+	if err := h.e.Approve(); err != nil {
+		t.Fatal(err)
+	}
+	msgs := h.waitAwait(AwaitIdle)
+	s := h.e.session()
+	if s.Status != StatusSuccess {
+		t.Fatalf("expected success, got %s", s.Status)
+	}
+	if h.e.SteeringLen() != 0 {
+		t.Fatalf("steering queue not drained: %d", h.e.SteeringLen())
+	}
+	sawInject := false
+	for _, m := range msgs {
+		if i, ok := m.(InfoMsg); ok && strings.Contains(i.Text, "Menyuntikkan 1 arahan steering") {
+			sawInject = true
+		}
+	}
+	if !sawInject {
+		t.Fatal("expected steering injection info message")
+	}
+}
+
+func TestCompactAndHandoff(t *testing.T) {
+	h := newHarness(t)
+	s, err := NewSession(h.e.Repo(), "compact test", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.ConvCoder = "conv-old"
+	s.LastFeedback = "tests failed on Foo"
+	s.RecordAttempt(IterAttempt{Iter: 1, Model: "fast-m", Outcome: "verify_fail", Summary: "TestFoo failed", ErrHash: "abcdef1234567890"})
+	_ = s.Save()
+	h.e.mu.Lock()
+	h.e.sess = s
+	h.e.mu.Unlock()
+
+	if err := h.e.Compact(); err != nil {
+		t.Fatalf("Compact failed: %v", err)
+	}
+	s = h.e.session()
+	if s.ConvCoder != "" || !s.ForceReset {
+		t.Fatalf("expected conversation reset & ForceReset=true, got conv=%q force=%v", s.ConvCoder, s.ForceReset)
+	}
+	doc := s.ReadDoc("COMPACT.md")
+	if !strings.Contains(doc, "Pendekatan Sebelumnya yang Gagal") || !strings.Contains(doc, "TestFoo failed") {
+		t.Fatalf("unexpected COMPACT.md:\n%s", doc)
+	}
+}
+
+func TestWatchdogIdenticalVerifyErrors(t *testing.T) {
+	h := newHarness(t)
+	// Always fail verification with identical error output, even after coder runs.
+	h.e.vplan = verifier.Plan{
+		Stacks: []string{"custom"},
+		Steps:  []verifier.Step{{Name: "always-fail", Kind: "test", Cmd: "echo IDENTICAL_ERROR_XYZ >&2; exit 2"}},
+	}
+
+	_ = h.e.StartTask("watchdog verify test")
+	h.waitAwait(AwaitDiscovery)
+	_ = h.e.FinishDiscovery()
+	h.waitAwait(AwaitApproval)
+	_ = h.e.Approve()
+	msgs := h.waitAwait(AwaitIdle)
+
+	s := h.e.session()
+	if s.Status != StatusPaused || !strings.Contains(s.PauseReason, "watchdog") {
+		t.Fatalf("expected watchdog pause after identical verify failures, got status=%s reason=%q", s.Status, s.PauseReason)
+	}
+	if s.CompletedIter != 3 || s.SameErrCount != 3 {
+		t.Fatalf("expected stop at iter 3 (SameErrCount=3), got iter=%d same=%d", s.CompletedIter, s.SameErrCount)
+	}
+	sawEscalate := false
+	for _, m := range msgs {
+		if i, ok := m.(InfoMsg); ok && strings.Contains(i.Text, "WATCHDOG") {
+			sawEscalate = true
+		}
+	}
+	if !sawEscalate {
+		t.Fatal("expected watchdog info message")
+	}
+}
+
+func TestWatchdogToolLoopDetection(t *testing.T) {
+	h := newHarness(t)
+	script := filepath.Join(t.TempDir(), "agy")
+	body := `#!/bin/sh
+echo '{"event":"init","conversation_id":"conv-loop"}'
+i=1
+while [ $i -le 12 ]; do
+  echo '{"event":"step_update","step_update":{"step_index":'$i',"state":"ACTIVE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"same.go"}}}}'
+  echo '{"event":"step_update","step_update":{"step_index":'$i',"state":"DONE","step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"same.go"}}}}'
+  i=$((i+1))
+done
+sleep 5
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.e.mu.Lock()
+	h.e.agyBin = script
+	h.e.runFunc = runner.Run
+	h.e.mu.Unlock()
+
+	_, err := h.e.runAgentOnce(t.Context(), agentRun{
+		role:   "coder",
+		model:  "heavy-m",
+		prompt: "loop",
+	})
+	if !errors.Is(err, ErrToolLoop) {
+		t.Fatalf("expected ErrToolLoop, got %v", err)
+	}
+}
+
+func TestAtomicWriteAndNonGitRewind(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "state.json")
+	if err := writeFileAtomic(target, []byte(`{"ok":true}`)); err != nil {
+		t.Fatalf("writeFileAtomic: %v", err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != `{"ok":true}` {
+		t.Fatalf("unexpected content: %v %q", err, string(data))
+	}
+	ents, _ := os.ReadDir(dir)
+	if len(ents) != 1 || ents[0].Name() != "state.json" {
+		t.Fatalf("leftover temp files found: %v", ents)
+	}
+
+	// Rewind in a non-git directory must fail gracefully with ErrNotGitRepo.
+	t.Setenv("ORBIT_HOME", t.TempDir())
+	t.Setenv("ORBIT_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	eng := New(t.TempDir(), LoadConfig())
+	defer eng.Shutdown()
+	s, err := NewSession(eng.Repo(), "non-git", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.mu.Lock()
+	eng.sess = s
+	eng.mu.Unlock()
+	if err := eng.Rewind(1); !errors.Is(err, ErrNotGitRepo) {
+		t.Fatalf("expected ErrNotGitRepo, got %v", err)
+	}
+}
+
+func TestFastFallbackEscalation(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.HeavyModel = "h1"
+	cfg.FastModel = "f1"
+	cfg.FastChain = []string{"f1", "f2-fallback"}
+	cfg.normalize()
+
+	h := newHarness(t)
+	h.e.mu.Lock()
+	h.e.cfg = cfg
+	h.e.vplan = verifier.Plan{Steps: []verifier.Step{{Name: "fail", Kind: "test", Cmd: "echo fail >&2; exit 1"}}}
+	h.e.mu.Unlock()
+
+	s, err := NewSession(h.e.Repo(), "fast escalation", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.LastModel = "f2-fallback" // used fallback fast model
+	s.FastFails = 1
+	_ = s.Save()
+	h.e.mu.Lock()
+	h.e.sess = s
+	h.e.mu.Unlock()
+
+	paused := h.e.handleVerifyFailure(2, cfg, verifier.Report{
+		Results: []verifier.StepResult{{Step: verifier.Step{Name: "fail", Cmd: "x"}, ExitCode: 1, Output: "err"}},
+	})
+	if paused {
+		t.Fatal("should not pause on first failure")
+	}
+	if got := h.e.session().FastFails; got != 2 {
+		t.Fatalf("expected FastFails=2 for fallback fast model, got %d", got)
+	}
+	if m, _, _ := PickModel(h.e.session(), cfg.HeavyModel, cfg.FastModel); m != "h1" {
+		t.Fatalf("expected escalation to heavy h1, got %q", m)
+	}
+}
+
+func TestCustomCommandsLoadAndExpand(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "commands")
+	cmds, err := LoadCustomCommands(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) != 1 || cmds[0].Name != "review-diff" || cmds[0].Mode != "ask" {
+		t.Fatalf("expected seeded sample command, got %+v", cmds)
+	}
+
+	custom := `---
+description: Inspect package coverage
+mode: direct
+model: fast-override
+---
+Check pkg=$1 target=$2 all="$ARGUMENTS"`
+	if err := os.WriteFile(filepath.Join(dir, "cov.md"), []byte(custom), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmds, err = LoadCustomCommands(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmds) != 2 || cmds[0].Name != "cov" || cmds[0].Model != "fast-override" {
+		t.Fatalf("unexpected custom commands: %+v", cmds)
+	}
+	expanded := ExpandCommandTemplate(cmds[0].Template, SplitCommandArgs(`"internal/ui" 80%`))
+	want := `Check pkg=internal/ui target=80% all="internal/ui 80%"`
+	if expanded != want {
+		t.Fatalf("expanded=%q want=%q", expanded, want)
+	}
+}
+
+func TestForkTreeRenameAndExportSession(t *testing.T) {
+	h := newHarness(t)
+	s1, err := NewSession(h.e.Repo(), "root task", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s1.WriteDoc("SPEC.md", "# SPEC\nRoot"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s1.WriteDoc("PLAN.md", "# PLAN\n- [x] step 1\n- [ ] step 2"); err != nil {
+		t.Fatal(err)
+	}
+	h.e.mu.Lock()
+	h.e.sess = s1
+	h.e.mu.Unlock()
+
+	if err := h.e.RenameSession("auth-root"); err != nil {
+		t.Fatal(err)
+	}
+	if s1.Name != "auth-root" {
+		t.Fatalf("expected renamed session, got %q", s1.Name)
+	}
+
+	s2, err := h.e.ForkSession("auth-experiment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s2.ParentID != s1.ID || s2.Name != "auth-experiment" {
+		t.Fatalf("unexpected fork metadata: %+v", s2)
+	}
+	if !strings.Contains(s2.ReadDoc("PLAN.md"), "step 2") {
+		t.Fatalf("forked session missing copied PLAN.md: %q", s2.ReadDoc("PLAN.md"))
+	}
+
+	tree := BuildSessionTree([]*Session{s2, s1})
+	if len(tree) != 2 || tree[0].Session.ID != s1.ID || tree[0].Depth != 0 || tree[1].Session.ID != s2.ID || tree[1].Depth != 1 {
+		t.Fatalf("unexpected session tree order/depths: %+v", tree)
+	}
+
+	expPath, err := h.e.ExportSession("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(expPath, ExportsDir()) {
+		t.Fatalf("default export should stay outside target repo in %s, got %s", ExportsDir(), expPath)
+	}
+	raw, err := os.ReadFile(expPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "auth-experiment") || !strings.Contains(string(raw), "step 2") {
+		t.Fatalf("export missing expected sections:\n%s", string(raw))
+	}
+}
+
+func TestDirectAndAskModesAndBashContext(t *testing.T) {
+	h := newHarness(t)
+	var seenOpts []runner.Options
+	var mu sync.Mutex
+	h.e.runFunc = func(ctx context.Context, opts runner.Options, onEvent func(runner.Event)) (runner.Result, error) {
+		mu.Lock()
+		seenOpts = append(seenOpts, opts)
+		mu.Unlock()
+		return h.fake.run(ctx, opts, onEvent)
+	}
+
+	h.e.AddBashContext("go test ./...", "[exit 1]\nFAIL pkg")
+	if snap := h.e.Snapshot(); snap.BashCount != 1 {
+		t.Fatalf("expected BashCount=1, got %d", snap.BashCount)
+	}
+	if err := h.e.RunDirectPrompt(ModeDirect, "fix pkg test", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !h.e.WaitIdle(5 * time.Second) {
+		t.Fatal("DIRECT job did not finish")
+	}
+	if snap := h.e.Snapshot(); snap.BashCount != 0 {
+		t.Fatalf("expected attached bash context consumed, got BashCount=%d", snap.BashCount)
+	}
+
+	if err := h.e.RunDirectPrompt(ModeAsk, "jelaskan arsitektur", "custom-ask-model"); err != nil {
+		t.Fatal(err)
+	}
+	if !h.e.WaitIdle(5 * time.Second) {
+		t.Fatal("ASK job did not finish")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenOpts) != 2 {
+		t.Fatalf("expected 2 runner calls, got %d", len(seenOpts))
+	}
+	if !strings.Contains(seenOpts[0].Prompt, "OUTPUT COMMAND LOKAL") || !strings.Contains(seenOpts[0].Prompt, "FAIL pkg") {
+		t.Fatalf("DIRECT prompt missing attached bash context:\n%s", seenOpts[0].Prompt)
+	}
+	if seenOpts[0].Mode != h.e.Config().CoderMode || seenOpts[0].Mode != "accept-edits" {
+		t.Fatalf("DIRECT mode mismatch: got %q", seenOpts[0].Mode)
+	}
+	if !seenOpts[0].SkipPermissions {
+		t.Fatal("expected default SkipPermissions=true on DIRECT invocation")
+	}
+	if seenOpts[1].Mode != h.e.Config().ReadOnlyMode || seenOpts[1].Model != "custom-ask-model" {
+		t.Fatalf("ASK options mismatch: mode=%q model=%q", seenOpts[1].Mode, seenOpts[1].Model)
+	}
+	if !strings.Contains(seenOpts[1].Prompt, "MODE: ASK (READ-ONLY)") {
+		t.Fatalf("ASK prompt missing read-only guard:\n%s", seenOpts[1].Prompt)
+	}
+}
+
+func TestImmediateSteerCancelsAndRelaunches(t *testing.T) {
+	h := newHarness(t)
+	h.e.SetExecMode(ModeDirect)
+	started := make(chan struct{}, 1)
+	var promptsSeen []string
+	var mu sync.Mutex
+
+	h.e.runFunc = func(ctx context.Context, opts runner.Options, onEvent func(runner.Event)) (runner.Result, error) {
+		mu.Lock()
+		n := len(promptsSeen)
+		promptsSeen = append(promptsSeen, opts.Prompt)
+		mu.Unlock()
+		if n == 0 {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-ctx.Done()
+			return runner.Result{}, ctx.Err()
+		}
+		return runner.Result{
+			ConversationID: "conv-steered",
+			Model:          opts.Model,
+			Status:         "SUCCESS",
+			Response:       "OK steered",
+			GotResult:      true,
+			Usage:          &runner.Usage{TotalTokens: 15, InputTokens: 9},
+		}, nil
+	}
+
+	if err := h.e.RunDirectPrompt(ModeDirect, "awal", ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("initial job did not start")
+	}
+
+	if err := h.e.ImmediateSteer("ganti pakai stdlib saja"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		done := len(promptsSeen) >= 2 && !h.e.Busy()
+		mu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(promptsSeen) < 2 {
+		t.Fatalf("expected ImmediateSteer relaunch, got %d calls", len(promptsSeen))
+	}
+	if !strings.Contains(promptsSeen[1], "ganti pakai stdlib saja") {
+		t.Fatalf("relaunched prompt missing steer instruction:\n%s", promptsSeen[1])
+	}
+}
+
+func TestPlanProgressContextStatsAndStatusFileLifecycle(t *testing.T) {
+	h := newHarness(t)
+	prog := ParsePlanProgress("## Langkah Implementasi\n- [x] Setup schema\n- [x] Wire API\n- [ ] Add tests\n", 1)
+	if prog.Done != 2 || prog.Total != 3 || prog.CurrentStep != "Add tests" {
+		t.Fatalf("unexpected checkbox progress: %+v", prog)
+	}
+	numProg := ParsePlanProgress("## Langkah Implementasi\n1. Pertama\n2. Kedua\n3. Ketiga\n", 1)
+	if numProg.Done != 1 || numProg.Total != 3 || numProg.CurrentStep != "Kedua" {
+		t.Fatalf("unexpected numbered progress: %+v", numProg)
+	}
+
+	s, err := NewSession(h.e.Repo(), "ctx task", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.LastInputTokens = 20000
+	_ = s.WriteDoc("SPEC.md", strings.Repeat("a", 400))
+	h.e.mu.Lock()
+	h.e.sess = s
+	h.e.mu.Unlock()
+
+	stats := h.e.ContextStats()
+	if stats.LastInputTokens != 20000 || stats.SpecBytes == 0 || stats.Percent <= 0 {
+		t.Fatalf("unexpected ContextStats: %+v", stats)
+	}
+
+	h.e.emitStatus()
+	statusPath := filepath.Join(StatusDir(), fmt.Sprintf("%d.json", os.Getpid()))
+	raw, err := os.ReadFile(statusPath)
+	if err != nil {
+		t.Fatalf("expected runtime status file at %s: %v", statusPath, err)
+	}
+	var st RuntimeStatus
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.SessionID != s.ID || st.RepoName != h.e.Repo().Name {
+		t.Fatalf("unexpected RuntimeStatus JSON: %+v", st)
+	}
+
+	h.e.Shutdown()
+	if _, err := os.Stat(statusPath); !os.IsNotExist(err) {
+		t.Fatalf("expected runtime status file removed on Shutdown, stat err=%v", err)
+	}
+}
+
+func TestGuidedGoalWithInterviewAndCustomVerify(t *testing.T) {
+	h := newHarness(t)
+	var seenPrompts []string
+	var mu sync.Mutex
+	h.e.runFunc = func(ctx context.Context, opts runner.Options, onEvent func(runner.Event)) (runner.Result, error) {
+		mu.Lock()
+		seenPrompts = append(seenPrompts, opts.Prompt)
+		mu.Unlock()
+		return h.fake.run(ctx, opts, onEvent)
+	}
+
+	contract := GoalContract{
+		Objective:       "Amankan sistem auth",
+		SuccessCriteria: []string{"Unit test auth lulus", "Token expire dicek"},
+		OutOfScope:      "Jangan ubah DB schema",
+		VerifyCmd:       "echo custom-goal-ok",
+		ScopeMode:       GoalScopeStrict,
+	}
+	if err := h.e.StartGuidedGoal(contract, 8, false); err != nil {
+		t.Fatal(err)
+	}
+	h.waitAwait(AwaitDiscovery)
+
+	s := h.e.session()
+	if s == nil || s.Goal == nil || s.MaxIter != 8 || s.Goal.ScopeMode != GoalScopeStrict {
+		t.Fatalf("unexpected goal session: %+v", s)
+	}
+	gotGoal, goalMD := h.e.ActiveGoal()
+	if gotGoal == nil || gotGoal.Objective != "Amankan sistem auth" || !strings.Contains(goalMD, "Unit test auth lulus") {
+		t.Fatalf("ActiveGoal mismatch: %+v md=%q", gotGoal, goalMD)
+	}
+	if snap := h.e.Snapshot(); snap.GoalObjective == "" {
+		t.Fatal("expected GoalObjective in Snapshot")
+	}
+
+	if err := h.e.FinishDiscovery(); err != nil {
+		t.Fatal(err)
+	}
+	h.waitAwait(AwaitApproval)
+
+	if err := h.e.Approve(); err != nil {
+		t.Fatal(err)
+	}
+	h.waitAwait(AwaitIdle)
+
+	s = h.e.session()
+	if s.Status != StatusSuccess || s.VerifyStatus != "PASS" {
+		t.Fatalf("expected StatusSuccess + PASS, got status=%s verify=%s", s.Status, s.VerifyStatus)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenPrompts) < 4 {
+		t.Fatalf("expected goal interview + spec + plan + code + review prompts, got %d", len(seenPrompts))
+	}
+	if !strings.Contains(seenPrompts[0], "ROLE: GOAL INTERVIEWER") || !strings.Contains(seenPrompts[0], "GOAL CONTRACT (GOAL.md)") {
+		t.Fatalf("first turn did not use GoalInterviewer + GOAL.md:\n%s", seenPrompts[0])
+	}
+	var sawCoderGoal, sawReviewerGoal bool
+	for _, p := range seenPrompts {
+		if strings.Contains(p, "ROLE: CODER") && strings.Contains(p, "GOAL CONTRACT (GOAL.md)") {
+			sawCoderGoal = true
+		}
+		if strings.Contains(p, "ROLE: REVIEWER") && strings.Contains(p, "GOAL CONTRACT (GOAL.md)") {
+			sawReviewerGoal = true
+		}
+	}
+	if !sawCoderGoal || !sawReviewerGoal {
+		t.Fatalf("expected GOAL CONTRACT injected into coder (%v) and reviewer (%v)", sawCoderGoal, sawReviewerGoal)
+	}
+}
+
+func TestGuidedGoalDirectAutoApproveAndSkipVerify(t *testing.T) {
+	h := newHarness(t)
+	contract := GoalContract{
+		Objective:   "Tambah endpoint healthcheck",
+		VerifyCmd:   "skip",
+		ScopeMode:   GoalScopeOpen,
+		AutoApprove: true,
+	}
+	if err := h.e.StartGuidedGoal(contract, 4, true); err != nil {
+		t.Fatal(err)
+	}
+	h.waitAwait(AwaitIdle)
+
+	s := h.e.session()
+	if s == nil {
+		t.Fatal("expected session")
+	}
+	if s.Status != StatusSuccess || s.VerifyStatus != "SKIP" || s.Verdict != VerdictApprove {
+		t.Fatalf("expected StatusSuccess + SKIP + APPROVE, got status=%s verify=%s verdict=%s",
+			s.Status, s.VerifyStatus, s.Verdict)
+	}
+	if s.MaxIter != 4 {
+		t.Fatalf("expected MaxIter=4, got %d", s.MaxIter)
+	}
+}
+
+func TestCompressOutputRTKAndCavemanEffort(t *testing.T) {
+	raw := "\x1b[32m=== RUN   TestA\x1b[0m\n--- PASS: TestA (0.00s)\n=== RUN   TestB\n--- PASS: TestB (0.00s)\n" +
+		"warning line\nwarning line\nwarning line\n--- FAIL: TestBad (0.01s)\n    bad_test.go:12: expected 1 got 2\nFAIL\n"
+	out, saved := CompressOutput("go test -v ./...", raw)
+	if saved <= 0 {
+		t.Fatalf("expected saved > 0, got %d", saved)
+	}
+	if !strings.Contains(out, "rtk-compress:") || !strings.Contains(out, "TestBad") || !strings.Contains(out, "repeated ×3") {
+		t.Fatalf("unexpected compressed output:\n%s", out)
+	}
+	if strings.Contains(out, "--- PASS: TestA") {
+		t.Fatalf("passing noise line should be collapsed:\n%s", out)
+	}
+
+	h := newHarness(t)
+	if err := h.e.SetCaveman("full"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.e.SetEffort("medium"); err != nil {
+		t.Fatal(err)
+	}
+	var seenOpts runner.Options
+	h.e.runFunc = func(ctx context.Context, opts runner.Options, onEvent func(runner.Event)) (runner.Result, error) {
+		seenOpts = opts
+		return h.fake.run(ctx, opts, onEvent)
+	}
+	if err := h.e.RunDirectPrompt(ModeAsk, "cek struktur", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !h.e.WaitIdle(5 * time.Second) {
+		t.Fatal("ASK job did not finish")
+	}
+	if seenOpts.Effort != "medium" {
+		t.Fatalf("expected Effort=medium passed to runner, got %q", seenOpts.Effort)
+	}
+	if !strings.Contains(seenOpts.Prompt, "OUTPUT STYLE: CAVEMAN-FULL") {
+		t.Fatalf("expected Caveman prompt injected:\n%s", seenOpts.Prompt)
+	}
+}
+
+func TestPerRepoRulesSmartMentionsAndSessionDelete(t *testing.T) {
+	h := newHarness(t)
+	repo := h.e.Repo()
+	if err := AddRepoRule(repo, "Selalu pakai table-driven tests"); err != nil {
+		t.Fatal(err)
+	}
+	conv := LoadRepoConventions(repo)
+	if !strings.Contains(conv, "Selalu pakai table-driven tests") {
+		t.Fatalf("expected /remember rule in LoadRepoConventions:\n%s", conv)
+	}
+	if err := ClearRepoRules(repo); err != nil {
+		t.Fatal(err)
+	}
+	if LoadRepoRules(repo) != "" {
+		t.Fatal("expected rules cleared")
+	}
+
+	h.e.mu.Lock()
+	h.e.lastVerifyOut = "FAIL pkg/auth: invalid token"
+	h.e.mu.Unlock()
+	expanded := h.e.ExpandContextMentions("tolong cek @diff dan @verify")
+	if !strings.Contains(expanded, "KONTEKS @diff") || !strings.Contains(expanded, "invalid token") {
+		t.Fatalf("unexpected expanded mentions:\n%s", expanded)
+	}
+
+	// Verify ReloadPlanFromDisk preserves GOAL.md and DeleteSession removes session dir.
+	s, err := NewSession(repo, "goal reload test", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.WriteDoc("GOAL.md", "# GOAL\n- [ ] Cek A\n")
+	_ = s.WriteDoc("PLAN.md", "# PLAN\n1. Do A\n")
+	h.e.mu.Lock()
+	h.e.sess = s
+	h.e.mu.Unlock()
+
+	if !h.e.ReloadPlanFromDisk() {
+		t.Fatal("expected ReloadPlanFromDisk=true")
+	}
+	foundGoalDoc := false
+	drainDeadline := time.After(2 * time.Second)
+	for !foundGoalDoc {
+		select {
+		case msg := <-h.msgs:
+			if dm, ok := msg.(DocsMsg); ok && strings.Contains(dm.Goal, "Cek A") {
+				foundGoalDoc = true
+			}
+		case <-drainDeadline:
+			t.Fatal("timed out waiting for DocsMsg preserving GOAL.md")
+		}
+	}
+
+	sid := s.ID
+	sDir := s.Dir()
+	if err := h.e.DeleteSession(sid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(sDir); !os.IsNotExist(err) {
+		t.Fatalf("expected session dir deleted, stat err=%v", err)
+	}
+}
+
+func TestSubagentParallelAndPinnedContext(t *testing.T) {
+	h := newHarness(t)
+	sampleFile := filepath.Join(h.repo, "notes.txt")
+	if err := os.WriteFile(sampleFile, []byte("IMPORTANT_PINNED_FACT\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rel, err := h.e.PinFile("notes.txt")
+	if err != nil || rel != "notes.txt" {
+		t.Fatalf("PinFile failed: rel=%q err=%v", rel, err)
+	}
+	if st := h.e.ContextStats(); len(st.PinnedFiles) != 1 || st.PinnedBytes == 0 {
+		t.Fatalf("expected pinned file in ContextStats, got %+v", st)
+	}
+
+	var promptsSeen []string
+	var mu sync.Mutex
+	h.e.runFunc = func(ctx context.Context, opts runner.Options, onEvent func(runner.Event)) (runner.Result, error) {
+		mu.Lock()
+		promptsSeen = append(promptsSeen, opts.Prompt)
+		mu.Unlock()
+		return h.fake.run(ctx, opts, onEvent)
+	}
+
+	if err := h.e.RunSubagent("research", "custom-sub-model", "audit auth"); err != nil {
+		t.Fatal(err)
+	}
+	if !h.e.WaitIdle(5 * time.Second) {
+		t.Fatal("subagent did not finish")
+	}
+
+	if err := h.e.RunParallelSubagents([]string{"check perf", "check security"}); err != nil {
+		t.Fatal(err)
+	}
+	if !h.e.WaitIdle(5 * time.Second) {
+		t.Fatal("parallel subagents did not finish")
+	}
+
+	agents := h.e.AgentsSnapshot()
+	if len(agents) < 3 {
+		t.Fatalf("expected >=3 tracked subagent runs, got %+v", agents)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(promptsSeen) < 3 || !strings.Contains(promptsSeen[0], "IMPORTANT_PINNED_FACT") {
+		t.Fatalf("expected pinned file injected into subagent prompt, saw %d calls", len(promptsSeen))
+	}
+
+	if removed := h.e.UnpinFile("notes.txt"); removed != 1 {
+		t.Fatalf("expected 1 unpinned file, got %d", removed)
+	}
+}
+
+func TestDetectRepoWorktree(t *testing.T) {
+	mainDir := t.TempDir()
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		if out, err := gitOut(dir, args...); err != nil {
+			t.Fatalf("git %v in %s failed: %v (%s)", args, dir, err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(mainDir, "a.txt"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(mainDir, "init")
+	runGit(mainDir, "config", "user.email", "test@orbit.dev")
+	runGit(mainDir, "config", "user.name", "Test")
+	runGit(mainDir, "add", ".")
+	runGit(mainDir, "commit", "-m", "init")
+
+	mainInfo := DetectRepo(mainDir)
+	if !mainInfo.IsGit || mainInfo.IsWorktree {
+		t.Fatalf("main repo should have IsGit=true IsWorktree=false, got %+v", mainInfo)
+	}
+
+	wtDir := filepath.Join(t.TempDir(), "wt-feature")
+	runGit(mainDir, "worktree", "add", "-b", "feat/wt-test", wtDir)
+
+	wtInfo := DetectRepo(wtDir)
+	if !wtInfo.IsGit || !wtInfo.IsWorktree || wtInfo.Branch != "feat/wt-test" || wtInfo.WorktreeName != "wt-feature" {
+		t.Fatalf("unexpected worktree RepoInfo: %+v", wtInfo)
+	}
+
+	// Verify ListWorktrees, AddWorktree, RemoveWorktree, and GitDirtyCounts.
+	wts, err := ListWorktrees(mainDir)
+	if err != nil || len(wts) != 2 {
+		t.Fatalf("expected 2 worktrees, got %+v err=%v", wts, err)
+	}
+	extraWT := filepath.Join(t.TempDir(), "wt-extra")
+	created, err := AddWorktree(mainInfo, "feat/extra", extraWT)
+	if err != nil || created != extraWT {
+		t.Fatalf("AddWorktree failed: created=%q err=%v", created, err)
+	}
+	if err := RemoveWorktree(mainInfo, extraWT); err != nil {
+		t.Fatalf("RemoveWorktree failed: %v", err)
+	}
+
+	// Dirty counts: 1 staged, 1 modified, 1 untracked.
+	if err := os.WriteFile(filepath.Join(mainDir, "staged.txt"), []byte("s\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(mainDir, "add", "staged.txt")
+	if err := os.WriteFile(filepath.Join(mainDir, "a.txt"), []byte("modified\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mainDir, "untracked.txt"), []byte("u\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, mod, unt := GitDirtyCounts(mainDir)
+	if st != 1 || mod != 1 || unt != 1 {
+		t.Fatalf("expected dirty (1,1,1), got (%d,%d,%d)", st, mod, unt)
+	}
+
+	// Verify /pin persists into state.json across LoadSession.
+	t.Setenv("ORBIT_HOME", t.TempDir())
+	t.Setenv("ORBIT_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	eng := New(mainDir, DefaultConfig())
+	defer eng.Shutdown()
+	s, err := NewSession(eng.Repo(), "pin persist", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.mu.Lock()
+	eng.sess = s
+	eng.mu.Unlock()
+	if _, err := eng.PinFile("a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadSession(eng.Repo(), s.ID)
+	if err != nil || len(reloaded.PinnedFiles) != 1 || reloaded.PinnedFiles[0] != "a.txt" {
+		t.Fatalf("expected pinned file persisted in state.json, got %+v err=%v", reloaded, err)
+	}
+}

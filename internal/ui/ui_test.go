@@ -1,0 +1,838 @@
+package ui
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"orbit/internal/orchestrator"
+	"orbit/internal/prompts"
+	"orbit/internal/runner"
+
+	tea "github.com/charmbracelet/bubbletea"
+)
+
+func newTestModel(t *testing.T) *Model {
+	t.Helper()
+	t.Setenv("ORBIT_HOME", t.TempDir())
+	t.Setenv("ORBIT_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	cfg := orchestrator.DefaultConfig()
+	eng := orchestrator.New(t.TempDir(), cfg)
+	t.Cleanup(eng.Shutdown)
+
+	m := New(eng, "0.2.0-test", "dark")
+	m.termOut = io.Discard
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	return m
+}
+
+func TestIdleScreenView(t *testing.T) {
+	m := newTestModel(t)
+	v := m.View()
+
+	for _, want := range []string{
+		"orbit",
+		"IDLE", "DISCOVERY", "PLAN", "CODE", "VERIFY", "REVIEW",
+		"Stream", "Plan", "Diff",
+		"iter 0/5",
+		"/done", "/quick", "/diff", "/plan", "/verify", "/resume", "/model", "/new", "/quit",
+	} {
+		if !strings.Contains(v, want) {
+			t.Errorf("idle view missing %q", want)
+		}
+	}
+}
+
+func TestTabCyclingAndSlashCommands(t *testing.T) {
+	m := newTestModel(t)
+	if m.tab != tabStream {
+		t.Fatalf("expected tabStream, got %d", m.tab)
+	}
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if m.tab != tabPlan {
+		t.Fatalf("expected tabPlan after Tab, got %d", m.tab)
+	}
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if m.tab != tabDiff {
+		t.Fatalf("expected tabDiff after second Tab, got %d", m.tab)
+	}
+
+	// /plan and /diff slash commands
+	m.runCommand("/plan")
+	if m.tab != tabPlan {
+		t.Fatalf("expected tabPlan after /plan, got %d", m.tab)
+	}
+	m.runCommand("/help")
+	if m.tab != tabStream {
+		t.Fatalf("expected tabStream after /help, got %d", m.tab)
+	}
+
+	// /model inline update
+	m.runCommand("/model claude-opus-5-5-high gemini-3.8-flash-low")
+	cfg := m.eng.Config()
+	if cfg.HeavyModel != "claude-opus-5-5-high" || cfg.FastModel != "gemini-3.8-flash-low" {
+		t.Fatalf("unexpected models after /model: %+v", cfg)
+	}
+}
+
+func TestStreamingAndApprovalGateUI(t *testing.T) {
+	m := newTestModel(t)
+
+	m.handleEngine(orchestrator.PhaseMsg{Phase: orchestrator.PhaseCode, Title: "Fase 3 · CODE"})
+	m.handleEngine(orchestrator.AgentStartMsg{Role: prompts.Coder, Model: "gemini-4-neon-high"})
+	m.handleEngine(orchestrator.AgentEventMsg{
+		Role: prompts.Coder,
+		Ev: runner.Event{
+			Kind:      runner.KindToolStart,
+			StepIndex: 1,
+			Tool:      &runner.ToolCall{Name: "run_command", Params: map[string]any{"CommandLine": "go test ./..."}},
+		},
+	})
+	m.handleEngine(orchestrator.AgentEventMsg{
+		Role: prompts.Coder,
+		Ev: runner.Event{
+			Kind:      runner.KindToolEnd,
+			StepIndex: 1,
+			Tool:      &runner.ToolCall{Name: "run_command", Params: map[string]any{"CommandLine": "go test ./..."}, Duration: 1.2},
+		},
+	})
+	m.handleEngine(orchestrator.AgentEventMsg{
+		Role: prompts.Coder,
+		Ev:   runner.Event{Kind: runner.KindText, Text: "Implementasi selesai."},
+	})
+	m.handleEngine(orchestrator.DocsMsg{Spec: "# SPEC\nTujuan", Plan: "# PLAN\nLangkah 1"})
+	m.handleEngine(orchestrator.AwaitMsg{Mode: orchestrator.AwaitApproval})
+
+	if m.mode != modeApproval {
+		t.Fatalf("expected modeApproval, got %v", m.mode)
+	}
+	v := m.View()
+	if !strings.Contains(v, "Approve & Mulai Auto-Loop") || !strings.Contains(v, "Revisi Plan") {
+		t.Fatalf("approval bar not rendered:\n%s", v)
+	}
+
+	// Pressing 'r' enters revise mode
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	if m.mode != modeRevise {
+		t.Fatalf("expected modeRevise after 'r', got %v", m.mode)
+	}
+	// Esc returns to approval mode
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.mode != modeApproval {
+		t.Fatalf("expected modeApproval after Esc, got %v", m.mode)
+	}
+}
+
+func TestAtFileFuzzyAutocomplete(t *testing.T) {
+	m := newTestModel(t)
+	m.repoFiles = []string{"cmd/orbit/main.go", "internal/ui/model.go", "internal/orchestrator/flow.go"}
+	m.repoFilesAt = time.Now()
+
+	m.ta.SetValue("cek @flw")
+	m.ta.CursorEnd()
+	m.updateAtPopup()
+
+	if !m.at.active || len(m.at.matches) == 0 {
+		t.Fatalf("expected @file popup active, got active=%v matches=%v", m.at.active, m.at.matches)
+	}
+	if m.at.matches[0] != "internal/orchestrator/flow.go" {
+		t.Fatalf("unexpected top match: %v", m.at.matches)
+	}
+	v := m.View()
+	if !strings.Contains(v, "@file") || !strings.Contains(v, "internal/orchestrator/flow.go") {
+		t.Fatalf("popup not rendered in view:\n%s", v)
+	}
+
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if m.at.active {
+		t.Fatal("popup should close after Tab accept")
+	}
+	if !strings.Contains(m.ta.Value(), "@internal/orchestrator/flow.go") {
+		t.Fatalf("unexpected textarea value: %q", m.ta.Value())
+	}
+}
+
+func TestSteeringQueueStatus(t *testing.T) {
+	m := newTestModel(t)
+	m.eng.EnqueueSteering("jangan ubah API publik")
+	m.handleEngine(orchestrator.StatusMsg{Snap: m.eng.Snapshot()})
+	v := m.View()
+	if !strings.Contains(v, "antrean 1") {
+		t.Fatalf("expected steering queue indicator in status bar:\n%s", v)
+	}
+}
+
+func TestCollapsibleToolAndVerifyBlocks(t *testing.T) {
+	m := newTestModel(t)
+	m.handleEngine(orchestrator.AgentEventMsg{
+		Role: prompts.Coder,
+		Ev: runner.Event{
+			Kind:      runner.KindToolEnd,
+			StepIndex: 1,
+			Tool:      &runner.ToolCall{Name: "read_file", Output: "DETAIL_BARIS_1\nDETAIL_BARIS_2", Duration: 0.4},
+		},
+	})
+	vCollapsed := m.View()
+	if strings.Contains(vCollapsed, "DETAIL_BARIS_1") {
+		t.Fatalf("expected tool output collapsed initially:\n%s", vCollapsed)
+	}
+
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
+	if !m.expandTools {
+		t.Fatal("expected expandTools=true after Ctrl+O")
+	}
+	vExpanded := m.View()
+	if !strings.Contains(vExpanded, "DETAIL_BARIS_1") || !strings.Contains(vExpanded, "Ctrl+O collapse") {
+		t.Fatalf("expected expanded tool output after Ctrl+O:\n%s", vExpanded)
+	}
+}
+
+func TestStructuredDiscoveryWidget(t *testing.T) {
+	m := newTestModel(t)
+	m.handleEngine(orchestrator.AgentEventMsg{
+		Role: prompts.Interviewer,
+		Ev: runner.Event{
+			Kind:     runner.KindResult,
+			Status:   "SUCCESS",
+			Response: "1. Format output? *Default: JSON*\n2. Timeout? *Default: 30s*\n",
+		},
+	})
+	m.handleEngine(orchestrator.AwaitMsg{Mode: orchestrator.AwaitDiscovery, Hint: "jawab"})
+	if len(m.discOpts) == 0 {
+		t.Fatal("expected structured discovery options parsed")
+	}
+	v := m.View()
+	if !strings.Contains(v, "Pilihan Cepat Discovery") || !strings.Contains(v, "Gunakan semua default") {
+		t.Fatalf("discovery widget not rendered:\n%s", v)
+	}
+
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlN})
+	if m.discCursor != 0 {
+		t.Fatalf("expected discCursor=0 after Ctrl+N, got %d", m.discCursor)
+	}
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if !strings.Contains(m.ta.Value(), "JSON") {
+		t.Fatalf("expected Tab to populate textarea with option value, got %q", m.ta.Value())
+	}
+}
+
+func TestParseDiscoveryOptionsMultilineAndFallback(t *testing.T) {
+	multiline := strings.Join([]string{
+		"1. **Format output**: Format apa yang diinginkan?",
+		"   *Default: JSON*",
+		"2. **Timeout**: Berapa lama batas tunggu?",
+		"   - **Rekomendasi:** 30s (dengan retry)",
+		"3. **Logging**: Level log standar?",
+		"   > _Default: info_level_",
+		"4. **Mode cache**:",
+		"   *(Rekomendasi: in-memory)*",
+	}, "\n")
+
+	opts := parseDiscoveryOptions(multiline)
+	if len(opts) < 5 {
+		t.Fatalf("expected 5 options (all-defaults + 4 defaults), got %d: %+v", len(opts), opts)
+	}
+	for _, want := range []string{
+		"1. Default: JSON",
+		"2. Rekomendasi: 30s (dengan retry)",
+		"3. Default: info_level",
+		"4. Rekomendasi: in-memory",
+	} {
+		if !strings.Contains(opts[0].value, want) {
+			t.Errorf("opts[0].value missing %q; got %q", want, opts[0].value)
+		}
+	}
+	if strings.Contains(opts[0].value, "Format output") {
+		t.Errorf("bold heading mistakenly extracted as default: %q", opts[0].value)
+	}
+
+	// Inline italic emphasis in question text must not suppress an explicit next-line Default:.
+	inlineEmphasis := "1. Apakah *API* ini butuh autentikasi?\n   _Default:_ Ya, JWT\n"
+	emOpts := parseDiscoveryOptions(inlineEmphasis)
+	if len(emOpts) < 1 || !strings.Contains(emOpts[0].value, "1. Default: Ya, JWT") {
+		t.Fatalf("expected explicit next-line Default to override inline italic emphasis, got %+v", emOpts)
+	}
+
+	// Numbered questions without any extractable default must fall back to non-empty option [1].
+	noDefaults := "1. **Target pengguna** aplikasi ini?\n2. **Batas scope** yang tidak boleh diubah?\n"
+	fbOpts := parseDiscoveryOptions(noDefaults)
+	if len(fbOpts) != 1 {
+		t.Fatalf("expected 1 fallback option, got %d: %+v", len(fbOpts), fbOpts)
+	}
+	if fbOpts[0].value != "Gunakan semua default yang disarankan" {
+		t.Fatalf("expected fallback value %q, got %q", "Gunakan semua default yang disarankan", fbOpts[0].value)
+	}
+	if !strings.Contains(fbOpts[0].label, "Gunakan semua default yang disarankan") {
+		t.Fatalf("expected fallback label to contain default text, got %q", fbOpts[0].label)
+	}
+}
+
+func TestDiscoveryKeyEnterPriorityAndEmptyFallback(t *testing.T) {
+	lastUserBlock := func(m *Model) string {
+		for i := len(m.blocks) - 1; i >= 0; i-- {
+			if m.blocks[i].kind == bkUser {
+				return m.blocks[i].text
+			}
+		}
+		return ""
+	}
+
+	t.Run("prompt text /done takes priority over active discovery widget cursor", func(t *testing.T) {
+		m := newTestModel(t)
+		m.handleEngine(orchestrator.AgentEventMsg{
+			Role: prompts.Interviewer,
+			Ev: runner.Event{
+				Kind:     runner.KindResult,
+				Status:   "SUCCESS",
+				Response: "1. Format output?\n   Default: JSON\n",
+			},
+		})
+		m.handleEngine(orchestrator.AwaitMsg{Mode: orchestrator.AwaitDiscovery})
+
+		// Select first discovery item, then type /done into prompt box.
+		_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlN})
+		if m.discCursor != 0 {
+			t.Fatalf("expected discCursor=0, got %d", m.discCursor)
+		}
+		m.ta.SetValue("/done")
+		_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+		if m.ta.Value() != "" {
+			t.Fatalf("expected prompt cleared after Enter, got %q", m.ta.Value())
+		}
+		if m.discCursor != -1 {
+			t.Fatalf("expected discCursor reset to -1, got %d", m.discCursor)
+		}
+		if got := lastUserBlock(m); got != "/done" {
+			t.Fatalf("expected /done submitted instead of widget option, got %q", got)
+		}
+	})
+
+	t.Run("manual prompt answer takes priority over discovery widget cursor", func(t *testing.T) {
+		m := newTestModel(t)
+		m.handleEngine(orchestrator.AgentEventMsg{
+			Role: prompts.Interviewer,
+			Ev: runner.Event{
+				Kind:     runner.KindResult,
+				Status:   "SUCCESS",
+				Response: "1. Format output?\n   Rekomendasi: JSON\n",
+			},
+		})
+		m.handleEngine(orchestrator.AwaitMsg{Mode: orchestrator.AwaitDiscovery})
+
+		_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlN})
+		m.ta.SetValue("pakai YAML saja")
+		_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+		if got := lastUserBlock(m); got != "pakai YAML saja" {
+			t.Fatalf("expected manual answer submitted, got %q", got)
+		}
+		if m.discCursor != -1 {
+			t.Fatalf("expected discCursor reset to -1, got %d", m.discCursor)
+		}
+	})
+
+	t.Run("enter on widget option with empty value falls back instead of silent no-op", func(t *testing.T) {
+		m := newTestModel(t)
+		m.handleEngine(orchestrator.AwaitMsg{Mode: orchestrator.AwaitDiscovery})
+		m.discOpts = []pickItem{
+			{label: "", value: "   "},
+			{label: "✓ Pakai konfigurasi standar", value: ""},
+		}
+
+		// First item: both value and label empty -> falls back to defaultDiscoveryFallback.
+		_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlN})
+		_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		if got := lastUserBlock(m); got != "Gunakan semua default yang disarankan" {
+			t.Fatalf("expected non-empty fallback submitted on empty widget option, got %q", got)
+		}
+
+		// Second item: empty value falls back to cleaned label.
+		_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlN})
+		_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlN})
+		_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		if got := lastUserBlock(m); got != "Pakai konfigurasi standar" {
+			t.Fatalf("expected label fallback submitted, got %q", got)
+		}
+	})
+}
+
+func TestTinyTerminalResizeDoesNotPanic(t *testing.T) {
+	m := newTestModel(t)
+	m.handleEngine(orchestrator.AgentEventMsg{
+		Role: prompts.Coder,
+		Ev: runner.Event{
+			Kind:      runner.KindToolEnd,
+			StepIndex: 1,
+			Tool:      &runner.ToolCall{Name: "run_command", Failed: true, Output: "err1\nerr2\nerr3\nerr4\nerr5"},
+		},
+	})
+	m.diff = "diff --git a/f.go b/f.go\n+" + strings.Repeat("é", 40) + "\n"
+	m.diffStat = " f.go | 1 +"
+	m.repoFiles = []string{"very/long/path/to/file.go"}
+	m.repoFilesAt = time.Now()
+	m.ta.SetValue("@file")
+	m.ta.CursorEnd()
+	m.updateAtPopup()
+
+	for _, sz := range [][2]int{{1, 1}, {4, 3}, {10, 6}, {25, 10}} {
+		_, _ = m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+		for tab := tabStream; tab <= tabDiff; tab++ {
+			m.switchTab(tab)
+			if out := m.View(); out == "" {
+				t.Fatalf("empty view at %dx%d tab=%d", sz[0], sz[1], tab)
+			}
+		}
+	}
+}
+
+func TestSlashPopupAndRegistry(t *testing.T) {
+	m := newTestModel(t)
+
+	// Write a custom command and reload registry.
+	cmdDir := orchestrator.CommandsDir()
+	if err := os.MkdirAll(cmdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cmdDir, "audit.md"), []byte("---\ndescription: Custom audit flow\nmode: ASK\n---\nAudit $ARGUMENTS\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.runCommand("/reload")
+
+	cmds := m.AllCommands()
+	foundAudit := false
+	for _, c := range cmds {
+		if c.Name == "/audit" && c.Category == "Custom" {
+			foundAudit = true
+		}
+	}
+	if !foundAudit {
+		t.Fatalf("expected /audit custom command in registry after /reload")
+	}
+
+	// Fuzzy filter should match exact/prefix/subseq and aliases.
+	if matches := filterCommands(cmds, "aud"); len(matches) == 0 || matches[0].Name != "/audit" {
+		t.Fatalf("expected /audit first for 'aud', got %+v", matches)
+	}
+	if matches := filterCommands(cmds, "exit"); len(matches) == 0 || matches[0].Name != "/quit" {
+		t.Fatalf("expected /quit alias match for 'exit', got %+v", matches)
+	}
+
+	// Typing "/" opens slash popup; Tab completes, Enter executes /status.
+	m.ta.SetValue("/stat")
+	m.ta.CursorEnd()
+	m.updateSlashPopup()
+	if !m.slash.active || len(m.slash.matches) == 0 || m.slash.matches[0].Name != "/status" {
+		t.Fatalf("expected slash popup active on /status, got active=%v matches=%+v", m.slash.active, m.slash.matches)
+	}
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.slash.active {
+		t.Fatal("expected slash popup closed after Enter")
+	}
+	var joined strings.Builder
+	for _, b := range m.blocks {
+		joined.WriteString(b.text)
+	}
+	if !strings.Contains(joined.String(), "Runtime Status") || !strings.Contains(joined.String(), "Status file") {
+		t.Fatalf("expected /status markdown block, got:\n%s", joined.String())
+	}
+}
+
+func TestInlineBashParseAndResult(t *testing.T) {
+	if cmd, attach, ok := ParseInlineBash("!go test ./..."); !ok || !attach || cmd != "go test ./..." {
+		t.Fatalf("bad ! parse: cmd=%q attach=%v ok=%v", cmd, attach, ok)
+	}
+	if cmd, attach, ok := ParseInlineBash("!!ls -la"); !ok || attach || cmd != "ls -la" {
+		t.Fatalf("bad !! parse: cmd=%q attach=%v ok=%v", cmd, attach, ok)
+	}
+	if _, _, ok := ParseInlineBash("!!   "); ok {
+		t.Fatal("empty !! should not match")
+	}
+	if _, _, ok := ParseInlineBash("normal prompt"); ok {
+		t.Fatal("plain text should not parse as bash")
+	}
+
+	m := newTestModel(t)
+	m.handleBashInlineResult(bashInlineResultMsg{cmd: "pwd", output: "/repo", exitCode: 0, dur: 5 * time.Millisecond, attach: false})
+	if snap := m.eng.Snapshot(); snap.BashCount != 0 {
+		t.Fatalf("!! local command should keep BashCount=0, got %d", snap.BashCount)
+	}
+	m.handleBashInlineResult(bashInlineResultMsg{cmd: "go version", output: "go1.26", exitCode: 0, dur: 5 * time.Millisecond, attach: true})
+	m.snap = m.eng.Snapshot()
+	if m.snap.BashCount != 1 {
+		t.Fatalf("! attached command should increment BashCount=1, got %d", m.snap.BashCount)
+	}
+	if v := m.View(); !strings.Contains(v, "📎1") {
+		t.Fatalf("expected status bar bash attachment badge 📎1:\n%s", v)
+	}
+}
+
+func TestPersistentHistoryAndCtrlRSearch(t *testing.T) {
+	m := newTestModel(t)
+	hPath := filepath.Join(t.TempDir(), "history.jsonl")
+
+	// Dedup consecutive duplicates & enforce maxHistoryEntries cap (1000).
+	for _, p := range []string{"first prompt", "first prompt", "fix auth middleware", "add telemetry metrics"} {
+		if err := appendHistoryFile(hPath, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := loadHistory(hPath)
+	if len(got) != 3 || got[0] != "first prompt" || got[2] != "add telemetry metrics" {
+		t.Fatalf("unexpected loaded history: %+v", got)
+	}
+
+	m.history = got
+	m.historyPath = hPath
+
+	// Ctrl+R opens reverse fuzzy search; typing filters matches; Enter fills prompt box.
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlR})
+	if !m.histSearch.active || len(m.histSearch.matches) != 3 {
+		t.Fatalf("expected Ctrl+R history search active with 3 matches, got active=%v matches=%+v", m.histSearch.active, m.histSearch.matches)
+	}
+	for _, r := range "auth" {
+		_, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	if len(m.histSearch.matches) != 1 || m.histSearch.matches[0] != "fix auth middleware" {
+		t.Fatalf("expected fuzzy match 'fix auth middleware', got %+v", m.histSearch.matches)
+	}
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.histSearch.active {
+		t.Fatal("expected Ctrl+R modal closed on Enter")
+	}
+	if m.ta.Value() != "fix auth middleware" {
+		t.Fatalf("expected prompt populated from history, got %q", m.ta.Value())
+	}
+}
+
+func TestModeCyclerAndViewBadge(t *testing.T) {
+	m := newTestModel(t)
+	if m.snap.ExecMode != orchestrator.ModeLoop {
+		t.Fatalf("expected default LOOP, got %s", m.snap.ExecMode)
+	}
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if m.snap.ExecMode != orchestrator.ModeDirect {
+		t.Fatalf("expected DIRECT after Shift+Tab, got %s", m.snap.ExecMode)
+	}
+	if v := m.View(); !strings.Contains(v, "DIRECT") {
+		t.Fatalf("expected DIRECT badge in header:\n%s", v)
+	}
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if m.snap.ExecMode != orchestrator.ModeAsk {
+		t.Fatalf("expected ASK after second Shift+Tab, got %s", m.snap.ExecMode)
+	}
+	if v := m.View(); !strings.Contains(v, "ASK") {
+		t.Fatalf("expected ASK badge in header:\n%s", v)
+	}
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyShiftTab})
+	if m.snap.ExecMode != orchestrator.ModeLoop {
+		t.Fatalf("expected wrap back to LOOP, got %s", m.snap.ExecMode)
+	}
+}
+
+func TestSteerCommandAndFollowUpQueueView(t *testing.T) {
+	m := newTestModel(t)
+
+	// /steer without active job reports clear error instead of queuing silently.
+	m.runCommand("/steer pakai stdlib")
+	foundErr := false
+	for _, b := range m.blocks {
+		if strings.Contains(b.text, "tidak ada proses") || strings.Contains(b.text, "/steer butuh") {
+			foundErr = true
+		}
+	}
+	if !foundErr {
+		t.Fatal("expected /steer when idle to report no active process")
+	}
+
+	// Follow-up queue count shows up in status bar when queued.
+	m.eng.EnqueueSteering("follow up note")
+	m.snap = m.eng.Snapshot()
+	if m.snap.QueueLen != 1 {
+		t.Fatalf("expected QueueLen=1, got %d", m.snap.QueueLen)
+	}
+	if v := m.View(); !strings.Contains(v, "antrean 1") {
+		t.Fatalf("expected queue indicator in status bar:\n%s", v)
+	}
+}
+
+func TestClipboardExtractAndOSC52(t *testing.T) {
+	resp := "Berikut contohnya:\n```go\nfmt.Println(1)\n```\nDan hasil:\n```go\nfmt.Println(2)\n```\nSelesai."
+	code, kind := ExtractCopyTarget(resp, "")
+	if code != "fmt.Println(2)" || kind != "blok kode terakhir" {
+		t.Fatalf("unexpected code extract: kind=%q code=%q", kind, code)
+	}
+	all, kindAll := ExtractCopyTarget(resp, "all")
+	if all != resp || kindAll != "respons penuh" {
+		t.Fatalf("unexpected all extract: kind=%q all=%q", kindAll, all)
+	}
+	plain, kindPlain := ExtractCopyTarget("tanpa blok kode", "code")
+	if plain != "tanpa blok kode" || kindPlain != "respons terakhir" {
+		t.Fatalf("unexpected fallback extract: kind=%q plain=%q", kindPlain, plain)
+	}
+
+	seqNormal := BuildOSC52("hi", false)
+	if !strings.HasPrefix(seqNormal, "\x1b]52;c;aGk=\x07") {
+		t.Fatalf("unexpected OSC52: %q", seqNormal)
+	}
+	seqTmux := BuildOSC52("hi", true)
+	if !strings.HasPrefix(seqTmux, "\x1bPtmux;\x1b\x1b]52;c;aGk=\x07\x1b\\") {
+		t.Fatalf("unexpected tmux OSC52: %q", seqTmux)
+	}
+
+	var buf bytes.Buffer
+	m := newTestModel(t)
+	m.termOut = &buf
+	m.lastAgentText = "```txt\nhello\n```"
+	m.copyLastResponse("code")
+	if !strings.Contains(buf.String(), "52;c;") {
+		t.Fatalf("expected OSC52 written to termOut, got %q", buf.String())
+	}
+}
+
+func TestNotifierTitleOSC9AndTransitions(t *testing.T) {
+	repo := orchestrator.RepoInfo{Name: "myrepo"}
+	cases := []struct {
+		snap orchestrator.Snapshot
+		want string
+	}{
+		{orchestrator.Snapshot{Status: ""}, "orbit [IDLE] myrepo"},
+		{orchestrator.Snapshot{Busy: true, Phase: orchestrator.PhaseCode, Job: "loop"}, "orbit [WORKING] myrepo (CODE)"},
+		{orchestrator.Snapshot{Await: orchestrator.AwaitApproval, Status: orchestrator.StatusAwaitApprov}, "orbit [WAITING] myrepo (approval)"},
+		{orchestrator.Snapshot{Status: orchestrator.StatusPaused, PauseReason: "rate limit exceeded"}, "orbit [PAUSED] myrepo (rate-limit)"},
+		{orchestrator.Snapshot{Status: orchestrator.StatusSuccess}, "orbit [DONE] myrepo"},
+		{orchestrator.Snapshot{Status: orchestrator.StatusMaxIter}, "orbit [ERROR] myrepo"},
+	}
+	for _, tc := range cases {
+		if got := FormatTerminalTitle(tc.snap, repo); got != tc.want {
+			t.Errorf("title got %q want %q", got, tc.want)
+		}
+	}
+
+	if got := BuildOSC9("Done", false); got != "\a\x1b]9;Done\x07" {
+		t.Fatalf("unexpected OSC9: %q", got)
+	}
+	if got := BuildOSC9("Done", true); got != "\a\x1bPtmux;\x1b\x1b]9;Done\x07\x1b\\" {
+		t.Fatalf("unexpected tmux OSC9: %q", got)
+	}
+
+	var buf bytes.Buffer
+	m := newTestModel(t)
+	m.termOut = &buf
+	t.Setenv("TMUX", "")
+	m.notifyTransition("working", "done", orchestrator.Snapshot{Iter: 2})
+	if !strings.Contains(buf.String(), "\a\x1b]9;orbit [") || !strings.Contains(buf.String(), "selesai") {
+		t.Fatalf("expected BEL+OSC9 transition notification, got %q", buf.String())
+	}
+}
+
+func TestContextMeterAndPlanChecklistStrip(t *testing.T) {
+	m := newTestModel(t)
+	m.snap.SessionID = "s-test"
+	m.snap.ContextPct = 72
+	m.snap.Phase = orchestrator.PhaseCode
+	m.snap.PlanDone = 2
+	m.snap.PlanTotal = 5
+	m.snap.PlanCurrent = "Implement parser"
+	m.layout()
+
+	v := m.View()
+	if !strings.Contains(v, "ctx 72%") {
+		t.Fatalf("expected context meter in status bar:\n%s", v)
+	}
+	if !strings.Contains(v, "Plan: 2/5 • Implement parser") {
+		t.Fatalf("expected live plan checklist strip:\n%s", v)
+	}
+}
+
+func TestGuidedGoalWizardFlowAndView(t *testing.T) {
+	t.Setenv("ORBIT_HOME", t.TempDir())
+	t.Setenv("ORBIT_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	cfg := orchestrator.DefaultConfig()
+	cfg.AgyBin = "/bin/false"
+	eng := orchestrator.New(t.TempDir(), cfg)
+	t.Cleanup(eng.Shutdown)
+
+	m := New(eng, "0.2.0-test", "dark")
+	m.termOut = io.Discard
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+
+	// /guided-goal with inline objective jumps straight to criteria step (Step 2/5).
+	m.runCommand("/guided-goal Refactor login")
+	if m.mode != modeGoalWizard || m.goalWiz == nil {
+		t.Fatalf("expected modeGoalWizard active, got mode=%d", m.mode)
+	}
+	if m.goalWiz.step != gwCriteria || m.goalWiz.objective != "Refactor login" {
+		t.Fatalf("unexpected wizard init state: %+v", m.goalWiz)
+	}
+	v := m.View()
+	if !strings.Contains(v, "Guided Goal") || !strings.Contains(v, "Langkah 2/5") {
+		t.Fatalf("expected guided goal wizard view:\n%s", v)
+	}
+
+	// Step 2: type criteria -> Enter advances to Verify step.
+	m.ta.SetValue("Login atomic; Session expiry")
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.goalWiz.step != gwVerify {
+		t.Fatalf("expected step gwVerify, got %d", m.goalWiz.step)
+	}
+
+	// Step 3: pick second option (Strict scope + auto-detect) -> Enter advances to Budget step.
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.goalWiz.step != gwBudget || m.goalWiz.scopeMode != orchestrator.GoalScopeStrict {
+		t.Fatalf("expected gwBudget + strict scope, got step=%d scope=%q", m.goalWiz.step, m.goalWiz.scopeMode)
+	}
+
+	// Step 4: pick second option (8 iterasi) -> Enter advances to Launch step.
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.goalWiz.step != gwLaunch || m.goalWiz.maxIter != 8 {
+		t.Fatalf("expected gwLaunch + maxIter=8, got step=%d maxIter=%d", m.goalWiz.step, m.goalWiz.maxIter)
+	}
+
+	// Step 5: check summary before launch.
+	vLaunch := m.View()
+	if !strings.Contains(vLaunch, "Refactor login") || !strings.Contains(vLaunch, "Budget: 8 iter") {
+		t.Fatalf("expected summary in step 5 view:\n%s", vLaunch)
+	}
+
+	// Press Enter on default option (Guided AI Interview -> PLAN -> Approve) closes wizard.
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.mode != modePrompt || m.goalWiz != nil {
+		t.Fatalf("expected wizard closed after launch, got mode=%d", m.mode)
+	}
+	eng.WaitIdle(2 * time.Second)
+
+	// DocsMsg with Goal updates Plan tab, and Snapshot.GoalObjective renders badge in header.
+	m.handleEngine(orchestrator.DocsMsg{Goal: "# GOAL\n## Objective\nAmankan auth", Plan: "# PLAN\n1. Step A"})
+	m.snap.GoalObjective = "Amankan auth"
+	m.switchTab(tabPlan)
+	planView := m.vps[tabPlan].View()
+	if !strings.Contains(planView, "Objective") || !strings.Contains(planView, "Amankan") || !strings.Contains(planView, "PLAN") {
+		t.Fatalf("expected GOAL.md rendered in Plan tab:\n%s", planView)
+	}
+	if !strings.Contains(m.View(), "Amankan auth") {
+		t.Fatalf("expected goal badge in header view:\n%s", m.View())
+	}
+}
+
+func TestV03BugFixesAndPowerFeatures(t *testing.T) {
+	m := newTestModel(t)
+
+	// Bug fix #3: AwaitMsg must NOT clobber open modeGoalWizard.
+	m.openGoalWizard("Test wizard safety")
+	m.handleEngine(orchestrator.AwaitMsg{Mode: orchestrator.AwaitIdle})
+	if m.mode != modeGoalWizard || m.goalWiz == nil {
+		t.Fatalf("expected modeGoalWizard preserved after AwaitMsg, got mode=%d", m.mode)
+	}
+	m.closeGoalWizard()
+
+	// Bug fix #6: Custom command with $ARGUMENTS must have NeedsArgs=true in popup.
+	cmdDir := orchestrator.CommandsDir()
+	if err := os.MkdirAll(cmdDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cmdDir, "askrev.md"), []byte("---\ndescription: Review with arg\n---\nCheck $ARGUMENTS\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m.runCommand("/reload")
+	m.ta.SetValue("/askrev")
+	m.ta.CursorEnd()
+	m.updateSlashPopup()
+	if !m.slash.active || len(m.slash.matches) == 0 || !m.slash.matches[0].NeedsArgs {
+		t.Fatalf("expected /askrev NeedsArgs=true in slash popup, got %+v", m.slash.matches)
+	}
+
+	// Token optimization commands: /caveman, /compress, /effort, /remember.
+	m.runCommand("/caveman full")
+	m.runCommand("/effort high")
+	m.runCommand("/remember jangan pakai global state")
+	v := m.View()
+	if !strings.Contains(v, "🪨 full") || !strings.Contains(v, "effort:high") {
+		t.Fatalf("expected caveman & effort badges in status bar:\n%s", v)
+	}
+
+	// Ctrl+F viewport search finds matching lines.
+	m.addInfo(orchestrator.LInfo, "UNIQUE_NEEDLE_XYZ")
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlF})
+	if !m.vpSearch.active {
+		t.Fatal("expected Ctrl+F viewport search active")
+	}
+	for _, r := range "UNIQUE_NEEDLE" {
+		_, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+	}
+	if len(m.vpSearch.lines) == 0 {
+		t.Fatal("expected viewport search to find UNIQUE_NEEDLE")
+	}
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.vpSearch.active {
+		t.Fatal("expected Esc to close viewport search")
+	}
+
+	// MCP picker opens cleanly from mcpListMsg.
+	m.handleMCPList(mcpListMsg{
+		servers: []runner.MCPServer{
+			{Name: "fs", Enabled: true, Transport: "stdio", Target: "npx fs"},
+		},
+	})
+	if m.mode != modePicker || m.picker == nil || m.picker.onDelete == nil {
+		t.Fatalf("expected MCP picker open with delete handler, got mode=%d", m.mode)
+	}
+	m.closePicker()
+
+	// Async repoFilesMsg + smart context mentions (@diff, @staged, @verify).
+	_, _ = m.Update(repoFilesMsg{files: []string{"internal/ui/model.go"}})
+	m.ta.SetValue("@di")
+	m.ta.CursorEnd()
+	m.updateAtPopup()
+	if !m.at.active || len(m.at.matches) == 0 || m.at.matches[0] != "diff" {
+		t.Fatalf("expected @diff smart mention match, got active=%v matches=%v", m.at.active, m.at.matches)
+	}
+
+	// Live subagent strip & model telemetry render clearly above editor and in footer.
+	m.snap.Busy = true
+	m.snap.ActiveRole = "coder"
+	m.snap.Model = "gemini-4-neon-high"
+	m.snap.PinnedCount = 2
+	m.snap.Agents = []orchestrator.AgentActivity{
+		{
+			ID:          "ag-1",
+			Name:        "subagent:research",
+			Role:        "research",
+			Model:       "gemini-3.8-flash-medium",
+			Status:      "running",
+			CurrentTool: "read_file",
+			Task:        "audit auth",
+			IsSubagent:  true,
+			StartedAt:   time.Now().Add(-3 * time.Second),
+		},
+	}
+	vLive := m.View()
+	for _, want := range []string{"subagent:research", "gemini-3.8-flash-medium", "read_file", "🤖 1 sub", "📌2", "coder · gemini-4-neon-high"} {
+		if !strings.Contains(vLive, want) {
+			t.Fatalf("expected %q in live subagent view:\n%s", want, vLive)
+		}
+	}
+
+	// Folder, branch, dirty counts, and worktree badge display in powerline footer & welcome card.
+	m.repo.Cwd = "/tmp/project/feature-dir"
+	m.repo.Branch = "feat/demo"
+	m.repo.Staged = 2
+	m.repo.Modified = 3
+	m.repo.Untracked = 1
+	m.repo.IsWorktree = true
+	m.repo.WorktreeName = "wt-demo"
+	m.blocks[0].invalidate()
+	m.refreshStream(true)
+	vWT := m.View()
+	for _, want := range []string{"feature-dir", "⎇ feat/demo", "+2", "~3", "?1", "wt:wt-demo", "worktree:wt-demo"} {
+		if !strings.Contains(vWT, want) {
+			t.Fatalf("expected %q in worktree view:\n%s", want, vWT)
+		}
+	}
+}

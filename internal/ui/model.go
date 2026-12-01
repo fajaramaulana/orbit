@@ -1,0 +1,645 @@
+// Package ui implements the full-screen Bubble Tea TUI (omp-style).
+package ui
+
+import (
+	"context"
+	"io"
+	"strings"
+	"time"
+
+	"orbit/internal/orchestrator"
+	"orbit/internal/runner"
+
+	"github.com/charmbracelet/bubbles/key"
+	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textarea"
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/glamour"
+	"github.com/charmbracelet/lipgloss"
+)
+
+const (
+	tabStream = iota
+	tabPlan
+	tabDiff
+)
+
+var tabNames = []string{"Stream", "Plan", "Diff"}
+
+type inputMode int
+
+const (
+	modePrompt inputMode = iota
+	modeApproval
+	modeRevise
+	modePicker
+	modeGoalWizard
+)
+
+type (
+	engineMsg  struct{ m orchestrator.Msg }
+	engineDone struct{}
+	tickMsg    time.Time
+	diffMsg    struct{ diff, stat string }
+	modelsMsg  struct {
+		models [][2]string
+		err    error
+	}
+)
+
+// Model is the root Bubble Tea model.
+type Model struct {
+	eng     *orchestrator.Engine
+	version string
+	snap    orchestrator.Snapshot
+	repo    orchestrator.RepoInfo
+
+	width, height int
+	ready         bool
+
+	tab  int
+	vps  [3]viewport.Model
+	ta   textarea.Model
+	spin spinner.Model
+
+	mode  inputMode
+	await orchestrator.InputMode
+	hint  string
+
+	blocks  []*block
+	curText *block
+	tools   map[int]*block
+	verify  *block
+	runText bool
+	stderrN int
+
+	goalDoc, spec, plan string
+	planDirty           bool
+	diff, diffStat      string
+
+	picker           *picker
+	goalWiz          *goalWizard
+	at               atPopup
+	slash            slashPopup
+	histSearch       historySearch
+	vpSearch         viewportSearch
+	repoFiles        []string
+	repoFilesAt      time.Time
+	repoFilesLoading bool
+
+	expandTools   bool
+	lastAgentText string
+	discOpts      []pickItem
+	discCursor    int
+
+	mdStyle string
+	md      *glamour.TermRenderer
+	mdW     int
+
+	history     []string
+	histIdx     int
+	historyPath string
+	lastTick    time.Time
+	lastState   string
+	termOut     io.Writer
+}
+
+// New builds the TUI model. mdStyle is "dark" or "light".
+func New(eng *orchestrator.Engine, version, mdStyle string) *Model {
+	ta := textarea.New()
+	ta.Placeholder = "Ketik prompt task atau /help…"
+	ta.Prompt = "❯ "
+	ta.ShowLineNumbers = false
+	ta.CharLimit = 0
+	ta.MaxHeight = 0
+	ta.SetHeight(1)
+	ta.FocusedStyle.CursorLine = lipgloss.NewStyle()
+	ta.FocusedStyle.Prompt = sAccent
+	ta.BlurredStyle.Prompt = sDim
+	ta.FocusedStyle.Placeholder = sDim
+	ta.BlurredStyle.Placeholder = sDim
+	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("alt+enter", "shift+enter", "ctrl+j"))
+	ta.Focus()
+
+	sp := spinner.New(spinner.WithSpinner(spinner.MiniDot))
+	hPath := orchestrator.HistoryPath()
+	snap := eng.Snapshot()
+
+	m := &Model{
+		eng:         eng,
+		version:     version,
+		snap:        snap,
+		repo:        eng.Repo(),
+		ta:          ta,
+		spin:        sp,
+		tools:       map[int]*block{},
+		discCursor:  -1,
+		mdStyle:     mdStyle,
+		history:     loadHistory(hPath),
+		histIdx:     -1,
+		historyPath: hPath,
+		lastState:   orchestrator.RuntimeState(snap),
+		termOut:     defaultTermOut(),
+	}
+	for i := range m.vps {
+		m.vps[i] = viewport.New(80, 20)
+		m.vps[i].MouseWheelEnabled = true
+		m.vps[i].MouseWheelDelta = 3
+	}
+	m.blocks = append(m.blocks, &block{kind: bkBanner, final: true, dirty: true})
+	return m
+}
+
+func waitEngine(ch <-chan orchestrator.Msg) tea.Cmd {
+	return func() tea.Msg {
+		msg, ok := <-ch
+		if !ok {
+			return engineDone{}
+		}
+		return engineMsg{msg}
+	}
+}
+
+func tick() tea.Cmd {
+	return tea.Tick(time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
+}
+
+// Init implements tea.Model.
+func (m *Model) Init() tea.Cmd {
+	title := FormatTerminalTitle(m.snap, m.repo)
+	return tea.Batch(textarea.Blink, m.spin.Tick, waitEngine(m.eng.Events()), tick(), tea.SetWindowTitle(title), m.loadRepoFiles())
+}
+
+// Update implements tea.Model.
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmds []tea.Cmd
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width, m.height = msg.Width, msg.Height
+		m.ready = true
+		m.ensureRenderer()
+		m.layout()
+		m.refreshStream(true)
+		m.refreshPlan()
+		m.refreshDiffView()
+
+	case tea.MouseMsg:
+		var c tea.Cmd
+		m.vps[m.tab], c = m.vps[m.tab].Update(msg)
+		cmds = append(cmds, c)
+
+	case tea.KeyMsg:
+		if c, handled := m.handleKey(msg); handled {
+			cmds = append(cmds, c)
+		} else if m.mode == modePrompt || m.mode == modeRevise || m.goalWizardWantsText() {
+			var c tea.Cmd
+			m.ta, c = m.ta.Update(msg)
+			cmds = append(cmds, c)
+			if m.mode == modePrompt {
+				m.histIdx = -1
+				cmds = append(cmds, m.updateAtPopup())
+				m.updateSlashPopup()
+			}
+		}
+
+	case engineMsg:
+		cmds = append(cmds, m.handleEngine(msg.m), waitEngine(m.eng.Events()))
+
+	case engineDone:
+		return m, tea.Quit
+
+	case spinner.TickMsg:
+		var c tea.Cmd
+		m.spin, c = m.spin.Update(msg)
+		cmds = append(cmds, c)
+		if m.anyRunning() && m.tab == tabStream {
+			m.refreshStream(false)
+		}
+
+	case tickMsg:
+		cmds = append(cmds, tick())
+		if m.tab == tabDiff && time.Since(m.lastTick) >= 2*time.Second {
+			m.lastTick = time.Now()
+			cmds = append(cmds, m.loadDiff())
+		}
+
+	case diffMsg:
+		m.diff, m.diffStat = msg.diff, msg.stat
+		m.refreshDiffView()
+
+	case modelsMsg:
+		m.openModelPicker(msg)
+
+	case bashInlineResultMsg:
+		m.handleBashInlineResult(msg)
+
+	case repoFilesMsg:
+		m.repoFiles = msg.files
+		m.repoFilesAt = time.Now()
+		m.repoFilesLoading = false
+		if m.mode == modePrompt || m.mode == modeRevise {
+			m.updateAtPopup()
+		}
+
+	case mcpListMsg:
+		m.handleMCPList(msg)
+
+	case mcpActionMsg:
+		m.handleMCPAction(msg)
+
+	case editorFinishedMsg:
+		m.handleEditorFinished(msg)
+	}
+
+	m.layout()
+	return m, tea.Batch(cmds...)
+}
+
+// ---- keys ------------------------------------------------------------------
+
+func (m *Model) handleKey(k tea.KeyMsg) (tea.Cmd, bool) {
+	if cmd, handled := m.handleViewportSearchKey(k); handled {
+		return cmd, true
+	}
+	if cmd, handled := m.handleHistorySearchKey(k); handled {
+		return cmd, true
+	}
+	if cmd, handled := m.handleGlobalKey(k); handled {
+		return cmd, true
+	}
+	if cmd, handled := m.handleAtPopupKey(k); handled {
+		return cmd, true
+	}
+	if cmd, handled := m.handleSlashPopupKey(k); handled {
+		return cmd, true
+	}
+	if m.mode != modePrompt {
+		return m.handleSubModeKey(k)
+	}
+	if cmd, handled := m.handleDiscoveryKey(k); handled {
+		return cmd, true
+	}
+	return m.handlePromptKey(k)
+}
+
+func (m *Model) handleGlobalKey(k tea.KeyMsg) (tea.Cmd, bool) {
+	switch k.String() {
+	case "ctrl+c":
+		if m.slash.active {
+			m.slash.dismissed = m.ta.Value()
+			m.slash.active = false
+			return nil, true
+		}
+		if m.at.active {
+			m.at.dismissed = m.ta.Value()
+			m.at.active = false
+			return nil, true
+		}
+		if m.mode == modePicker {
+			m.closePicker()
+			return nil, true
+		}
+		if m.mode == modeGoalWizard {
+			m.closeGoalWizard()
+			return nil, true
+		}
+		if m.eng.Interrupt() {
+			m.addInfo(orchestrator.LWarn, "■ Menghentikan proses agy (process group)…")
+			return nil, true
+		}
+		return m.quit(), true
+	case "shift+tab":
+		if m.mode == modePicker || m.mode == modeGoalWizard {
+			return nil, true
+		}
+		next := m.eng.CycleExecMode()
+		m.snap = m.eng.Snapshot()
+		m.updatePlaceholder()
+		m.addInfo(orchestrator.LInfo, "Mode: "+string(next))
+		return nil, true
+	case "tab":
+		return m.handleTabKey(), true
+	case "pgup":
+		m.vps[m.tab].ViewUp()
+		return nil, true
+	case "pgdown":
+		m.vps[m.tab].ViewDown()
+		return nil, true
+	case "ctrl+home":
+		m.vps[m.tab].GotoTop()
+		return nil, true
+	case "ctrl+end":
+		m.vps[m.tab].GotoBottom()
+		return nil, true
+	case "ctrl+o":
+		m.toggleToolExpand()
+		return nil, true
+	case "ctrl+r":
+		if m.mode == modePrompt {
+			m.openHistorySearch()
+			return nil, true
+		}
+	case "ctrl+f":
+		if m.mode == modePrompt {
+			m.openViewportSearch()
+			return nil, true
+		}
+	case "ctrl+g":
+		if m.mode == modePrompt || m.mode == modeRevise || m.mode == modeApproval || m.tab == tabPlan {
+			return m.openExternalEditor(), true
+		}
+	case "ctrl+v":
+		if m.mode == modePrompt || m.mode == modeRevise {
+			m.pasteClipboard()
+			return nil, true
+		}
+	case "alt+s":
+		if m.mode == modePrompt && m.eng.Busy() {
+			text := strings.TrimSpace(m.ta.Value())
+			if text != "" {
+				m.ta.Reset()
+				m.ta.SetHeight(1)
+				m.recordPromptHistory(text)
+				m.addUser("⚡ steer: " + text)
+				if err := m.eng.ImmediateSteer(text); err != nil {
+					m.addInfo(orchestrator.LError, "✗ "+err.Error())
+				}
+				return m.switchTab(tabStream), true
+			}
+		}
+	}
+	return nil, false
+}
+
+func (m *Model) handleTabKey() tea.Cmd {
+	if m.slash.active {
+		m.applySelectedSlash(false)
+		return nil
+	}
+	if m.at.active {
+		m.acceptAtMatch()
+		return nil
+	}
+	if m.mode == modePrompt && m.await == orchestrator.AwaitDiscovery && m.discCursor >= 0 && m.discCursor < len(m.discOpts) {
+		m.ta.SetValue(discoveryOptionValue(m.discOpts[m.discCursor]))
+		m.ta.CursorEnd()
+		m.discCursor = -1
+		return nil
+	}
+	if m.mode == modePicker || m.mode == modeGoalWizard {
+		return nil
+	}
+	return m.switchTab((m.tab + 1) % len(tabNames))
+}
+
+func (m *Model) handleAtPopupKey(k tea.KeyMsg) (tea.Cmd, bool) {
+	if !m.at.active || (m.mode != modePrompt && m.mode != modeRevise) {
+		return nil, false
+	}
+	switch k.String() {
+	case "up", "ctrl+p":
+		if m.at.cursor > 0 {
+			m.at.cursor--
+		}
+		return nil, true
+	case "down", "ctrl+n":
+		if m.at.cursor < len(m.at.matches)-1 {
+			m.at.cursor++
+		}
+		return nil, true
+	case "enter":
+		m.acceptAtMatch()
+		return nil, true
+	case "esc":
+		m.at.dismissed = m.ta.Value()
+		m.at.active = false
+		return nil, true
+	}
+	return nil, false
+}
+
+func (m *Model) handleSubModeKey(k tea.KeyMsg) (tea.Cmd, bool) {
+	switch m.mode {
+	case modePicker:
+		return m.picker.handleKey(m, k), true
+	case modeGoalWizard:
+		return m.handleGoalWizardKey(k)
+	case modeApproval:
+		switch strings.ToLower(k.String()) {
+		case "y", "enter":
+			if err := m.eng.Approve(); err != nil {
+				m.addInfo(orchestrator.LError, "✗ "+err.Error())
+			} else {
+				m.addUser("✓ Plan di-approve — mulai auto-loop")
+				m.setMode(modePrompt)
+				m.switchTab(tabStream)
+			}
+		case "r":
+			m.setMode(modeRevise)
+		case "c", "esc":
+			m.eng.CancelPlan()
+		}
+		return nil, true
+	case modeRevise:
+		switch k.String() {
+		case "esc":
+			m.ta.Reset()
+			m.setMode(modeApproval)
+			return nil, true
+		case "enter":
+			text := strings.TrimSpace(m.ta.Value())
+			if text == "" {
+				return nil, true
+			}
+			if err := m.eng.RevisePlan(text); err != nil {
+				m.addInfo(orchestrator.LError, "✗ "+err.Error())
+				return nil, true
+			}
+			m.addUser("✎ Revisi plan: " + text)
+			m.ta.Reset()
+			m.setMode(modePrompt)
+			m.switchTab(tabStream)
+			return nil, true
+		}
+		return nil, false
+	}
+	return nil, false
+}
+
+func (m *Model) handleDiscoveryKey(k tea.KeyMsg) (tea.Cmd, bool) {
+	if m.await != orchestrator.AwaitDiscovery || m.snap.Busy || len(m.discOpts) == 0 {
+		return nil, false
+	}
+	switch k.String() {
+	case "alt+1", "alt+2", "alt+3", "alt+4", "alt+5":
+		idx := int(k.String()[len(k.String())-1] - '1')
+		if idx >= 0 && idx < len(m.discOpts) {
+			val := discoveryOptionValue(m.discOpts[idx])
+			m.discCursor = -1
+			m.ta.Reset()
+			m.ta.SetHeight(1)
+			m.recordPromptHistory(val)
+			return m.submit(val), true
+		}
+	case "ctrl+n":
+		m.discCursor = (m.discCursor + 1) % len(m.discOpts)
+		return nil, true
+	case "ctrl+p":
+		if m.discCursor <= 0 {
+			m.discCursor = len(m.discOpts) - 1
+		} else {
+			m.discCursor--
+		}
+		return nil, true
+	case "esc":
+		if m.discCursor >= 0 {
+			m.discCursor = -1
+			return nil, true
+		}
+	case "enter":
+		if strings.TrimSpace(m.ta.Value()) != "" {
+			m.discCursor = -1
+			return nil, false
+		}
+		if m.discCursor >= 0 && m.discCursor < len(m.discOpts) {
+			val := discoveryOptionValue(m.discOpts[m.discCursor])
+			m.discCursor = -1
+			m.ta.Reset()
+			m.ta.SetHeight(1)
+			m.recordPromptHistory(val)
+			return m.submit(val), true
+		}
+	}
+	return nil, false
+}
+
+func (m *Model) handlePromptKey(k tea.KeyMsg) (tea.Cmd, bool) {
+	switch k.String() {
+	case "enter":
+		text := strings.TrimSpace(m.ta.Value())
+		if text == "" {
+			return nil, true
+		}
+		m.discCursor = -1
+		m.ta.Reset()
+		m.ta.SetHeight(1)
+		m.recordPromptHistory(text)
+		return m.submit(text), true
+	case "up":
+		if m.ta.Line() == 0 && len(m.history) > 0 && (m.ta.Value() == "" || m.histIdx >= 0) {
+			if m.histIdx < len(m.history)-1 {
+				m.histIdx++
+			}
+			m.ta.SetValue(m.history[len(m.history)-1-m.histIdx])
+			return nil, true
+		}
+	case "down":
+		if m.histIdx >= 0 && m.ta.Line() == m.ta.LineCount()-1 {
+			m.histIdx--
+			if m.histIdx < 0 {
+				m.ta.Reset()
+			} else {
+				m.ta.SetValue(m.history[len(m.history)-1-m.histIdx])
+			}
+			return nil, true
+		}
+	case "esc":
+		if m.ta.Value() != "" {
+			m.ta.Reset()
+			return nil, true
+		}
+	}
+	return nil, false
+}
+
+func (m *Model) recordPromptHistory(s string) {
+	if n := len(m.history); n == 0 || m.history[n-1] != s {
+		m.history = append(m.history, s)
+		if len(m.history) > maxHistoryEntries {
+			m.history = m.history[len(m.history)-maxHistoryEntries:]
+		}
+		if m.historyPath != "" {
+			_ = appendHistoryFile(m.historyPath, s)
+		}
+	}
+	m.histIdx = -1
+}
+
+func (m *Model) quit() tea.Cmd {
+	emitTerminalSeq(m.termOut, BuildOSC0Title("orbit"))
+	m.eng.Shutdown()
+	return tea.Quit
+}
+
+func (m *Model) setMode(md inputMode) {
+	m.mode = md
+	switch md {
+	case modePrompt, modeRevise:
+		m.ta.Focus()
+	case modeGoalWizard:
+		if m.goalWizardWantsText() {
+			m.ta.Focus()
+		} else {
+			m.ta.Blur()
+		}
+	default:
+		m.ta.Blur()
+	}
+	m.updatePlaceholder()
+}
+
+func (m *Model) updatePlaceholder() {
+	switch {
+	case m.mode == modeGoalWizard && m.goalWiz != nil:
+		switch m.goalWiz.step {
+		case gwObjective:
+			m.ta.Placeholder = "Apa tujuan akhir goal ini? (cth: refactor auth + tambah test)"
+		case gwCriteria:
+			m.ta.Placeholder = "Opsional: kriteria sukses dipisah ';' (Enter = digali oleh AI)"
+		case gwVerifyCustom:
+			m.ta.Placeholder = "Command verifikasi custom (cth: go test ./internal/auth/...)"
+		}
+	case m.mode == modeRevise:
+		m.ta.Placeholder = "Tulis revisi untuk PLAN… (Enter kirim · Esc kembali)"
+	case m.snap.Busy:
+		m.ta.Placeholder = "Enter: follow-up queue · Alt+S: immediate steer · Ctrl+C: stop"
+	case m.snap.ExecMode == orchestrator.ModeDirect:
+		m.ta.Placeholder = "[DIRECT] Edit langsung dengan konteks sesi… (Shift+Tab ganti mode)"
+	case m.snap.ExecMode == orchestrator.ModeAsk:
+		m.ta.Placeholder = "[ASK] Tanya jawab read-only codebase… (Shift+Tab ganti mode)"
+	case m.await == orchestrator.AwaitDiscovery:
+		m.ta.Placeholder = "Jawab pertanyaan interviewer… (/done untuk lanjut ke PLAN)"
+	default:
+		m.ta.Placeholder = "Ketik task, /command, @file, atau !bash…"
+	}
+}
+
+func (m *Model) switchTab(t int) tea.Cmd {
+	m.tab = t
+	switch t {
+	case tabPlan:
+		m.refreshPlan()
+	case tabDiff:
+		m.lastTick = time.Now()
+		return m.loadDiff()
+	case tabStream:
+		m.refreshStream(true)
+	}
+	return nil
+}
+
+func (m *Model) loadDiff() tea.Cmd {
+	dir := m.repo.Cwd
+	return func() tea.Msg {
+		return diffMsg{diff: orchestrator.GitDiff(dir), stat: orchestrator.GitDiffStat(dir)}
+	}
+}
+
+func (m *Model) loadModels() tea.Cmd {
+	bin, _ := m.eng.AgyBinary()
+	return func() tea.Msg {
+		ms, err := runner.ListModels(context.Background(), bin)
+		return modelsMsg{models: ms, err: err}
+	}
+}

@@ -1,0 +1,366 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"orbit/internal/orchestrator"
+	"orbit/internal/runner"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/glamour"
+	"github.com/charmbracelet/lipgloss"
+)
+
+func (m *Model) handleEngine(msg orchestrator.Msg) tea.Cmd {
+	var extraCmd tea.Cmd
+	switch e := msg.(type) {
+	case orchestrator.StatusMsg:
+		prevState := m.lastState
+		m.snap = e.Snap
+		m.repo = m.eng.Repo()
+		nextState := orchestrator.RuntimeState(m.snap)
+		m.lastState = nextState
+		m.updatePlaceholder()
+		m.notifyTransition(prevState, nextState, m.snap)
+		extraCmd = tea.SetWindowTitle(FormatTerminalTitle(m.snap, m.repo))
+	case orchestrator.PhaseMsg:
+		m.finalizeText()
+		m.add(&block{kind: bkPhase, text: e.Title, final: true})
+	case orchestrator.AgentStartMsg:
+		m.finalizeText()
+		m.tools = map[int]*block{}
+		m.runText = false
+		m.stderrN = 0
+		note := ""
+		if e.Note != "" {
+			note = " · " + e.Note
+		}
+		m.add(&block{kind: bkInfo, level: orchestrator.LDim, text: fmt.Sprintf("◆ %s · %s%s", e.Role, e.Model, note), final: true})
+	case orchestrator.AgentEventMsg:
+		m.handleAgentEvent(e.Ev)
+	case orchestrator.AgentEndMsg:
+		m.finalizeText()
+		parts := []string{fmt.Sprintf("⏱ %s", e.Duration.Round(100*time.Millisecond))}
+		if e.Usage != nil {
+			parts = append(parts, fmt.Sprintf("%s tok", humanInt(e.Usage.TotalTokens)))
+		}
+		m.add(&block{kind: bkInfo, level: orchestrator.LDim, text: "  " + strings.Join(parts, " · "), final: true})
+	case orchestrator.InfoMsg:
+		m.finalizeText()
+		m.add(&block{kind: bkInfo, level: e.Level, text: e.Text, final: true})
+	case orchestrator.VerifyStartMsg:
+		m.finalizeText()
+		b := &block{kind: bkVerify, name: e.Step.Name, summary: e.Step.Cmd, state: stRunning}
+		m.verify = b
+		m.add(b)
+	case orchestrator.VerifyLineMsg:
+		if m.verify != nil {
+			m.verify.lines = append(m.verify.lines, e.Line)
+			if len(m.verify.lines) > 2000 {
+				m.verify.lines = m.verify.lines[len(m.verify.lines)-2000:]
+			}
+			m.verify.invalidate()
+		}
+	case orchestrator.VerifyEndMsg:
+		if m.verify != nil {
+			m.verify.state = stOK
+			if !e.Result.OK() {
+				m.verify.state = stFail
+			}
+			m.verify.code = e.Result.ExitCode
+			m.verify.dur = e.Result.Duration.Seconds()
+			m.verify.invalidate()
+			m.verify = nil
+		}
+	case orchestrator.MarkdownMsg:
+		m.finalizeText()
+		m.add(&block{kind: bkMarkdown, text: e.Body, final: true, dirty: true})
+	case orchestrator.DocsMsg:
+		m.goalDoc, m.spec, m.plan = e.Goal, e.Spec, e.Plan
+		m.planDirty = true
+		m.refreshPlan()
+	case orchestrator.AwaitMsg:
+		m.await = e.Mode
+		m.hint = e.Hint
+		m.discCursor = -1
+		if e.Mode == orchestrator.AwaitDiscovery {
+			m.discOpts = parseDiscoveryOptions(m.lastAgentText)
+		} else {
+			m.discOpts = nil
+		}
+		switch e.Mode {
+		case orchestrator.AwaitApproval:
+			m.setMode(modeApproval)
+		default:
+			if m.mode != modePicker && m.mode != modeGoalWizard {
+				m.setMode(modePrompt)
+			}
+		}
+	case orchestrator.ClearMsg:
+		m.clearViewportOnly()
+		m.goalDoc, m.spec, m.plan, m.hint = "", "", "", ""
+		m.discOpts, m.discCursor, m.lastAgentText = nil, -1, ""
+		m.planDirty = true
+		m.refreshPlan()
+	}
+	m.refreshStream(false)
+	return extraCmd
+}
+
+func (m *Model) clearViewportOnly() {
+	m.blocks = []*block{{kind: bkBanner, final: true, dirty: true}}
+	m.curText, m.verify = nil, nil
+	m.tools = map[int]*block{}
+}
+
+func (m *Model) handleAgentEvent(ev runner.Event) {
+	switch ev.Kind {
+	case runner.KindText:
+		if !m.runText {
+			m.lastAgentText = ""
+		}
+		if m.curText == nil {
+			m.curText = &block{kind: bkStream}
+			m.add(m.curText)
+		}
+		m.curText.text += ev.Text
+		m.curText.invalidate()
+		m.lastAgentText += ev.Text
+		m.runText = true
+	case runner.KindStepDone:
+		m.finalizeText()
+	case runner.KindToolStart:
+		m.finalizeText()
+		b := &block{kind: bkTool, name: ev.Tool.Name, summary: ev.Tool.Summary(), state: stRunning}
+		m.tools[ev.StepIndex] = b
+		m.add(b)
+	case runner.KindToolEnd:
+		m.finalizeText()
+		b, ok := m.tools[ev.StepIndex]
+		if !ok {
+			b = &block{kind: bkTool, name: ev.Tool.Name, summary: ev.Tool.Summary()}
+			m.add(b)
+		}
+		b.state = stOK
+		if ev.Tool.Failed {
+			b.state = stFail
+		}
+		if s := ev.Tool.Summary(); s != "" && b.summary == "" {
+			b.summary = s
+		}
+		b.output = ev.Tool.Output
+		b.dur = ev.Tool.Duration
+		b.invalidate()
+		delete(m.tools, ev.StepIndex)
+	case runner.KindResult:
+		m.finalizeText()
+		if ev.Response != "" {
+			m.lastAgentText = ev.Response
+		}
+		if !m.runText && strings.TrimSpace(ev.Response) != "" {
+			m.add(&block{kind: bkMarkdown, text: ev.Response, final: true, dirty: true})
+		}
+		if ev.Status != "" && !strings.EqualFold(ev.Status, "SUCCESS") {
+			m.addInfo(orchestrator.LWarn, "agy status: "+ev.Status+" "+ev.ErrorText)
+		}
+		// any tool still "running" at the end of a turn is considered finished
+		for _, b := range m.tools {
+			b.state = stOK
+			b.invalidate()
+		}
+		m.tools = map[int]*block{}
+	case runner.KindError:
+		m.finalizeText()
+		m.addInfo(orchestrator.LError, "agy error: "+ev.ErrorText)
+	case runner.KindStderr:
+		t := strings.TrimSpace(ev.Text)
+		low := strings.ToLower(t)
+		if m.stderrN < 6 && (strings.HasPrefix(low, "error") || strings.HasPrefix(low, "fatal") || strings.Contains(low, "failed to start")) {
+			m.stderrN++
+			m.addInfo(orchestrator.LWarn, "agy: "+t)
+		}
+	case runner.KindNonJSON:
+		if t := strings.TrimSpace(ev.Text); t != "" {
+			m.addInfo(orchestrator.LDim, t)
+		}
+	}
+}
+
+func (m *Model) toggleToolExpand() {
+	m.expandTools = !m.expandTools
+	for _, b := range m.blocks {
+		if b.kind == bkTool || b.kind == bkVerify {
+			b.invalidate()
+		}
+	}
+	m.refreshStream(false)
+}
+
+func (m *Model) finalizeText() {
+	if m.curText != nil {
+		m.curText.final = true
+		m.curText.invalidate()
+		m.curText = nil
+	}
+}
+
+func (m *Model) add(b *block) {
+	b.dirty = true
+	m.blocks = append(m.blocks, b)
+	if len(m.blocks) > 4000 {
+		m.blocks = append([]*block{m.blocks[0]}, m.blocks[len(m.blocks)-3000:]...)
+	}
+}
+
+func (m *Model) addInfo(l orchestrator.Level, text string) {
+	m.finalizeText()
+	m.add(&block{kind: bkInfo, level: l, text: text, final: true})
+	m.refreshStream(false)
+}
+
+func (m *Model) addUser(text string) {
+	m.finalizeText()
+	m.add(&block{kind: bkUser, text: text, final: true})
+	m.refreshStream(true)
+}
+
+func (m *Model) anyRunning() bool {
+	if m.snap.Busy {
+		return true
+	}
+	for i := len(m.blocks) - 1; i >= 0 && i >= len(m.blocks)-50; i-- {
+		if m.blocks[i].running() {
+			return true
+		}
+	}
+	return false
+}
+
+// ---- rendering helpers -------------------------------------------------------
+
+func (m *Model) ensureRenderer() {
+	w := m.contentWidth()
+	if m.md != nil && m.mdW == w {
+		return
+	}
+	r, err := glamour.NewTermRenderer(glamour.WithStandardStyle(m.mdStyle), glamour.WithWordWrap(max(10, w-2)), glamour.WithEmoji())
+	if err == nil {
+		m.md, m.mdW = r, w
+	}
+	for _, b := range m.blocks {
+		b.invalidate()
+	}
+	m.planDirty = true
+}
+
+func (m *Model) contentWidth() int {
+	return max(20, m.width-2)
+}
+
+func (m *Model) renderMarkdown(md string, w int) string {
+	if m.md == nil || strings.TrimSpace(md) == "" {
+		return lipgloss.NewStyle().Width(max(1, w)).Render(md)
+	}
+	out, err := m.md.Render(md)
+	if err != nil {
+		return md
+	}
+	return strings.TrimRight(strings.TrimLeft(out, "\n"), "\n ")
+}
+
+func (m *Model) refreshStream(forceBottom bool) {
+	if !m.ready {
+		return
+	}
+	vp := &m.vps[tabStream]
+	atBottom := vp.AtBottom() || vp.TotalLineCount() <= vp.Height
+	w := m.contentWidth()
+	parts := make([]string, 0, len(m.blocks))
+	for _, b := range m.blocks {
+		parts = append(parts, b.render(m, w))
+	}
+	vp.SetContent(strings.Join(parts, "\n") + "\n")
+	if atBottom || forceBottom {
+		vp.GotoBottom()
+	}
+}
+
+func (m *Model) refreshPlan() {
+	if !m.ready {
+		return
+	}
+	w := m.contentWidth()
+	var body string
+	if strings.TrimSpace(m.goalDoc) == "" && strings.TrimSpace(m.spec) == "" && strings.TrimSpace(m.plan) == "" {
+		body = "\n" + sDim.Render("  Belum ada GOAL.md / SPEC.md / PLAN.md untuk sesi ini.\n  Kirim task biasa atau /guided-goal untuk menyusun kontrak GOAL & PLAN.")
+	} else {
+		var sections []string
+		for _, doc := range []string{m.goalDoc, m.plan, m.spec} {
+			if strings.TrimSpace(doc) != "" {
+				sections = append(sections, m.renderMarkdown(doc, w))
+			}
+		}
+		divider := "\n\n" + sFaint.Render(strings.Repeat("─", w)) + "\n\n"
+		body = strings.Join(sections, divider)
+	}
+	m.vps[tabPlan].SetContent(body + "\n")
+	m.planDirty = false
+}
+
+func (m *Model) refreshDiffView() {
+	if !m.ready {
+		return
+	}
+	w := m.contentWidth()
+	var sb strings.Builder
+	sb.WriteString(sAccent.Render("  git diff --stat"))
+	sb.WriteString(sDim.Render("  (live · refresh tiap 2 detik)"))
+	sb.WriteByte('\n')
+	for ln := range strings.SplitSeq(m.diffStat, "\n") {
+		sb.WriteString("  ")
+		sb.WriteString(sDim.Render(ln))
+		sb.WriteByte('\n')
+	}
+	sb.WriteByte('\n')
+	if strings.TrimSpace(m.diff) == "" {
+		sb.WriteString(sDim.Render("  (tidak ada diff terhadap HEAD)"))
+	}
+	for ln := range strings.SplitSeq(m.diff, "\n") {
+		ln = expandTabs(ln)
+		if lipgloss.Width(ln) > w {
+			ln = truncStr(ln, w)
+		}
+		switch {
+		case strings.HasPrefix(ln, "diff --git"):
+			sb.WriteByte('\n')
+			sb.WriteString(sWarn.Bold(true).Render(ln))
+		case strings.HasPrefix(ln, "+++"), strings.HasPrefix(ln, "---"), strings.HasPrefix(ln, "index "):
+			sb.WriteString(sDim.Render(ln))
+		case strings.HasPrefix(ln, "@@"):
+			sb.WriteString(sInfo.Render(ln))
+		case strings.HasPrefix(ln, "+"):
+			sb.WriteString(sOK.UnsetBold().Render(ln))
+		case strings.HasPrefix(ln, "-"):
+			sb.WriteString(sFail.UnsetBold().Render(ln))
+		default:
+			sb.WriteString(ln)
+		}
+		sb.WriteByte('\n')
+	}
+	vp := &m.vps[tabDiff]
+	off := vp.YOffset
+	vp.SetContent(sb.String())
+	vp.SetYOffset(off)
+}
+
+func humanInt(n int) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1e6)
+	case n >= 1000:
+		return fmt.Sprintf("%.1fk", float64(n)/1e3)
+	}
+	return fmt.Sprint(n)
+}

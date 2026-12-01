@@ -1,0 +1,964 @@
+package orchestrator
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"orbit/internal/prompts"
+	"orbit/internal/runner"
+	"orbit/internal/verifier"
+)
+
+type bashAttachment struct {
+	Command string
+	Output  string
+}
+
+// Engine drives the 5-phase state machine. All public methods are
+// non-blocking and safe to call from the UI goroutine; progress is reported
+// through Events().
+type Engine struct {
+	repo   RepoInfo
+	vplan  verifier.Plan
+	agyBin string
+	agyErr error
+	events chan Msg
+
+	root       context.Context
+	rootCancel context.CancelFunc
+
+	mu              sync.Mutex
+	cfg             Config
+	sess            *Session
+	execMode        ExecMode
+	directConv      string
+	askConv         string
+	customCmds      []CustomCommand
+	phase           Phase
+	busy            bool
+	job             string
+	cancel          context.CancelFunc
+	jobDone         chan struct{}
+	jobStart        time.Time
+	curModel        string
+	activeRole      string
+	verify          string
+	verdict         string
+	await           InputMode
+	warned          map[string]bool
+	rateLimited     map[string]bool
+	steerQueue      []string
+	immediateSteer  string
+	steerRequested  bool
+	bashCtxs        []bashAttachment
+	pinnedFiles     []string
+	agents          []AgentActivity
+	agentSeq        int
+	tokens          int
+	lastInputTokens int
+	savedBytes      int
+	lastVerifyOut   string
+	sleepFunc       func(ctx context.Context, d time.Duration) error
+	runFunc         func(ctx context.Context, o runner.Options, onEvent func(runner.Event)) (runner.Result, error)
+}
+
+// New creates an engine bound to cwd.
+func New(cwd string, cfg Config) *Engine {
+	cfg.normalize()
+	root, cancel := context.WithCancel(context.Background())
+	e := &Engine{
+		repo:        DetectRepo(cwd),
+		events:      make(chan Msg, 8192),
+		root:        root,
+		rootCancel:  cancel,
+		cfg:         cfg,
+		execMode:    ModeLoop,
+		phase:       PhaseIdle,
+		verify:      "-",
+		verdict:     "-",
+		warned:      map[string]bool{},
+		rateLimited: map[string]bool{},
+		sleepFunc:   sleepCtx,
+		runFunc:     runner.Run,
+	}
+	e.vplan = verifier.DetectWithOverride(e.repo.Cwd, cfg.VerifyCmdForRepo(e.repo))
+	e.customCmds, _ = LoadCustomCommands(CommandsDir())
+	if cfg.AgyBin != "" {
+		e.agyBin = cfg.AgyBin
+	} else {
+		e.agyBin, e.agyErr = runner.FindBinary()
+	}
+	e.writeStatusFile(e.Snapshot())
+	return e
+}
+
+// Events is the stream of UI messages.
+func (e *Engine) Events() <-chan Msg { return e.events }
+
+// Repo returns repository info.
+func (e *Engine) Repo() RepoInfo {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.repo
+}
+
+// RepoFiles lists non-ignored repository files for @file autocomplete.
+func (e *Engine) RepoFiles() []string {
+	r := e.Repo()
+	return ListRepoFiles(r.Cwd, r.IsGit)
+}
+
+// EnqueueSteering adds a mid-run steering / follow-up instruction to the queue.
+func (e *Engine) EnqueueSteering(text string) int {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return e.SteeringLen()
+	}
+	e.mu.Lock()
+	e.steerQueue = append(e.steerQueue, text)
+	n := len(e.steerQueue)
+	if e.sess != nil {
+		e.sess.AppendTimeline("STEER_ENQUEUE #%d: %s", n, text)
+	}
+	e.mu.Unlock()
+	e.info(LInfo, "📌 Antrean steering #%d — akan disuntikkan ke iterasi/turn berikutnya.", n)
+	e.emitStatus()
+	return n
+}
+
+// SteeringLen returns the number of queued steering messages.
+func (e *Engine) SteeringLen() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.steerQueue)
+}
+
+func (e *Engine) drainSteering() []string {
+	e.mu.Lock()
+	if len(e.steerQueue) == 0 {
+		e.mu.Unlock()
+		return nil
+	}
+	out := make([]string, len(e.steerQueue))
+	copy(out, e.steerQueue)
+	e.steerQueue = nil
+	e.mu.Unlock()
+	e.emitStatus()
+	return out
+}
+
+// RefreshRepo re-reads the git branch.
+func (e *Engine) RefreshRepo() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.repo.RefreshBranch()
+}
+
+// VerifyPlan returns the detected verification plan.
+func (e *Engine) VerifyPlan() verifier.Plan {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.vplan
+}
+
+// Config returns a copy of the config.
+func (e *Engine) Config() Config {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.cfg
+}
+
+// AgyBinary returns the resolved agy path (or the lookup error).
+func (e *Engine) AgyBinary() (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.agyBin, e.agyErr
+}
+
+// Busy reports whether a job is running.
+func (e *Engine) Busy() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.busy
+}
+
+// Snapshot returns current state.
+func (e *Engine) Snapshot() Snapshot {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.snapshotLocked()
+}
+
+func (e *Engine) snapshotLocked() Snapshot {
+	mode := e.execMode
+	if mode == "" {
+		mode = ModeLoop
+	}
+	win := e.cfg.ContextWindow
+	if win <= 0 {
+		win = 200000
+	}
+	s := Snapshot{
+		Phase:         e.phase,
+		ExecMode:      mode,
+		Model:         e.curModel,
+		ActiveRole:    e.activeRole,
+		Heavy:         e.cfg.HeavyModel,
+		Fast:          e.cfg.FastModel,
+		Verify:        e.verify,
+		Verdict:       e.verdict,
+		Busy:          e.busy,
+		Job:           e.job,
+		MaxIter:       e.cfg.MaxIter,
+		Tokens:        e.tokens,
+		ContextTokens: e.lastInputTokens,
+		ContextWindow: win,
+		QueueLen:      len(e.steerQueue),
+		BashCount:     len(e.bashCtxs),
+		PinnedCount:   len(e.pinnedFiles),
+		Caveman:       e.cfg.Caveman,
+		TokenCompress: e.cfg.TokenCompress,
+		Effort:        e.cfg.Effort,
+		SavedTokens:   e.savedBytes / 4,
+		Agents:        append([]AgentActivity(nil), e.agents...),
+		Await:         e.await,
+		Status:        "idle",
+	}
+	if e.busy {
+		s.StartedAt = e.jobStart
+	}
+	if e.sess != nil {
+		s.SessionID = e.sess.ID
+		s.SessionName = e.sess.Name
+		if e.sess.Goal != nil {
+			s.GoalObjective = oneLineStr(e.sess.Goal.Objective, 48)
+		}
+		s.Status = e.sess.Status
+		s.PauseReason = e.sess.PauseReason
+		s.Task = e.sess.Task
+		s.Iter = e.sess.CurrentIter
+		if s.Iter < e.sess.CompletedIter {
+			s.Iter = e.sess.CompletedIter
+		}
+		s.MaxIter = e.sess.MaxIter
+		s.Verify = e.sess.VerifyStatus
+		s.Verdict = e.sess.Verdict
+		s.StartedAt = e.sess.CreatedAt
+		s.Tokens = e.sess.TotalTokens
+		if e.sess.LastInputTokens > s.ContextTokens {
+			s.ContextTokens = e.sess.LastInputTokens
+		}
+		if plan := e.sess.ReadDoc("PLAN.md"); plan != "" {
+			prog := ParsePlanProgress(plan, e.sess.CompletedIter)
+			s.PlanDone = prog.Done
+			s.PlanTotal = prog.Total
+			s.PlanCurrent = prog.CurrentStep
+		}
+	}
+	if s.ContextTokens > 0 {
+		s.ContextPct = min(100, (s.ContextTokens*100)/win)
+	}
+	if s.Model == "" {
+		s.Model = e.cfg.HeavyModel
+	}
+	return s
+}
+
+// ---- emission helpers ----------------------------------------------------
+
+func (e *Engine) emit(m Msg) {
+	select {
+	case e.events <- m:
+	case <-e.root.Done():
+	}
+}
+
+func (e *Engine) emitStatus() {
+	snap := e.Snapshot()
+	e.writeStatusFile(snap)
+	e.emit(StatusMsg{Snap: snap})
+}
+
+func (e *Engine) info(l Level, format string, a ...any) {
+	e.emit(InfoMsg{Level: l, Text: fmt.Sprintf(format, a...)})
+}
+
+func (e *Engine) awaitMode(m InputMode, hint string) {
+	e.mu.Lock()
+	e.await = m
+	e.mu.Unlock()
+	e.emit(AwaitMsg{Mode: m, Hint: hint})
+	e.emitStatus()
+}
+
+// setPhase updates the displayed phase and (when a session is active) the
+// checkpointed phase.
+func (e *Engine) setPhase(p Phase, title string) {
+	e.mu.Lock()
+	e.phase = p
+	if e.sess != nil && p != PhaseIdle {
+		e.sess.Phase = p
+		_ = e.sess.Save()
+	}
+	e.mu.Unlock()
+	if title != "" {
+		e.emit(PhaseMsg{Phase: p, Title: title})
+	}
+	e.emitStatus()
+}
+
+func (e *Engine) displayPhase(p Phase) {
+	e.mu.Lock()
+	e.phase = p
+	e.mu.Unlock()
+	e.emitStatus()
+}
+
+func (e *Engine) session() *Session {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.sess
+}
+
+// update mutates the session under lock, saves the checkpoint and emits
+// status.
+func (e *Engine) update(fn func(s *Session)) {
+	e.mu.Lock()
+	if e.sess != nil {
+		fn(e.sess)
+		_ = e.sess.Save()
+	}
+	e.mu.Unlock()
+	e.emitStatus()
+}
+
+// ---- jobs ----------------------------------------------------------------
+
+// ErrBusy is returned when a job is already running.
+var ErrBusy = errors.New("masih ada proses berjalan — tekan Ctrl+C untuk menghentikan")
+
+func (e *Engine) startJob(name string, fn func(ctx context.Context) error) error {
+	e.mu.Lock()
+	if e.busy {
+		e.mu.Unlock()
+		return ErrBusy
+	}
+	ctx, cancel := context.WithCancel(e.root)
+	done := make(chan struct{})
+	e.busy, e.job, e.cancel, e.jobDone, e.jobStart = true, name, cancel, done, time.Now()
+	e.mu.Unlock()
+	e.emitStatus()
+	go func() {
+		defer close(done)
+		defer cancel()
+		err := fn(ctx)
+		e.mu.Lock()
+		e.busy, e.job, e.cancel = false, "", nil
+		e.mu.Unlock()
+		if err != nil {
+			e.handleJobError(err)
+		}
+		e.emitStatus()
+	}()
+	return nil
+}
+
+// Interrupt cancels the running job (killing the agy process group).
+// It returns false when nothing was running.
+func (e *Engine) Interrupt() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.busy || e.cancel == nil {
+		return false
+	}
+	e.cancel()
+	return true
+}
+
+// CustomCommands returns the currently loaded user slash commands.
+func (e *Engine) CustomCommands() []CustomCommand {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make([]CustomCommand, len(e.customCmds))
+	copy(out, e.customCmds)
+	return out
+}
+
+// ReloadConfigAndCommands reloads config.toml, verifier detection, repo git
+// branch, and ~/.config/orbit/commands/*.md without restarting the TUI.
+func (e *Engine) ReloadConfigAndCommands() (int, error) {
+	cfg := LoadConfig()
+	cmds, cmdErr := LoadCustomCommands(CommandsDir())
+	e.mu.Lock()
+	e.cfg = cfg
+	e.repo.RefreshBranch()
+	e.vplan = verifier.DetectWithOverride(e.repo.Cwd, cfg.VerifyCmdForRepo(e.repo))
+	if cmdErr == nil {
+		e.customCmds = cmds
+	}
+	n := len(e.customCmds)
+	e.mu.Unlock()
+	e.emitStatus()
+	return n, cmdErr
+}
+
+// AddBashContext stores the output of an inline `!command` execution so it is
+// automatically attached to the next prompt sent to agy.
+func (e *Engine) AddBashContext(cmd, output string) {
+	compressed := e.compressIfEnabled(cmd, strings.TrimSpace(output))
+	e.mu.Lock()
+	e.bashCtxs = append(e.bashCtxs, bashAttachment{
+		Command: strings.TrimSpace(cmd),
+		Output:  runner.TruncateMiddle(compressed, 8*1024),
+	})
+	if len(e.bashCtxs) > 5 {
+		e.bashCtxs = e.bashCtxs[len(e.bashCtxs)-5:]
+	}
+	e.mu.Unlock()
+	e.emitStatus()
+}
+
+func (e *Engine) consumeBashContexts() string {
+	e.mu.Lock()
+	if len(e.bashCtxs) == 0 {
+		e.mu.Unlock()
+		return ""
+	}
+	items := make([]bashAttachment, len(e.bashCtxs))
+	copy(items, e.bashCtxs)
+	e.bashCtxs = nil
+	e.mu.Unlock()
+	e.emitStatus()
+
+	var b strings.Builder
+	b.WriteString("# OUTPUT COMMAND LOKAL (!command) DARI USER\n")
+	for _, it := range items {
+		fmt.Fprintf(&b, "## $ %s\n```\n%s\n```\n\n", it.Command, it.Output)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// ImmediateSteer cancels the currently running agy subprocess cleanly and
+// immediately restarts the active turn/mode with the correction instruction.
+func (e *Engine) ImmediateSteer(instruction string) error {
+	instruction = strings.TrimSpace(instruction)
+	if instruction == "" {
+		return errors.New("instruksi steer kosong")
+	}
+	e.mu.Lock()
+	if !e.busy || e.cancel == nil {
+		e.mu.Unlock()
+		return errors.New("tidak ada proses agy yang sedang berjalan untuk immediate steer")
+	}
+	e.immediateSteer = instruction
+	e.steerRequested = true
+	if e.sess != nil {
+		e.sess.AppendTimeline("IMMEDIATE_STEER: %s", instruction)
+	}
+	cancel := e.cancel
+	e.mu.Unlock()
+	e.info(LWarn, "⚡ Immediate Steer: menghentikan turn aktif dan langsung menerapkan koreksi…")
+	cancel()
+	return nil
+}
+
+func (e *Engine) consumeImmediateSteer() (string, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.steerRequested {
+		return "", false
+	}
+	inst := e.immediateSteer
+	e.immediateSteer = ""
+	e.steerRequested = false
+	return inst, true
+}
+
+// Shutdown cancels everything and waits (bounded) for the job to exit.
+func (e *Engine) Shutdown() {
+	e.mu.Lock()
+	done := e.jobDone
+	e.steerRequested = false
+	e.immediateSteer = ""
+	if e.cancel != nil {
+		e.cancel()
+	}
+	e.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(6 * time.Second):
+		}
+	}
+	e.removeStatusFile()
+	e.rootCancel()
+}
+
+// WaitIdle blocks until the current job (if any) finished. Used by tests.
+func (e *Engine) WaitIdle(timeout time.Duration) bool {
+	e.mu.Lock()
+	done := e.jobDone
+	e.mu.Unlock()
+	if done == nil {
+		return true
+	}
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+func (e *Engine) pause(status, reason string) {
+	e.mu.Lock()
+	if e.sess != nil {
+		e.sess.Status = status
+		e.sess.PauseReason = reason
+		_ = e.sess.Save()
+		e.sess.AppendTimeline("PAUSE status=%s reason=%s", status, reason)
+	}
+	e.phase = PhaseIdle
+	e.mu.Unlock()
+}
+
+func (e *Engine) handleJobError(err error) {
+	sess := e.session()
+	switch {
+	case errors.Is(err, ErrRateLimited):
+		e.pause(StatusPaused, "rate limit / kuota habis")
+		e.info(LWarn, "⏸  Rate limit / kuota terdeteksi — loop di-PAUSE dan checkpoint disimpan. Lanjutkan nanti dengan /resume.")
+		e.awaitMode(AwaitIdle, "")
+	case errors.Is(err, context.Canceled):
+		if inst, ok := e.consumeImmediateSteer(); ok && e.root.Err() == nil {
+			e.handleImmediateSteerRelaunch(inst)
+			return
+		}
+		if sess != nil && sess.Status == StatusDiscovery && sess.Phase == PhaseDiscovery {
+			e.info(LWarn, "■ Dihentikan. Kamu bisa lanjut menjawab, ketik /done, atau /new.")
+			e.awaitMode(AwaitDiscovery, "")
+			return
+		}
+		if sess != nil && sess.Status != StatusSuccess {
+			e.pause(StatusInterrupted, "dihentikan user (Ctrl+C)")
+			e.info(LWarn, "■ Dihentikan. Checkpoint tersimpan — /resume untuk melanjutkan.")
+		} else {
+			e.displayPhase(PhaseIdle)
+			e.info(LWarn, "■ Dihentikan.")
+		}
+		e.awaitMode(AwaitIdle, "")
+	default:
+		e.info(LError, "✗ %v", err)
+		switch {
+		case sess != nil && sess.Status == StatusDiscovery:
+			e.awaitMode(AwaitDiscovery, "Coba kirim ulang jawabanmu, atau /done.")
+		case sess != nil && sess.Status == StatusAwaitApprov && sess.ReadDoc("PLAN.md") != "":
+			e.awaitMode(AwaitApproval, "")
+		default:
+			if sess != nil && sess.Status != StatusSuccess {
+				e.pause(StatusPaused, err.Error())
+				e.info(LDim, "Checkpoint tersimpan — /resume untuk mencoba lagi.")
+			}
+			e.displayPhase(PhaseIdle)
+			e.awaitMode(AwaitIdle, "")
+		}
+	}
+}
+
+func (e *Engine) handleImmediateSteerRelaunch(inst string) {
+	sess := e.session()
+	switch {
+	case sess != nil && (sess.Phase == PhaseCode || sess.Phase == PhaseVerify || sess.Phase == PhaseReview):
+		e.injectSteering(max(1, sess.CurrentIter), []string{inst})
+		e.update(func(s *Session) {
+			s.ForceReset = true
+			s.Status = StatusRunning
+			s.ResumeAt = ""
+		})
+		_ = e.startJob("loop", e.loop)
+	case sess != nil && sess.Phase == PhasePlan:
+		e.info(LInfo, "⚡ Immediate Steer: merevisi PLAN dengan arahan baru…")
+		_ = e.startJob("plan", func(ctx context.Context) error { return e.planPhase(ctx, inst) })
+	case sess != nil && sess.Phase == PhaseDiscovery:
+		e.update(func(s *Session) {
+			s.Status = StatusDiscovery
+			s.Discovery = append(s.Discovery, Message{Role: "user", Text: inst, At: time.Now()})
+		})
+		_ = e.startJob("discovery", e.interview)
+	default:
+		mode := e.ExecMode()
+		if mode == ModeLoop {
+			mode = ModeDirect
+		}
+		_ = e.RunDirectPrompt(mode, inst, "")
+	}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// ---- agy invocation --------------------------------------------------------
+
+type agentRun struct {
+	role       prompts.Role
+	agentName  string // optional display name (e.g. "subagent:research", "parallel-1")
+	isSubagent bool
+	taskLabel  string
+	quiet      bool // suppress streaming text/tool events to main stream (used by parallel fan-out)
+	model      string
+	chain      []string // ordered fallback candidates; falls back to [model] when empty
+	mode       string
+	prompt     string
+	conv       string
+	fallback   string // prompt used if resuming `conv` fails
+	timeout    time.Duration
+	log        string
+	note       string
+}
+
+func (e *Engine) modelCandidates(primary string, chain []string) []string {
+	ordered := buildModelChain(primary, chain)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var avail []string
+	for _, m := range ordered {
+		if !e.rateLimited[m] {
+			avail = append(avail, m)
+		}
+	}
+	return avail
+}
+
+func (e *Engine) markRateLimited(model string) {
+	if model == "" {
+		return
+	}
+	e.mu.Lock()
+	e.rateLimited[model] = true
+	if e.sess != nil {
+		e.sess.AppendTimeline("RATE_LIMIT model=%s", model)
+	}
+	e.mu.Unlock()
+}
+
+func (e *Engine) resetRateLimits() {
+	e.mu.Lock()
+	clear(e.rateLimited)
+	e.mu.Unlock()
+}
+
+func (e *Engine) runAgent(ctx context.Context, a agentRun) (runner.Result, error) {
+	candidates := e.modelCandidates(a.model, a.chain)
+	if len(candidates) == 0 {
+		e.info(LError, "✗ Semua model dalam chain sudah terkena rate limit/kuota.")
+		return runner.Result{}, ErrRateLimited
+	}
+	var lastRes runner.Result
+	for i, model := range candidates {
+		attempt := a
+		attempt.model = model
+		res, err := e.runAgentWithConvFallback(ctx, attempt)
+		lastRes = res
+		if err == nil {
+			return res, nil
+		}
+		if ctx.Err() != nil || !errors.Is(err, ErrRateLimited) {
+			return res, err
+		}
+		e.markRateLimited(model)
+		if i+1 < len(candidates) {
+			next := candidates[i+1]
+			e.info(LWarn, "⚠ Model %s kena rate limit/kuota — fallback otomatis ke %s…", model, next)
+			continue
+		}
+		e.info(LError, "✗ Seluruh model fallback chain habis (%s).", strings.Join(candidates, " → "))
+		return res, ErrRateLimited
+	}
+	return lastRes, ErrRateLimited
+}
+
+func (e *Engine) runAgentWithConvFallback(ctx context.Context, a agentRun) (runner.Result, error) {
+	res, err := e.runAgentOnce(ctx, a)
+	if err != nil && a.conv != "" && a.fallback != "" && ctx.Err() == nil && !IsRateLimited(res, err) {
+		e.info(LWarn, "Gagal melanjutkan conversation %s — mencoba ulang dengan konteks ringkas baru…", short(a.conv))
+		a.conv, a.prompt = "", a.fallback
+		res, err = e.runAgentOnce(ctx, a)
+	}
+	return res, err
+}
+
+func (e *Engine) runAgentOnce(ctx context.Context, a agentRun) (runner.Result, error) {
+	bin, binErr := e.AgyBinary()
+	if binErr != nil {
+		return runner.Result{}, binErr
+	}
+	cfg := e.Config()
+	timeout := a.timeout
+	if timeout <= 0 {
+		timeout = cfg.PrintTimeoutDuration()
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	guardCtx, gcancel := context.WithTimeout(runCtx, timeout+2*time.Minute)
+	defer gcancel()
+
+	var logFile *os.File
+	var logW io.Writer
+	if s := e.session(); s != nil && a.log != "" {
+		if f, err := os.OpenFile(s.LogPath(a.log), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+			logFile = f
+			logW = f
+		}
+		s.AppendTimeline("agent role=%s model=%s conv=%s log=%s", a.role, a.model, short(a.conv), a.log)
+	}
+	displayName := a.agentName
+	if displayName == "" {
+		displayName = string(a.role)
+	}
+	e.mu.Lock()
+	if !a.quiet {
+		e.curModel = a.model
+		e.activeRole = displayName
+	}
+	runFn := e.runFunc
+	e.mu.Unlock()
+	agentID := e.registerAgent(AgentActivity{
+		Name:       displayName,
+		Role:       string(a.role),
+		Model:      a.model,
+		Status:     "running",
+		Task:       a.taskLabel,
+		IsSubagent: a.isSubagent,
+		StartedAt:  time.Now(),
+	})
+	if !a.quiet {
+		e.emit(AgentStartMsg{Role: a.role, Model: a.model, Note: a.note})
+		e.emitStatus()
+	}
+
+	wd := &streamWatchdog{cancel: cancel}
+	var rateHit atomic.Bool
+	subagentTools := map[int]string{}
+	var subMu sync.Mutex
+
+	promptText := a.prompt
+	if a.conv == "" {
+		if cp := CavemanPrompt(cfg.Caveman); cp != "" {
+			promptText += "\n\n---\n\n" + cp
+		}
+	}
+	opts := runner.Options{
+		Binary:          bin,
+		Dir:             e.repo.Cwd,
+		Prompt:          promptText,
+		Model:           a.model,
+		Effort:          cfg.Effort,
+		Mode:            a.mode,
+		Conversation:    a.conv,
+		PrintTimeout:    timeout,
+		SkipPermissions: cfg.SkipPermissions,
+		RawLog:          logW,
+	}
+	res, err := runFn(guardCtx, opts, func(ev runner.Event) {
+		switch ev.Kind {
+		case runner.KindStderr:
+			if strings.Contains(ev.Text, "--mode") && strings.Contains(ev.Text, "not available") {
+				e.warnOnce("mode", "agy: %s", strings.TrimSpace(ev.Text))
+			}
+			if LooksRateLimited(ev.Text) {
+				rateHit.Store(true)
+				cancel()
+			}
+		case runner.KindError:
+			if LooksRateLimited(ev.ErrorText) {
+				rateHit.Store(true)
+				cancel()
+			}
+		case runner.KindToolStart:
+			wd.onTool(ev.Tool)
+			if ev.Tool != nil {
+				e.updateAgentTool(agentID, ev.Tool.Name)
+				if sc, ok := ev.Tool.AsSubagent(a.model); ok {
+					cid := e.registerAgent(AgentActivity{
+						Name:       "subagent:" + sc.Role,
+						Role:       sc.Role,
+						Model:      sc.Model,
+						Status:     "running",
+						Task:       sc.Task,
+						IsSubagent: true,
+						StartedAt:  time.Now(),
+					})
+					subMu.Lock()
+					subagentTools[ev.StepIndex] = cid
+					subMu.Unlock()
+				}
+			}
+		case runner.KindToolEnd:
+			subMu.Lock()
+			cid, hasChild := subagentTools[ev.StepIndex]
+			if hasChild {
+				delete(subagentTools, ev.StepIndex)
+			}
+			subMu.Unlock()
+			if hasChild {
+				ok := ev.Tool == nil || !ev.Tool.Failed
+				var d time.Duration
+				if ev.Tool != nil && ev.Tool.Duration > 0 {
+					d = time.Duration(ev.Tool.Duration * float64(time.Second))
+				}
+				e.finishAgent(cid, ok, 0, d)
+			}
+		case runner.KindText:
+			wd.onText(ev.Text)
+		}
+		if !a.quiet {
+			e.emit(AgentEventMsg{Role: a.role, Ev: ev})
+		}
+	})
+	// Finish any unclosed child subagents tracked from tool calls.
+	subMu.Lock()
+	for _, cid := range subagentTools {
+		e.finishAgent(cid, err == nil, 0, 0)
+	}
+	subMu.Unlock()
+
+	if logFile != nil {
+		if cerr := logFile.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}
+	tok := 0
+	if res.Usage != nil {
+		tok = res.Usage.TotalTokens
+		e.update(func(s *Session) {
+			s.TotalTokens += res.Usage.TotalTokens
+			if res.Usage.InputTokens > 0 {
+				s.LastInputTokens = res.Usage.InputTokens
+			}
+		})
+		e.mu.Lock()
+		e.tokens += res.Usage.TotalTokens
+		if res.Usage.InputTokens > 0 {
+			e.lastInputTokens = res.Usage.InputTokens
+		}
+		e.mu.Unlock()
+	}
+	e.finishAgent(agentID, err == nil, tok, res.Duration)
+	if !a.quiet {
+		e.mu.Lock()
+		e.activeRole = ""
+		e.mu.Unlock()
+		e.emit(AgentEndMsg{Role: a.role, OK: err == nil, Usage: res.Usage, Duration: res.Duration})
+	}
+
+	switch {
+	case rateHit.Load():
+		return res, ErrRateLimited
+	case wd.tripped():
+		return res, fmt.Errorf("%w (%s)", ErrToolLoop, wd.signature())
+	case ctx.Err() != nil:
+		return res, ctx.Err()
+	case guardCtx.Err() == context.DeadlineExceeded:
+		return res, fmt.Errorf("agy melebihi batas waktu %s", timeout)
+	case err != nil && IsRateLimited(res, err):
+		return res, fmt.Errorf("%w: %v", ErrRateLimited, err)
+	}
+	return res, err
+}
+
+const (
+	watchdogConsecLimit = 6
+	watchdogTotalLimit  = 10
+)
+
+type streamWatchdog struct {
+	mu          sync.Mutex
+	cancel      context.CancelFunc
+	lastSig     string
+	consecCount int
+	totalCounts map[string]int
+	hit         atomic.Bool
+	stuckSig    string
+}
+
+func (w *streamWatchdog) onTool(tc *runner.ToolCall) {
+	if tc == nil {
+		return
+	}
+	sig := tc.Name + ":" + tc.Summary()
+	w.mu.Lock()
+	if w.totalCounts == nil {
+		w.totalCounts = map[string]int{}
+	}
+	w.totalCounts[sig]++
+	if sig == w.lastSig {
+		w.consecCount++
+	} else {
+		w.lastSig = sig
+		w.consecCount = 1
+	}
+	hit := w.consecCount >= watchdogConsecLimit || w.totalCounts[sig] >= watchdogTotalLimit
+	if hit && w.stuckSig == "" {
+		w.stuckSig = sig
+	}
+	w.mu.Unlock()
+	if hit {
+		w.hit.Store(true)
+		w.cancel()
+	}
+}
+
+func (w *streamWatchdog) onText(txt string) {
+	if strings.TrimSpace(txt) == "" {
+		return
+	}
+	w.mu.Lock()
+	w.consecCount = 0
+	w.mu.Unlock()
+}
+
+func (w *streamWatchdog) tripped() bool { return w.hit.Load() }
+
+func (w *streamWatchdog) signature() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.stuckSig
+}
+
+func (e *Engine) warnOnce(key, format string, a ...any) {
+	e.mu.Lock()
+	seen := e.warned[key]
+	e.warned[key] = true
+	e.mu.Unlock()
+	if !seen {
+		e.info(LWarn, format, a...)
+	}
+}
+
+func short(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	if id == "" {
+		return "-"
+	}
+	return id
+}

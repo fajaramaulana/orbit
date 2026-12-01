@@ -1,0 +1,497 @@
+package orchestrator
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"orbit/internal/runner"
+
+	"github.com/BurntSushi/toml"
+)
+
+// ErrNotGitRepo is returned by git-only operations such as Rewind when run
+// outside a git working tree.
+var ErrNotGitRepo = errors.New("direktori ini bukan repo git")
+
+// RepoConfig holds per-repository overrides stored in global config.toml
+// so the target repository stays 100% clutter-free.
+type RepoConfig struct {
+	VerifyCmd string `toml:"verify_cmd" json:"verify_cmd,omitempty"`
+}
+
+// Config is user-level configuration stored in ~/.config/orbit/config.toml
+// (never inside the target repository).
+type Config struct {
+	AgyBin          string                `toml:"agy_bin,omitempty" json:"agy_bin,omitempty"`
+	HeavyModel      string                `toml:"heavy_model" json:"heavy_model"`
+	FastModel       string                `toml:"fast_model" json:"fast_model"`
+	HeavyChain      []string              `toml:"heavy_chain,omitempty" json:"heavy_chain,omitempty"`
+	FastChain       []string              `toml:"fast_chain,omitempty" json:"fast_chain,omitempty"`
+	MaxIter         int                   `toml:"max_iter" json:"max_iter"`
+	IterDelaySec    int                   `toml:"iter_delay_sec" json:"iter_delay_sec"`
+	PrintTimeout    string                `toml:"print_timeout" json:"print_timeout"`
+	CoderMode       string                `toml:"coder_mode" json:"coder_mode"`
+	ReadOnlyMode    string                `toml:"readonly_mode" json:"readonly_mode"`
+	ResetEvery      int                   `toml:"reset_every" json:"reset_every"`
+	SkipPermissions bool                  `toml:"skip_permissions" json:"skip_permissions"`
+	Notifications   bool                  `toml:"notifications" json:"notifications"`
+	ContextWindow   int                   `toml:"context_window" json:"context_window"`
+	AutoCompactPct  int                   `toml:"auto_compact_pct" json:"auto_compact_pct"`   // auto-compact threshold (default 85)
+	Caveman         string                `toml:"caveman,omitempty" json:"caveman,omitempty"` // off | lite | full | ultra
+	TokenCompress   bool                  `toml:"token_compress" json:"token_compress"`       // RTK-style CLI output compression
+	Effort          string                `toml:"effort,omitempty" json:"effort,omitempty"`   // "" | low | medium | high | xhigh | max
+	Repos           map[string]RepoConfig `toml:"repos,omitempty" json:"repos,omitempty"`
+}
+
+// DefaultConfig returns built-in defaults.
+func DefaultConfig() Config {
+	return Config{
+		HeavyModel:      "gemini-4-neon-high",
+		FastModel:       "gemini-3.8-flash-medium",
+		HeavyChain:      []string{"gemini-4-neon-high", "claude-opus-5-5-high", "gemini-4-argon-high"},
+		FastChain:       []string{"gemini-3.8-flash-medium", "gemini-3.8-flash-high", "gemini-4-carbon-medium"},
+		MaxIter:         5,
+		IterDelaySec:    5,
+		PrintTimeout:    "20m",
+		CoderMode:       "accept-edits",
+		ReadOnlyMode:    "",
+		ResetEvery:      3,
+		SkipPermissions: true,
+		Notifications:   true,
+		ContextWindow:   200000,
+		AutoCompactPct:  85,
+		Caveman:         "off",
+		TokenCompress:   true,
+		Effort:          "",
+		Repos:           map[string]RepoConfig{},
+	}
+}
+
+// PrintTimeoutDuration parses PrintTimeout (default 20m).
+func (c Config) PrintTimeoutDuration() time.Duration {
+	if d, err := time.ParseDuration(c.PrintTimeout); err == nil && d > 0 {
+		return d
+	}
+	return 20 * time.Minute
+}
+
+// IterDelay returns the pause between iterations.
+func (c Config) IterDelay() time.Duration {
+	if c.IterDelaySec < 0 {
+		return 0
+	}
+	return time.Duration(c.IterDelaySec) * time.Second
+}
+
+// VerifyCmdForRepo returns a configured verify_cmd for repo.Cwd or repo.Root.
+func (c Config) VerifyCmdForRepo(r RepoInfo) string {
+	if len(c.Repos) == 0 {
+		return ""
+	}
+	for _, key := range []string{r.Cwd, r.Root} {
+		if key == "" {
+			continue
+		}
+		if rc, ok := c.Repos[key]; ok && strings.TrimSpace(rc.VerifyCmd) != "" {
+			return strings.TrimSpace(rc.VerifyCmd)
+		}
+		clean := filepath.Clean(key)
+		if rc, ok := c.Repos[clean]; ok && strings.TrimSpace(rc.VerifyCmd) != "" {
+			return strings.TrimSpace(rc.VerifyCmd)
+		}
+	}
+	return ""
+}
+
+// EffectiveHeavyChain returns the deduplicated fallback chain for heavy roles,
+// always starting with HeavyModel.
+func (c Config) EffectiveHeavyChain() []string {
+	return buildModelChain(c.HeavyModel, c.HeavyChain)
+}
+
+// EffectiveFastChain returns the deduplicated fallback chain for fast roles,
+// always starting with FastModel.
+func (c Config) EffectiveFastChain() []string {
+	return buildModelChain(c.FastModel, c.FastChain)
+}
+
+func buildModelChain(primary string, chain []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(m string) {
+		m = strings.TrimSpace(m)
+		if m != "" && !seen[m] {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	add(primary)
+	for _, m := range chain {
+		add(m)
+	}
+	return out
+}
+
+func (c *Config) normalize() {
+	d := DefaultConfig()
+	if c.HeavyModel == "" {
+		if len(c.HeavyChain) > 0 && c.HeavyChain[0] != "" {
+			c.HeavyModel = c.HeavyChain[0]
+		} else {
+			c.HeavyModel = d.HeavyModel
+		}
+	}
+	if c.FastModel == "" {
+		if len(c.FastChain) > 0 && c.FastChain[0] != "" {
+			c.FastModel = c.FastChain[0]
+		} else {
+			c.FastModel = d.FastModel
+		}
+	}
+	if len(c.HeavyChain) == 0 {
+		c.HeavyChain = append([]string(nil), d.HeavyChain...)
+	}
+	c.HeavyChain = buildModelChain(c.HeavyModel, c.HeavyChain)
+	if len(c.FastChain) == 0 {
+		c.FastChain = append([]string(nil), d.FastChain...)
+	}
+	c.FastChain = buildModelChain(c.FastModel, c.FastChain)
+	if c.MaxIter <= 0 {
+		c.MaxIter = d.MaxIter
+	}
+	if c.PrintTimeout == "" {
+		c.PrintTimeout = d.PrintTimeout
+	}
+	if c.ResetEvery <= 0 {
+		c.ResetEvery = d.ResetEvery
+	}
+	if c.ContextWindow <= 0 {
+		c.ContextWindow = d.ContextWindow
+	}
+	if c.Repos == nil {
+		c.Repos = map[string]RepoConfig{}
+	}
+}
+
+// DataDir is ~/.local/share/orbit (honours ORBIT_HOME / XDG_DATA_HOME).
+func DataDir() string {
+	if p := os.Getenv("ORBIT_HOME"); p != "" {
+		return p
+	}
+	if x := os.Getenv("XDG_DATA_HOME"); x != "" {
+		return filepath.Join(x, "orbit")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".local", "share", "orbit")
+}
+
+// ConfigPath returns the global TOML config path (~/.config/orbit/config.toml).
+func ConfigPath() string {
+	if p := os.Getenv("ORBIT_CONFIG"); p != "" {
+		return p
+	}
+	if h := os.Getenv("ORBIT_HOME"); h != "" {
+		return filepath.Join(h, "config.toml")
+	}
+	if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
+		return filepath.Join(x, "orbit", "config.toml")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "orbit", "config.toml")
+}
+
+// ConfigDir returns ~/.config/orbit (or the directory holding ConfigPath()).
+func ConfigDir() string {
+	return filepath.Dir(ConfigPath())
+}
+
+// CommandsDir returns ~/.config/orbit/commands.
+func CommandsDir() string {
+	return filepath.Join(ConfigDir(), "commands")
+}
+
+// RulesDir returns ~/.config/orbit/rules (per-repo persistent correction rules).
+func RulesDir() string {
+	return filepath.Join(ConfigDir(), "rules")
+}
+
+// HistoryPath returns ~/.local/share/orbit/history.jsonl.
+func HistoryPath() string {
+	return filepath.Join(DataDir(), "history.jsonl")
+}
+
+// StatusDir returns ~/.local/share/orbit/status.
+func StatusDir() string {
+	return filepath.Join(DataDir(), "status")
+}
+
+// ExportsDir returns ~/.local/share/orbit/exports.
+func ExportsDir() string {
+	return filepath.Join(DataDir(), "exports")
+}
+
+func legacyConfigPath() string { return filepath.Join(DataDir(), "config.json") }
+
+// LoadConfig reads ~/.config/orbit/config.toml (creating a default file on
+// first run if missing), then applies environment variable overrides.
+func LoadConfig() Config {
+	c := DefaultConfig()
+	cfgPath := ConfigPath()
+	if _, err := os.Stat(cfgPath); err == nil {
+		// Clear default chains so explicit empty/custom lists from TOML win cleanly.
+		c.HeavyChain = nil
+		c.FastChain = nil
+		c.HeavyModel = ""
+		c.FastModel = ""
+		_, _ = toml.DecodeFile(cfgPath, &c)
+	} else {
+		if b, err := os.ReadFile(legacyConfigPath()); err == nil {
+			_ = json.Unmarshal(b, &c)
+		}
+		c.normalize()
+		_ = SaveConfig(c)
+	}
+	if v := os.Getenv("ORBIT_HEAVY"); v != "" {
+		c.HeavyModel = v
+	}
+	if v := os.Getenv("ORBIT_FAST"); v != "" {
+		c.FastModel = v
+	}
+	if v, err := strconv.Atoi(os.Getenv("ORBIT_MAX_ITER")); err == nil && v > 0 {
+		c.MaxIter = v
+	}
+	if os.Getenv("ORBIT_SKIP_PERMISSIONS") == "1" {
+		c.SkipPermissions = true
+	}
+	c.normalize()
+	return c
+}
+
+// SaveConfig persists c to ~/.config/orbit/config.toml.
+func SaveConfig(c Config) error {
+	c.normalize()
+	p := ConfigPath()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	buf.WriteString("# orbit global configuration (zero repo clutter)\n")
+	buf.WriteString("# Per-repo verify override example:\n")
+	buf.WriteString("# [repos.\"/path/to/repo\"]\n")
+	buf.WriteString("# verify_cmd = \"make lint ;; make test\"\n\n")
+	enc := toml.NewEncoder(&buf)
+	if err := enc.Encode(c); err != nil {
+		return err
+	}
+	return writeFileAtomic(p, buf.Bytes())
+}
+
+// LoadRepoConventions reads AGENTS.md and CLAUDE.md from the target repository
+// root (and cwd if distinct) so planner, coder, and reviewer honor project rules.
+func LoadRepoConventions(r RepoInfo) string {
+	dirs := []string{r.Root}
+	if r.Cwd != "" && r.Cwd != r.Root {
+		dirs = append(dirs, r.Cwd)
+	}
+	seen := map[string]bool{}
+	var sections []string
+	for _, d := range dirs {
+		if d == "" {
+			continue
+		}
+		for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+			p := filepath.Join(d, name)
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			b, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			txt := strings.TrimSpace(string(b))
+			if txt == "" {
+				continue
+			}
+			rel := name
+			if d != r.Root && r.Root != "" {
+				if rpath, err := filepath.Rel(r.Root, p); err == nil {
+					rel = rpath
+				}
+			}
+			sections = append(sections, "### "+rel+"\n"+runner.TruncateMiddle(txt, 16*1024))
+		}
+	}
+	if rules := LoadRepoRules(r); rules != "" {
+		sections = append(sections, rules)
+	}
+	if len(sections) == 0 {
+		return ""
+	}
+	return "# KONVENSI REPO (auto-loaded)\n" + strings.Join(sections, "\n\n")
+}
+
+// RepoConventionFiles lists the relative paths of detected convention files
+// (AGENTS.md / CLAUDE.md) for `/context` display.
+func RepoConventionFiles(r RepoInfo) []string {
+	dirs := []string{r.Root}
+	if r.Cwd != "" && r.Cwd != r.Root {
+		dirs = append(dirs, r.Cwd)
+	}
+	seen := map[string]bool{}
+	var names []string
+	for _, d := range dirs {
+		if d == "" {
+			continue
+		}
+		for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+			p := filepath.Join(d, name)
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			if st, err := os.Stat(p); err == nil && !st.IsDir() && st.Size() > 0 {
+				rel := name
+				if d != r.Root && r.Root != "" {
+					if rpath, err := filepath.Rel(r.Root, p); err == nil {
+						rel = rpath
+					}
+				}
+				names = append(names, rel)
+			}
+		}
+	}
+	return names
+}
+
+// RepoInfo describes the directory orbit was started in.
+type RepoInfo struct {
+	Cwd          string // working directory (agy + verifier run here)
+	Root         string // git toplevel, or Cwd
+	Name         string
+	Branch       string
+	Hash         string
+	IsGit        bool
+	IsWorktree   bool
+	WorktreeName string
+	MainRepo     string
+	Staged       int
+	Modified     int
+	Untracked    int
+}
+
+// DetectRepo inspects cwd.
+func DetectRepo(cwd string) RepoInfo {
+	abs, err := filepath.Abs(cwd)
+	if err != nil {
+		abs = cwd
+	}
+	r := RepoInfo{Cwd: abs, Root: abs}
+	if out, err := gitOut(abs, "rev-parse", "--show-toplevel"); err == nil && out != "" {
+		r.Root = out
+		r.IsGit = true
+		r.Branch = currentBranch(abs)
+		r.IsWorktree, r.WorktreeName, r.MainRepo = detectWorktree(abs)
+		r.Staged, r.Modified, r.Untracked = GitDirtyCounts(abs)
+	}
+	r.Name = filepath.Base(r.Root)
+	if r.Cwd != r.Root {
+		if rel, err := filepath.Rel(r.Root, r.Cwd); err == nil {
+			r.Name += "/" + rel
+		}
+	}
+	sum := sha256.Sum256([]byte(r.Cwd))
+	r.Hash = hex.EncodeToString(sum[:])[:12]
+	return r
+}
+
+func detectWorktree(dir string) (isWT bool, name string, mainRepo string) {
+	gitDir, err1 := gitOut(dir, "rev-parse", "--git-dir")
+	commonDir, err2 := gitOut(dir, "rev-parse", "--git-common-dir")
+	if err1 != nil || err2 != nil || gitDir == "" || commonDir == "" {
+		return false, "", ""
+	}
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(dir, gitDir)
+	}
+	if !filepath.IsAbs(commonDir) {
+		commonDir = filepath.Join(dir, commonDir)
+	}
+	gitDir = filepath.Clean(gitDir)
+	commonDir = filepath.Clean(commonDir)
+	if gitDir == commonDir {
+		return false, "", ""
+	}
+	return true, filepath.Base(gitDir), filepath.Dir(commonDir)
+}
+
+func currentBranch(dir string) string {
+	if out, err := gitOut(dir, "rev-parse", "--abbrev-ref", "HEAD"); err == nil && out != "" && out != "HEAD" {
+		return out
+	}
+	if out, err := gitOut(dir, "symbolic-ref", "--short", "HEAD"); err == nil && out != "" {
+		return out
+	}
+	if out, err := gitOut(dir, "rev-parse", "--short", "HEAD"); err == nil && out != "" {
+		return "@" + out
+	}
+	return "-"
+}
+
+// RefreshBranch re-reads the current git branch and working tree dirty counts.
+func (r *RepoInfo) RefreshBranch() {
+	if r.IsGit {
+		r.Branch = currentBranch(r.Cwd)
+		r.Staged, r.Modified, r.Untracked = GitDirtyCounts(r.Cwd)
+	}
+}
+
+func gitOut(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Stdin = nil
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+	out, err := cmd.Output()
+	return strings.TrimSpace(string(out)), err
+}
+
+func writeFileAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		return errors.Join(err, f.Close())
+	}
+	if err := f.Chmod(0o644); err != nil {
+		return errors.Join(err, f.Close())
+	}
+	if err := f.Sync(); err != nil {
+		return errors.Join(err, f.Close())
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
