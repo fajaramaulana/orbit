@@ -218,10 +218,12 @@ func CreateGitSnapshot(repoRoot string, iter int) (hash string, retErr error) {
 	}
 
 	msg := fmt.Sprintf("orbit snapshot iter %d (%s)", iter, time.Now().Format(time.RFC3339))
+	idArgs := []string{"-c", "user.name=orbit", "-c", "user.email=snapshot@orbit.local", "commit-tree", tree}
 	if head, err := gitOut(repoRoot, "rev-parse", "--verify", "HEAD"); err == nil && head != "" {
-		return gitOut(repoRoot, "commit-tree", tree, "-p", head, "-m", msg)
+		idArgs = append(idArgs, "-p", head)
 	}
-	return gitOut(repoRoot, "commit-tree", tree, "-m", msg)
+	idArgs = append(idArgs, "-m", msg)
+	return gitOut(repoRoot, idArgs...)
 }
 
 // RestoreGitSnapshot restores the working tree to a previously created

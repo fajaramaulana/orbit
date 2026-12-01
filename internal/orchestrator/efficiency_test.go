@@ -766,6 +766,13 @@ func TestReviewStepDeltaDiffOnReReview(t *testing.T) {
 		}, nil
 	}
 
+	// Simulate clean CI environment without global git user.name/user.email.
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "empty-gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "user.useConfigOnly")
+	t.Setenv("GIT_CONFIG_VALUE_0", "true")
+
 	// Case 1: iter 2 with pre-iter snapshot -> should send delta diff vs snapshot.
 	snapHash, err := CreateGitSnapshot(dir, 2)
 	if err != nil {
