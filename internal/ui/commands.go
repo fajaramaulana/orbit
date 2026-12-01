@@ -140,6 +140,8 @@ func (m *Model) runCommand(text string) tea.Cmd {
 		return m.cmdCompress(rest)
 	case "/effort":
 		return m.cmdEffort(rest)
+	case "/economy":
+		return m.cmdEconomy(rest)
 	case "/mcp":
 		return m.cmdMCP(rest)
 	case "/remember", "/rule":
@@ -340,7 +342,7 @@ func (m *Model) cmdEffort(arg string) tea.Cmd {
 	if arg == "" {
 		cur := m.eng.Config().Effort
 		if cur == "" {
-			cur = "auto (agy default)"
+			cur = "auto (dynamic per role/phase)"
 		}
 		m.addInfo(orchestrator.LInfo, "Current effort: "+cur+" — use `/effort auto|low|medium|high|xhigh|max`")
 		return nil
@@ -355,6 +357,31 @@ func (m *Model) cmdEffort(arg string) tea.Cmd {
 		lbl = "auto"
 	}
 	m.addInfo(orchestrator.LSuccess, "✓ Reasoning effort (`agy --effort`): "+lbl)
+	return nil
+}
+
+func (m *Model) cmdEconomy(arg string) tea.Cmd {
+	on := !m.eng.Config().EconomyMode
+	switch strings.ToLower(strings.TrimSpace(arg)) {
+	case "on", "true", "1":
+		on = true
+	case "off", "false", "0":
+		on = false
+	case "":
+	default:
+		m.addInfo(orchestrator.LWarn, "usage: /economy [on|off]")
+		return nil
+	}
+	if err := m.eng.SetEconomyMode(on); err != nil {
+		m.addInfo(orchestrator.LError, "✗ "+err.Error())
+		return nil
+	}
+	m.snap = m.eng.Snapshot()
+	state := "OFF"
+	if on {
+		state = "ON (fast model for interview/spec/ask/iter-1; Planner & Reviewer stay heavy)"
+	}
+	m.addInfo(orchestrator.LSuccess, "⚡ Economy mode: "+state)
 	return nil
 }
 
@@ -632,7 +659,7 @@ func (m *Model) showContext() {
 			"| Component | Value |\n"+
 			"|---|---|\n"+
 			"| Active model | `%s` (heavy: `%s` · fast: `%s`) |\n"+
-			"| Token optimization | caveman: `%s` · effort: `%s` · rtk compress: %v (saved ~%s tok) |\n"+
+			"| Token optimization | caveman: `%s` · effort: `%s` · rtk compress: %v · economy: %v (saved ~%s tok) |\n"+
 			"| Last turn input tokens | %s tok |\n"+
 			"| Repo conventions (`AGENTS.md`/`CLAUDE.md`) | %s |\n"+
 			"| Local user rules (auto-loaded) | %s (%d bytes) |\n"+
@@ -643,7 +670,7 @@ func (m *Model) showContext() {
 			"> Use `/pin <file>` to lock important files into context, or `/compact [focus]` to summarize manually.",
 		bar, st.Percent, humanInt(st.EstimatedTokens), humanInt(st.ContextWindow), st.AutoCompactPct,
 		roleInfo, st.HeavyModel, st.FastModel,
-		st.Caveman, effort, st.TokenCompress, humanInt(st.SavedTokens),
+		st.Caveman, effort, st.TokenCompress, st.EconomyMode, humanInt(st.SavedTokens),
 		humanInt(st.LastInputTokens), conv,
 		grules, st.GlobalRulesBytes,
 		st.RulesBytes,
@@ -689,6 +716,7 @@ func (m *Model) showConfig() {
 - **Fast model / chain:** `+"`%s`"+` (%s)
 - **MAX_ITER:** %d · **Delay:** %ds · **Reset every:** %d
 - **Coder mode:** `+"`%s`"+` · **Print timeout:** `+"`%s`"+`
+- **Economy mode:** %v · **Auto-compact:** %d%%
 - **Notifications (OSC 9 / BEL / notify-send):** %v
 - **Context window:** %s tok
 - **Per-repo overrides:** %d repo(s)
@@ -700,6 +728,7 @@ func (m *Model) showConfig() {
 		cfg.FastModel, strings.Join(cfg.EffectiveFastChain(), " → "),
 		cfg.MaxIter, cfg.IterDelaySec, cfg.ResetEvery,
 		cfg.CoderMode, cfg.PrintTimeout,
+		cfg.EconomyMode, cfg.AutoCompactPct,
 		cfg.Notifications,
 		humanInt(cfg.ContextWindow),
 		len(cfg.Repos))

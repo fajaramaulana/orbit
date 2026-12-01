@@ -15,11 +15,12 @@ import (
 )
 
 const (
-	capSpec      = 24 * 1024
-	capPlan      = 24 * 1024
-	capDiff      = 56 * 1024
-	capUntracked = 16 * 1024
-	capFeedback  = 12 * 1024
+	capSpec       = 16 * 1024
+	capPlan       = 16 * 1024
+	capDiff       = 36 * 1024
+	capUntracked  = 12 * 1024
+	capFeedback   = 8 * 1024
+	capTranscript = 24 * 1024
 )
 
 var (
@@ -59,7 +60,15 @@ func (e *Engine) interview(ctx context.Context) error {
 	for {
 		s := e.session()
 		cfg := e.Config()
-		e.setPhase(PhaseDiscovery, "Phase 1 · DISCOVERY — interviewer · "+cfg.HeavyModel)
+		model := cfg.HeavyModel
+		chain := cfg.EffectiveHeavyChain()
+		isFast := false
+		if cfg.EconomyMode {
+			model = cfg.FastModel
+			chain = cfg.EffectiveFastChain()
+			isFast = true
+		}
+		e.setPhase(PhaseDiscovery, "Phase 1 · DISCOVERY — interviewer · "+model)
 		e.update(func(s *Session) { s.Status = StatusDiscovery })
 
 		last := s.Discovery[len(s.Discovery)-1].Text
@@ -75,8 +84,9 @@ func (e *Engine) interview(ctx context.Context) error {
 			transcriptSection(s, true))
 		a := agentRun{
 			role:    role,
-			model:   cfg.HeavyModel,
-			chain:   cfg.EffectiveHeavyChain(),
+			model:   model,
+			chain:   chain,
+			effort:  EffectiveEffort(cfg, role, isFast, 0, false),
 			mode:    cfg.ReadOnlyMode,
 			prompt:  full,
 			timeout: 10 * time.Minute,
@@ -110,7 +120,7 @@ func (e *Engine) interview(ctx context.Context) error {
 		}
 		hint := "Answer the questions above (Enter to send), or type /done to generate PLAN."
 		if ready {
-			hint = "Context looks complete ✓ — type /done to move to PLAN, or add more details."
+			hint = "Context looks complete ✓ — type ok or /done to move to PLAN, or add more details."
 		}
 		e.awaitMode(AwaitDiscovery, hint)
 		return nil
@@ -130,17 +140,33 @@ func transcriptSection(s *Session, includeLast bool) string {
 	if t == "" {
 		return ""
 	}
-	return "# DISCOVERY TRANSCRIPT SO FAR\n" + runner.TruncateMiddle(t, 40*1024)
+	return "# DISCOVERY TRANSCRIPT SO FAR\n" + runner.TruncateMiddle(t, capTranscript)
 }
 
 func (e *Engine) writeSpec(ctx context.Context) error {
 	s := e.session()
 	cfg := e.Config()
-	e.setPhase(PhaseDiscovery, "Phase 1 · Writing SPEC.md — interviewer · "+cfg.HeavyModel)
+	model := cfg.HeavyModel
+	chain := cfg.EffectiveHeavyChain()
+	isFast := false
+	if cfg.EconomyMode {
+		model = cfg.FastModel
+		chain = cfg.EffectiveFastChain()
+		isFast = true
+	}
+	e.setPhase(PhaseDiscovery, "Phase 1 · Writing SPEC.md — interviewer · "+model)
 	full := prompts.Compose(prompts.Interviewer, e.repoContext(), goalSection(s), "# USER TASK\n"+s.Task,
 		transcriptSection(s, true), prompts.Get(prompts.SpecRequest))
-	a := agentRun{role: prompts.Interviewer, model: cfg.HeavyModel, chain: cfg.EffectiveHeavyChain(), mode: cfg.ReadOnlyMode,
-		prompt: full, timeout: 10 * time.Minute, log: "spec.ndjson"}
+	a := agentRun{
+		role:    prompts.Interviewer,
+		model:   model,
+		chain:   chain,
+		effort:  EffectiveEffort(cfg, prompts.SpecRequest, isFast, 0, false),
+		mode:    cfg.ReadOnlyMode,
+		prompt:  full,
+		timeout: 10 * time.Minute,
+		log:     "spec.ndjson",
+	}
 	if s.ConvInterviewer != "" {
 		a.conv, a.prompt, a.fallback = s.ConvInterviewer, prompts.Get(prompts.SpecRequest), full
 	}
@@ -188,8 +214,16 @@ func (e *Engine) planPhase(ctx context.Context, feedback string) error {
 			"# PREVIOUS PLAN\n"+runner.TruncateMiddle(prevPlan, capPlan),
 			"# REVISION FEEDBACK FROM USER\n"+feedback+"\n\nRewrite the complete revised PLAN.")
 	}
-	a := agentRun{role: prompts.Planner, model: cfg.HeavyModel, chain: cfg.EffectiveHeavyChain(), mode: cfg.ReadOnlyMode,
-		prompt: full, timeout: 15 * time.Minute, log: fmt.Sprintf("plan-%s.ndjson", time.Now().Format("150405"))}
+	a := agentRun{
+		role:    prompts.Planner,
+		model:   cfg.HeavyModel,
+		chain:   cfg.EffectiveHeavyChain(),
+		effort:  EffectiveEffort(cfg, prompts.Planner, false, 0, false),
+		mode:    cfg.ReadOnlyMode,
+		prompt:  full,
+		timeout: 15 * time.Minute,
+		log:     fmt.Sprintf("plan-%s.ndjson", time.Now().Format("150405")),
+	}
 	if feedback != "" && s.ConvPlanner != "" {
 		a.conv = s.ConvPlanner
 		a.prompt = "# REVISION FEEDBACK FROM USER\n" + feedback +
@@ -381,9 +415,27 @@ func (e *Engine) finishMaxIter(maxIter, nextExtra int) {
 	e.update(func(s *Session) { s.Status = StatusMaxIter; s.PauseReason = "MAX_ITER reached" })
 	e.displayPhase(PhaseIdle)
 	e.info(LError, "✗ MAX_ITER (%d) reached without APPROVE. Check /diff. /resume adds %d more iterations.", maxIter, nextExtra)
-	e.emit(MarkdownMsg{Body: "```\n" + GitDiffStat(e.Repo().Cwd) + "\n```"})
+	stat := GitDiffStat(e.Repo().Cwd)
+	effMD := FormatEfficiencyMarkdown(e.SessionEfficiencyReport(), e.SessionTelemetrySnapshot())
+	summary := fmt.Sprintf("## ⚠ MAX_ITER (%d) reached without APPROVE\n\n### git diff --stat\n```\n%s\n```\n\n%s",
+		maxIter, stat, effMD)
+	if s := e.session(); s != nil {
+		_ = s.WriteDoc("SUMMARY.md", summary)
+	}
+	e.emit(MarkdownMsg{Body: summary})
 	e.runLifecycleHook(e.root, HookOnFail, StatusMaxIter)
 	e.awaitMode(AwaitIdle, "")
+}
+
+func (e *Engine) emitPausedSummary(reason string) {
+	stat := GitDiffStat(e.Repo().Cwd)
+	effMD := FormatEfficiencyMarkdown(e.SessionEfficiencyReport(), e.SessionTelemetrySnapshot())
+	summary := fmt.Sprintf("## ⏸ PAUSED — watchdog\n\n- **Reason:** %s\n\n### git diff --stat\n```\n%s\n```\n\n%s",
+		reason, stat, effMD)
+	if s := e.session(); s != nil {
+		_ = s.WriteDoc("SUMMARY.md", summary)
+	}
+	e.emit(MarkdownMsg{Body: summary})
 }
 
 func (e *Engine) snapshotHashForIter(iter int) string {
@@ -452,8 +504,10 @@ func (e *Engine) handleVerifyFailure(iter int, cfg Config, rep verifier.Report) 
 	e.info(LError, "✗ Gate 1 FAIL — skipping reviewer, sending error log to coder.")
 
 	if sameCount >= 3 {
-		e.pause(StatusPaused, fmt.Sprintf("watchdog: identical verifier error %dx (%s) — needs user guidance", sameCount, errHash))
+		reason := fmt.Sprintf("watchdog: identical verifier error %dx (%s) — needs user guidance", sameCount, errHash)
+		e.pause(StatusPaused, reason)
 		e.info(LError, "🛑 WATCHDOG: Identical verifier error %dx in a row (hash %s). Loop PAUSED — provide guidance or /rewind then /resume.", sameCount, errHash)
+		e.emitPausedSummary(reason)
 		e.runLifecycleHook(e.root, HookOnFail, StatusPaused)
 		e.awaitMode(AwaitIdle, "")
 		return true
@@ -514,7 +568,7 @@ func (e *Engine) codeStep(ctx context.Context, iter int) error {
 			s = e.session()
 		}
 	}
-	model, reason, isFast := PickModel(s, cfg.HeavyModel, cfg.FastModel)
+	model, reason, isFast := PickModelForConfig(s, cfg)
 	fresh := NeedsFreshConversation(s, iter, cfg.ResetEvery)
 	note := reason
 	if fresh && iter > 1 {
@@ -557,10 +611,12 @@ func (e *Engine) codeStep(ctx context.Context, iter int) error {
 	if isFast {
 		chain = cfg.EffectiveFastChain()
 	}
+	isEscalated := !isFast && (s.FastFails >= 2 || s.LastFailure == "review" || s.LastFailure == "coder_error")
 	res, err := e.runAgent(ctx, agentRun{
 		role:     prompts.Coder,
 		model:    model,
 		chain:    chain,
+		effort:   EffectiveEffort(cfg, prompts.Coder, isFast, s.FastFails, isEscalated),
 		mode:     cfg.CoderMode,
 		prompt:   prompt,
 		conv:     conv,
@@ -613,8 +669,10 @@ func (e *Engine) handleCoderFailure(ctx context.Context, iter int, model string,
 			s.AppendTimeline("WATCHDOG_TOOL_LOOP iter=%d count=%d", iter, loops)
 		})
 		if loops >= 2 {
-			e.pause(StatusPaused, "watchdog: repeated tool loop 2x — needs user guidance")
+			reason := "watchdog: repeated tool loop 2x — needs user guidance"
+			e.pause(StatusPaused, reason)
 			e.info(LError, "🛑 WATCHDOG: Repeated tool-call loop detected %dx. Loop PAUSED — provide guidance or /rewind then /resume.", loops)
+			e.emitPausedSummary(reason)
 			e.runLifecycleHook(e.root, HookOnFail, StatusPaused)
 			e.awaitMode(AwaitIdle, "")
 			return errWatchdogPause
@@ -642,6 +700,9 @@ func (e *Engine) handleCoderFailure(ctx context.Context, iter int, model string,
 func (e *Engine) condensedCoderPrompt(s *Session, iter int, spec, plan, bashCtx string) string {
 	handoff := BuildCompactionHandoff(s, e.Repo().Cwd)
 	guardSec := FormatGuardrailsPrompt(e.Config().EffectiveGuardrails(e.Repo()))
+	if iter > 1 {
+		spec = runner.TruncateMiddle(spec, capSpec/2)
+	}
 	return prompts.Compose(prompts.Coder, e.repoContext(), LoadRepoConventions(e.Repo()), guardSec,
 		e.pinnedFilesSection(),
 		bashCtx,
@@ -657,9 +718,37 @@ func (e *Engine) reviewStep(ctx context.Context, iter int) (string, string, erro
 	cfg := e.Config()
 	repo := e.Repo()
 	e.setPhase(PhaseReview, fmt.Sprintf("Phase 4 · Gate 2 — independent reviewer · %s", cfg.HeavyModel))
-	diff := GitDiff(repo.Cwd)
+	rawDiff := GitDiff(repo.Cwd)
+	diffHeader := "# GIT DIFF (working tree vs HEAD)\n"
+	var diffBody string
 	diffNote := ""
-	if len(diff) > capDiff {
+	if iter > 1 && repo.IsGit {
+		fullComp := rawDiff
+		fullSaved := 0
+		if cfg.TokenCompress && rawDiff != "" {
+			fullComp, fullSaved = CompressDiff(rawDiff)
+		}
+		if len(fullComp) > capDiff {
+			if snapHash := e.snapshotHashForIter(iter); snapHash != "" {
+				if rawDelta := GitDiffFromSnapshot(repo.Cwd, snapHash); strings.TrimSpace(rawDelta) != "" {
+					diffHeader = fmt.Sprintf("# GIT DIFF (iteration %d delta vs pre-iter snapshot)\n", iter)
+					if stat := strings.TrimSpace(GitDiffStat(repo.Cwd)); stat != "" {
+						diffHeader += "```text\n" + stat + "\n```\n"
+					}
+					diffBody = e.compressDiffIfEnabled(rawDelta)
+				}
+			}
+		}
+		if diffBody == "" {
+			diffBody = fullComp
+			if fullSaved > 0 {
+				e.recordRTKSavings(fullSaved)
+			}
+		}
+	} else {
+		diffBody = e.compressDiffIfEnabled(rawDiff)
+	}
+	if len(diffBody) > capDiff {
 		diffNote = "\n(diff truncated — run `git diff` directly for the full output)"
 	}
 	goalSec := goalSection(s)
@@ -670,11 +759,19 @@ func (e *Engine) reviewStep(ctx context.Context, iter int) (string, string, erro
 		"# SPEC.md\n"+runner.TruncateMiddle(s.ReadDoc("SPEC.md"), capSpec),
 		"# PLAN.md\n"+runner.TruncateMiddle(s.ReadDoc("PLAN.md"), capPlan),
 		"# GATE 1 RESULT (local verifier): PASS",
-		"# GIT DIFF (working tree vs HEAD)\n```diff\n"+runner.TruncateMiddle(diff, capDiff)+"\n```"+diffNote,
+		diffHeader+"```diff\n"+runner.TruncateMiddle(diffBody, capDiff)+"\n```"+diffNote,
 		sectionIf("# NEW FILES (untracked)\n", UntrackedContents(repo.Cwd, capUntracked)),
 	)
-	a := agentRun{role: prompts.Reviewer, model: cfg.HeavyModel, chain: cfg.EffectiveHeavyChain(), mode: cfg.ReadOnlyMode, prompt: prompt,
-		timeout: 15 * time.Minute, log: fmt.Sprintf("iter-%02d-review.ndjson", iter)}
+	a := agentRun{
+		role:    prompts.Reviewer,
+		model:   cfg.HeavyModel,
+		chain:   cfg.EffectiveHeavyChain(),
+		effort:  EffectiveEffort(cfg, prompts.Reviewer, false, 0, false),
+		mode:    cfg.ReadOnlyMode,
+		prompt:  prompt,
+		timeout: 15 * time.Minute,
+		log:     fmt.Sprintf("iter-%02d-review.ndjson", iter),
+	}
 	var res runner.Result
 	var err error
 	for attempt := 1; attempt <= 2; attempt++ {
@@ -796,6 +893,7 @@ func (e *Engine) success(iter int) {
 	stat := GitDiffStat(e.Repo().Cwd)
 	e.displayPhase(PhaseIdle)
 	dur := time.Since(s.CreatedAt).Round(time.Second)
+	effMD := FormatEfficiencyMarkdown(e.SessionEfficiencyReport(), e.SessionTelemetrySnapshot())
 	summary := fmt.Sprintf(`## ✅ DONE — loop succeeded
 
 | | |
@@ -812,9 +910,11 @@ func (e *Engine) success(iter int) {
 %s
 `+"```"+`
 
+%s
+
 > Changes are **not committed**. Inspect with `+"`/diff`"+`, then commit manually when ready.
 > Type a follow-up instruction or a new task below.`,
-		oneLineStr(s.Task, 80), iter, s.MaxIter, dur, s.TotalTokens, stat)
+		oneLineStr(s.Task, 80), iter, s.MaxIter, dur, s.TotalTokens, stat, effMD)
 	_ = s.WriteDoc("SUMMARY.md", summary)
 	s.AppendTimeline("SUCCESS iter=%d", iter)
 	e.runLifecycleHook(e.root, HookOnDone, StatusSuccess)

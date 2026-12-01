@@ -267,6 +267,9 @@ func (m *Model) renderStatus() string {
 	if s.Effort != "" {
 		rightSegs = append(rightSegs, sBarDim.Render("effort:"+s.Effort))
 	}
+	if s.EconomyMode {
+		rightSegs = append(rightSegs, sBar.Foreground(cGreen).Bold(true).Render("eco"))
+	}
 	if s.SavedTokens > 0 {
 		rightSegs = append(rightSegs, sBar.Foreground(cGreen).Render("rtk -"+humanInt(s.SavedTokens)))
 	}

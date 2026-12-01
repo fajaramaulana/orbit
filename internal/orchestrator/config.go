@@ -56,10 +56,11 @@ type Config struct {
 	SkipPermissions bool                  `toml:"skip_permissions" json:"skip_permissions"`
 	Notifications   bool                  `toml:"notifications" json:"notifications"`
 	ContextWindow   int                   `toml:"context_window" json:"context_window"`
-	AutoCompactPct  int                   `toml:"auto_compact_pct" json:"auto_compact_pct"`   // auto-compact threshold (default 85)
+	AutoCompactPct  int                   `toml:"auto_compact_pct" json:"auto_compact_pct"`   // auto-compact threshold (default 75)
 	Caveman         string                `toml:"caveman,omitempty" json:"caveman,omitempty"` // off | lite | full | ultra
 	TokenCompress   bool                  `toml:"token_compress" json:"token_compress"`       // RTK-style CLI output compression
 	Effort          string                `toml:"effort,omitempty" json:"effort,omitempty"`   // "" | low | medium | high | xhigh | max
+	EconomyMode     bool                  `toml:"economy_mode" json:"economy_mode"`           // prefer fast model for interview/spec/ask/iter-1
 	ProtectedPaths  []string              `toml:"protected_paths,omitempty" json:"protected_paths,omitempty"`
 	BlockedCommands []string              `toml:"blocked_commands,omitempty" json:"blocked_commands,omitempty"`
 	Hooks           HooksConfig           `toml:"hooks,omitempty" json:"hooks,omitempty"`
@@ -82,10 +83,11 @@ func DefaultConfig() Config {
 		SkipPermissions: true,
 		Notifications:   true,
 		ContextWindow:   200000,
-		AutoCompactPct:  85,
+		AutoCompactPct:  75,
 		Caveman:         CavemanFull,
 		TokenCompress:   true,
 		Effort:          "",
+		EconomyMode:     false,
 		ProtectedPaths:  []string{".env", ".env.*", "secrets/**"},
 		BlockedCommands: []string{"rm -rf /", "DROP TABLE", "terraform apply", "kubectl delete"},
 		Repos:           map[string]RepoConfig{},
@@ -255,6 +257,9 @@ func (c *Config) normalize() {
 	}
 	if c.ContextWindow <= 0 {
 		c.ContextWindow = d.ContextWindow
+	}
+	if c.AutoCompactPct <= 0 {
+		c.AutoCompactPct = d.AutoCompactPct
 	}
 	if c.Caveman == "" {
 		c.Caveman = d.Caveman

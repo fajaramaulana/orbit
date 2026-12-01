@@ -80,6 +80,7 @@ type Snapshot struct {
 	Caveman       string
 	TokenCompress bool
 	Effort        string
+	EconomyMode   bool
 	SavedTokens   int
 	Agents        []AgentActivity
 	Await         InputMode

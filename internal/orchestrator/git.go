@@ -23,6 +23,62 @@ func GitDiff(dir string) string {
 	return out
 }
 
+// GitDiffFromSnapshot returns the working-tree diff (tracked + untracked
+// non-ignored files) relative to a previously captured snapshot commit hash,
+// using a temporary index so `.git/index` is never modified and untracked files
+// in the snapshot do not appear as phantom deletions. Returns "" if hash is
+// empty or invalid.
+func GitDiffFromSnapshot(dir, snapshotHash string) string {
+	snapshotHash = strings.TrimSpace(snapshotHash)
+	if snapshotHash == "" {
+		return ""
+	}
+	repoRoot, err := gitOut(dir, "rev-parse", "--show-toplevel")
+	if err != nil || repoRoot == "" {
+		return ""
+	}
+	gitDir, err := gitOut(repoRoot, "rev-parse", "--git-dir")
+	if err != nil || gitDir == "" {
+		return ""
+	}
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(repoRoot, gitDir)
+	}
+
+	tmpIdx, err := os.CreateTemp("", "orbit-diff-idx-*")
+	if err != nil {
+		return ""
+	}
+	tmpIdxPath := tmpIdx.Name()
+	defer func() { _ = os.Remove(tmpIdxPath) }()
+
+	// Seed from the real index if present; otherwise remove the empty file so
+	// git initializes a fresh temporary index cleanly.
+	realIdx := filepath.Join(gitDir, "index")
+	if data, rerr := os.ReadFile(realIdx); rerr == nil {
+		if _, werr := tmpIdx.Write(data); werr != nil {
+			_ = tmpIdx.Close()
+			return ""
+		}
+		if cerr := tmpIdx.Close(); cerr != nil {
+			return ""
+		}
+	} else {
+		_ = tmpIdx.Close()
+		_ = os.Remove(tmpIdxPath)
+	}
+
+	idxEnv := []string{"GIT_INDEX_FILE=" + tmpIdxPath}
+	if _, err := gitOutEnv(repoRoot, idxEnv, "add", "-A"); err != nil {
+		return ""
+	}
+	out, err := gitOutEnv(repoRoot, idxEnv, "-c", "color.ui=never", "diff", "--cached", snapshotHash, "--no-ext-diff")
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
 // GitDiffStat returns `git diff --stat` plus untracked files.
 func GitDiffStat(dir string) string {
 	stat, err := gitOut(dir, "diff", "HEAD", "--stat")

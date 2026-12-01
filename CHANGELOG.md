@@ -6,7 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-01
+
 ### Added
+- **Token Efficiency Evaluator & Auto-Summary (`IRIT` / `NORMAL` / `BOROS`):** Local zero-LLM-token efficiency scoring (`0–100`), waste diagnostics, historical baseline comparison, and actionable recommendations emitted automatically in `SUMMARY.md`, TUI, `DIRECT`/`ASK` turns, `/stats`, `orbit stats --json`, and `orbit run --output json`.
+- **Token Diet, Dynamic `--effort` & Economy Mode (`/economy`, `--economy`):** Lockfile/generated diff compression (`CompressDiff`), tighter prompt/context caps, earlier default auto-compaction (`75%`), automatic role/phase-aware `--effort`, and optional `economy_mode` routing with automatic escalation to `HeavyModel` on failure while keeping `Planner` and `Reviewer` on `HeavyModel`.
+- **Documentation Overhaul (`README.md`):** Reorganized architecture diagrams, workflow recipes, and reference tables.
 - **Environment Diagnostics (`orbit doctor`):** Validates `~/.config/orbit/config.toml` TOML syntax, checks `agy` binary/version/auth connectivity, validates `heavy_model`/`fast_model`/`heavy_chain`/`fast_chain` against `agy models`, checks `git`, `$EDITOR`, optional utilities (`xclip`/`wl-paste`, `notify-send`), git repo status, detected/overridden verifier, and local rules (`AGENTS.md`/`CLAUDE.md`). Supports `--json` and exits `1` when any `[FAIL]` check occurs.
 - **Safety Guardrails (`protected_paths` & `blocked_commands`):** Configurable globally and per-repo in `config.toml`; injected into planner, coder, and reviewer prompts; verified against generated `PLAN.md`; enforced via Post-Turn Git Guard that automatically reverts modified protected files and fails iteration verification.
 - **Lifecycle Hooks (`[hooks]` & `[repos."<path>".hooks]`):** Shell hooks for `pre_verify`, `post_code`, `on_done`, and `on_fail` receiving `ORBIT_SESSION_ID`, `ORBIT_REPO`, `ORBIT_STATUS`, `ORBIT_ITERATION`, and `ORBIT_GOAL`. Non-zero `pre_verify` exits fail verification with hook error output.

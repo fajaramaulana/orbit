@@ -35,7 +35,10 @@ func (e *Engine) StartTask(task string) error {
 	})
 }
 
-// Reply sends a discovery answer to the interviewer.
+// Reply sends a discovery answer to the interviewer. If the interviewer has
+// already signaled STATUS: READY and the user replies with a short affirmative
+// confirmation ("ok", "lanjut", "yes", "go", etc.), Orbit proceeds straight to
+// SPEC & PLAN instead of wasting another interviewer turn.
 func (e *Engine) Reply(text string) error {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -45,6 +48,10 @@ func (e *Engine) Reply(text string) error {
 	if s == nil || (s.Status != StatusDiscovery && s.Status != StatusInterrupted && s.Status != StatusPaused) {
 		return errors.New("no active discovery session")
 	}
+	if discoveryIsReady(s) && isDiscoveryProceedReply(text) {
+		e.info(LInfo, "✓ Proceeding to SPEC & PLAN…")
+		return e.FinishDiscovery()
+	}
 	return e.startJob("discovery", func(ctx context.Context) error {
 		expanded := e.ExpandContextMentions(text)
 		e.update(func(s *Session) {
@@ -53,6 +60,28 @@ func (e *Engine) Reply(text string) error {
 		})
 		return e.interview(ctx)
 	})
+}
+
+func discoveryIsReady(s *Session) bool {
+	if s == nil || len(s.Discovery) == 0 {
+		return false
+	}
+	last := s.Discovery[len(s.Discovery)-1]
+	return last.Role == "assistant" && strings.Contains(last.Text, "STATUS: READY")
+}
+
+func isDiscoveryProceedReply(text string) bool {
+	norm := strings.ToLower(strings.TrimSpace(text))
+	norm = strings.TrimRight(norm, ".!?,")
+	norm = strings.Join(strings.Fields(norm), " ")
+	switch norm {
+	case "ok", "oke", "okay", "k", "y", "ya", "yes", "yep", "yup",
+		"lanjut", "lanjutkan", "gas", "gaskeun", "go", "go ahead",
+		"proceed", "continue", "next", "done", "siap", "approve", "lgtm",
+		"ok lanjut", "oke lanjut", "ya lanjut", "yes proceed", "ok proceed", "ok go":
+		return true
+	}
+	return false
 }
 
 // FinishDiscovery (/done) writes SPEC.md and moves to Phase 2.

@@ -210,9 +210,17 @@ func TestStructuredDiscoveryWidget(t *testing.T) {
 		t.Fatalf("discovery widget not rendered:\n%s", v)
 	}
 
-	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlN})
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
 	if m.discCursor != 0 {
-		t.Fatalf("expected discCursor=0 after Ctrl+N, got %d", m.discCursor)
+		t.Fatalf("expected discCursor=0 after Down, got %d", m.discCursor)
+	}
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	if m.discCursor != 1 {
+		t.Fatalf("expected discCursor=1 after second Down, got %d", m.discCursor)
+	}
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	if m.discCursor != 0 {
+		t.Fatalf("expected discCursor=0 after Up, got %d", m.discCursor)
 	}
 	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
 	if !strings.Contains(m.ta.Value(), "JSON") {
@@ -834,5 +842,85 @@ func TestV03BugFixesAndPowerFeatures(t *testing.T) {
 		if !strings.Contains(vWT, want) {
 			t.Fatalf("expected %q in worktree view:\n%s", want, vWT)
 		}
+	}
+}
+
+func TestUIEconomyCommandAndStatsEfficiency(t *testing.T) {
+	m := newTestModel(t)
+
+	// Autocomplete filter "eco" finds /economy.
+	matches := filterCommands(m.AllCommands(), "eco")
+	if len(matches) == 0 || matches[0].Name != "/economy" {
+		t.Fatalf("expected /economy match for 'eco', got %+v", matches)
+	}
+
+	// Default economy mode is false; toggle with /economy turns it ON.
+	if m.eng.Config().EconomyMode || m.snap.EconomyMode {
+		t.Fatalf("expected economy_mode=false by default")
+	}
+	m.runCommand("/economy")
+	if !m.eng.Config().EconomyMode || !m.snap.EconomyMode {
+		t.Fatalf("expected /economy toggle to enable economy_mode")
+	}
+	if v := m.View(); !strings.Contains(v, "eco") {
+		t.Fatalf("expected eco badge in status bar:\n%s", v)
+	}
+
+	// Explicit /economy off turns it OFF.
+	m.runCommand("/economy off")
+	if m.eng.Config().EconomyMode || m.snap.EconomyMode {
+		t.Fatalf("expected /economy off to disable economy_mode")
+	}
+
+	// Explicit /economy on turns it ON again.
+	m.runCommand("/economy on")
+	if !m.eng.Config().EconomyMode || !m.snap.EconomyMode {
+		t.Fatalf("expected /economy on to enable economy_mode")
+	}
+
+	// /context and /config display economy status.
+	m.runCommand("/context")
+	m.runCommand("/config")
+	var ctxJoined strings.Builder
+	for _, b := range m.blocks {
+		ctxJoined.WriteString(b.text)
+	}
+	if !strings.Contains(ctxJoined.String(), "economy: true") || !strings.Contains(ctxJoined.String(), "Economy mode:** true") {
+		t.Fatalf("expected economy status in /context and /config output:\n%s", ctxJoined.String())
+	}
+
+	// /stats renders efficiency verdict & score when session with telemetry is loaded.
+	r := m.eng.Repo()
+	s, err := orchestrator.NewSession(r, "ui stats test", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Phase = orchestrator.PhasePlan
+	s.Status = orchestrator.StatusAwaitApprov
+	if err := s.WriteDoc("PLAN.md", "# PLAN\n1. Test stats"); err != nil {
+		t.Fatal(err)
+	}
+	s.Telemetry = &orchestrator.SessionTelemetry{}
+	s.Telemetry.RecordCall("coder", "fast-m", &runner.Usage{
+		InputTokens:  1000,
+		OutputTokens: 200,
+		TotalTokens:  1200,
+	}, 0, orchestrator.CavemanFull)
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.eng.Resume(s.ID); err != nil {
+		t.Fatalf("Resume(%s) failed: %v", s.ID, err)
+	}
+	m.snap = m.eng.Snapshot()
+
+	beforeBlocks := len(m.blocks)
+	m.runCommand("/stats")
+	if len(m.blocks) <= beforeBlocks {
+		t.Fatalf("expected /stats to append a markdown block")
+	}
+	statsMD := m.blocks[len(m.blocks)-1].text
+	if !strings.Contains(statsMD, "Efficiency:") || !strings.Contains(statsMD, orchestrator.EfficiencyIrit) || !strings.Contains(statsMD, "/100") {
+		t.Fatalf("expected efficiency verdict & score in rendered /stats block:\n%s", statsMD)
 	}
 }

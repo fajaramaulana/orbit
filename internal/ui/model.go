@@ -511,6 +511,22 @@ func (m *Model) handleDiscoveryKey(k tea.KeyMsg) (tea.Cmd, bool) {
 			m.recordPromptHistory(val)
 			return m.submit(val), true
 		}
+	case "down":
+		if strings.TrimSpace(m.ta.Value()) != "" {
+			return nil, false
+		}
+		m.discCursor = (m.discCursor + 1) % len(m.discOpts)
+		return nil, true
+	case "up":
+		if strings.TrimSpace(m.ta.Value()) != "" {
+			return nil, false
+		}
+		if m.discCursor <= 0 {
+			m.discCursor = len(m.discOpts) - 1
+		} else {
+			m.discCursor--
+		}
+		return nil, true
 	case "ctrl+n":
 		m.discCursor = (m.discCursor + 1) % len(m.discOpts)
 		return nil, true

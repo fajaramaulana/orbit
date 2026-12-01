@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"orbit/internal/prompts"
+	"orbit/internal/runner"
 )
 
 // ExecMode determines how user prompts submitted from the prompt box are run.
@@ -93,8 +94,13 @@ func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) er
 		modeInstr := "# MODE: DIRECT (Direct edit with session context)\nComplete the user's request directly in this repository. Do not commit."
 		if mode == ModeAsk {
 			agyMode = cfg.ReadOnlyMode
-			model = cfg.HeavyModel
-			chain = cfg.EffectiveHeavyChain()
+			if cfg.EconomyMode {
+				model = cfg.FastModel
+				chain = cfg.EffectiveFastChain()
+			} else {
+				model = cfg.HeavyModel
+				chain = cfg.EffectiveHeavyChain()
+			}
 			title = "🔍 ASK (read-only) · " + model
 			modeInstr = "# MODE: ASK (READ-ONLY)\nYou may only read/inspect the codebase and answer the user's question. NEVER create, modify, or delete any file."
 		}
@@ -109,10 +115,10 @@ func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) er
 		sections = append(sections, e.repoContext(), LoadRepoConventions(e.Repo()), FormatGuardrailsPrompt(cfg.EffectiveGuardrails(e.Repo())), e.pinnedFilesSection(), modeInstr)
 		if s := e.session(); s != nil {
 			if spec := strings.TrimSpace(s.ReadDoc("SPEC.md")); spec != "" {
-				sections = append(sections, "# SPEC.md\n"+spec)
+				sections = append(sections, "# SPEC.md\n"+runner.TruncateMiddle(spec, capSpec))
 			}
 			if plan := strings.TrimSpace(s.ReadDoc("PLAN.md")); plan != "" {
-				sections = append(sections, "# PLAN.md\n"+plan)
+				sections = append(sections, "# PLAN.md\n"+runner.TruncateMiddle(plan, capPlan))
 			}
 		}
 		bashCtx := e.consumeBashContexts()
@@ -130,10 +136,12 @@ func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) er
 		}
 		e.mu.Unlock()
 
+		eff := EffectiveEffort(cfg, role, mode == ModeDirect || cfg.EconomyMode, 0, false)
 		run := agentRun{
 			role:     role,
 			model:    model,
 			chain:    chain,
+			effort:   eff,
 			mode:     agyMode,
 			prompt:   full,
 			conv:     conv,
@@ -169,6 +177,15 @@ func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) er
 			}
 			e.mu.Unlock()
 		}
+		usedModel := firstNonEmptyStr(res.Model, model)
+		var turnTele SessionTelemetry
+		turnTele.RecordCall(NormalizeTelemetryRole(role), usedModel, res.Usage, res.Duration, cfg.Caveman)
+		rep := EvaluateTokenEfficiency(turnTele, LoadGlobalStats(), e.efficiencyOptions(mode))
+		lvl := LDim
+		if rep.Verdict == EfficiencyBoros {
+			lvl = LWarn
+		}
+		e.info(lvl, "%s", FormatTurnEfficiencyLine(rep, usedModel, eff))
 		e.awaitMode(e.currentAwait(), "")
 		return nil
 	})

@@ -2,8 +2,11 @@ package orchestrator
 
 import (
 	"fmt"
+	"path"
 	"regexp"
 	"strings"
+
+	"orbit/internal/prompts"
 )
 
 // Caveman output verbosity levels (inspired by the Caveman token-saving pattern).
@@ -203,6 +206,183 @@ func (e *Engine) SetEffort(level string) error {
 	e.mu.Unlock()
 	e.emitStatus()
 	return SaveConfig(cfg)
+}
+
+// SetEconomyMode toggles economy mode (fast model for interview/spec/ask/iter-1;
+// planner & reviewer stay on HeavyModel) and persists config.
+func (e *Engine) SetEconomyMode(on bool) error {
+	e.mu.Lock()
+	e.cfg.EconomyMode = on
+	cfg := e.cfg
+	e.mu.Unlock()
+	e.emitStatus()
+	return SaveConfig(cfg)
+}
+
+// EffectiveEffort computes the dynamic `--effort` value per role/phase when
+// cfg.Effort is empty ("auto"). An explicit user override in cfg.Effort is
+// always respected verbatim.
+func EffectiveEffort(cfg Config, role prompts.Role, isFast bool, fastFails int, isEscalated bool) string {
+	if explicit := strings.TrimSpace(cfg.Effort); explicit != "" {
+		return explicit
+	}
+	switch role {
+	case prompts.Interviewer, prompts.GoalInterviewer, prompts.SpecRequest:
+		if cfg.EconomyMode {
+			return "low"
+		}
+		return "medium"
+	case prompts.Planner, prompts.Reviewer:
+		return "high"
+	case prompts.Coder:
+		if isFast && !isEscalated {
+			if fastFails == 1 {
+				return "medium"
+			}
+			return "low"
+		}
+		return "high"
+	case prompts.Quick:
+		if cfg.EconomyMode {
+			return "low"
+		}
+		return "medium"
+	default:
+		return "medium"
+	}
+}
+
+var lockfileNames = map[string]bool{
+	"go.sum":              true,
+	"package-lock.json":   true,
+	"yarn.lock":           true,
+	"pnpm-lock.yaml":      true,
+	"cargo.lock":          true,
+	"composer.lock":       true,
+	"gemfile.lock":        true,
+	"poetry.lock":         true,
+	"uv.lock":             true,
+	"pipfile.lock":        true,
+	"bun.lock":            true,
+	"bun.lockb":           true,
+	"flake.lock":          true,
+	"npm-shrinkwrap.json": true,
+	"packages.lock.json":  true,
+	"paket.lock":          true,
+	"podfile.lock":        true,
+	"pubspec.lock":        true,
+}
+
+func isLockOrGeneratedPath(p string) bool {
+	base := strings.ToLower(path.Base(strings.ReplaceAll(p, "\\", "/")))
+	if lockfileNames[base] {
+		return true
+	}
+	for _, suf := range []string{".min.js", ".min.css", ".pb.go", "_gen.go", ".snap", ".map", ".svg"} {
+		if strings.HasSuffix(base, suf) {
+			return true
+		}
+	}
+	return strings.Contains(base, ".generated.") || strings.Contains(base, "_generated.")
+}
+
+func parseDiffGitPath(header string) string {
+	if idx := strings.LastIndex(header, ` "b/`); idx >= 0 {
+		return strings.Trim(header[idx+4:], `"`)
+	}
+	if idx := strings.LastIndex(header, " b/"); idx >= 0 {
+		return strings.TrimSpace(header[idx+3:])
+	}
+	fields := strings.Fields(header)
+	if len(fields) == 0 {
+		return ""
+	}
+	last := strings.Trim(fields[len(fields)-1], `"`)
+	last = strings.TrimPrefix(last, "b/")
+	last = strings.TrimPrefix(last, "a/")
+	return last
+}
+
+// CompressDiff collapses noisy lockfile, generated/minified, and binary diff
+// blocks into 1-line stubs while keeping all regular source code hunks intact.
+func CompressDiff(raw string) (compressed string, savedBytes int) {
+	if raw == "" {
+		return "", 0
+	}
+	clean := strings.ReplaceAll(raw, "\r\n", "\n")
+	if !strings.Contains(clean, "diff --git ") {
+		return raw, 0
+	}
+
+	lines := strings.Split(clean, "\n")
+	var outLines []string
+	var block []string
+	compressedAny := false
+
+	flushBlock := func() {
+		if len(block) == 0 {
+			return
+		}
+		header := block[0]
+		if !strings.HasPrefix(header, "diff --git ") {
+			outLines = append(outLines, block...)
+			block = nil
+			return
+		}
+		filePath := parseDiffGitPath(header)
+		isBinary := false
+		for _, ln := range block[1:] {
+			if (strings.HasPrefix(ln, "Binary files ") && strings.HasSuffix(ln, " differ")) || ln == "GIT binary patch" {
+				isBinary = true
+				break
+			}
+		}
+		if isBinary || isLockOrGeneratedPath(filePath) {
+			compressedAny = true
+			if isBinary {
+				outLines = append(outLines, fmt.Sprintf("[diff-compressed: %s (binary file omitted)]", filePath))
+			} else {
+				adds, dels := 0, 0
+				for _, ln := range block[1:] {
+					if strings.HasPrefix(ln, "+") && !strings.HasPrefix(ln, "+++") {
+						adds++
+					} else if strings.HasPrefix(ln, "-") && !strings.HasPrefix(ln, "---") {
+						dels++
+					}
+				}
+				outLines = append(outLines, fmt.Sprintf("[diff-compressed: %s (+%d/-%d lines, lockfile/generated omitted)]", filePath, adds, dels))
+			}
+		} else {
+			outLines = append(outLines, block...)
+		}
+		block = nil
+	}
+
+	for _, ln := range lines {
+		if strings.HasPrefix(ln, "diff --git ") {
+			flushBlock()
+		}
+		block = append(block, ln)
+	}
+	flushBlock()
+
+	if !compressedAny {
+		return raw, 0
+	}
+	out := strings.Join(outLines, "\n")
+	saved := max(0, len(raw)-len(out))
+	return out, saved
+}
+
+func (e *Engine) compressDiffIfEnabled(raw string) string {
+	if !e.Config().TokenCompress || raw == "" {
+		return raw
+	}
+	out, saved := CompressDiff(raw)
+	if saved > 0 {
+		e.recordRTKSavings(saved)
+	}
+	return out
 }
 
 func (e *Engine) compressIfEnabled(cmd, raw string) string {

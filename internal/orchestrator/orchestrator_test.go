@@ -748,6 +748,42 @@ sleep 5
 	}
 }
 
+func TestWatchdogAllowsDistinctEditsSameFile(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	wd := &streamWatchdog{cancel: cancel}
+
+	// 8 sequential edit_file calls on the same file with distinct targets must NOT trip the watchdog.
+	for i := range 8 {
+		wd.onTool(&runner.ToolCall{
+			Name: "edit_file",
+			Params: map[string]any{
+				"Path":        "/repo/flow_phases.go",
+				"Target":      fmt.Sprintf("old_block_%d", i),
+				"Replacement": fmt.Sprintf("new_block_%d", i),
+			},
+		})
+	}
+	if wd.tripped() || ctx.Err() != nil {
+		t.Fatalf("watchdog falsely tripped on distinct edits to the same file: sig=%q", wd.signature())
+	}
+
+	// 6 identical calls with the same params MUST still trip the watchdog.
+	for range watchdogConsecLimit {
+		wd.onTool(&runner.ToolCall{
+			Name: "edit_file",
+			Params: map[string]any{
+				"Path":        "/repo/flow_phases.go",
+				"Target":      "same_target",
+				"Replacement": "same_replacement",
+			},
+		})
+	}
+	if !wd.tripped() || ctx.Err() == nil {
+		t.Fatal("expected watchdog to trip on identical repeated tool calls")
+	}
+}
+
 func TestAtomicWriteAndNonGitRewind(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "state.json")

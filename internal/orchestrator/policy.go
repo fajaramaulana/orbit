@@ -117,11 +117,12 @@ func ExtractDoc(resp, heading string) string {
 
 // Model selection reasons.
 const (
-	reasonFirst    = "first iteration → heavy"
-	reasonMinor    = "minor lint/test fix → fast"
-	reasonEscalate = "fast failed 2x in a row → escalate to heavy"
-	reasonReview   = "reviewer findings → heavy"
-	reasonError    = "previous run errored → heavy"
+	reasonFirst        = "first iteration → heavy"
+	reasonEconomyFirst = "economy mode: first iteration → fast"
+	reasonMinor        = "minor lint/test fix → fast"
+	reasonEscalate     = "fast failed 2x in a row → escalate to heavy"
+	reasonReview       = "reviewer findings → heavy"
+	reasonError        = "previous run errored → heavy"
 )
 
 // PickModel implements the quota-saving strategy: heavy on the first
@@ -140,6 +141,17 @@ func PickModel(s *Session, heavy, fast string) (model string, reason string, isF
 	default:
 		return heavy, reasonError, false
 	}
+}
+
+// PickModelForConfig selects the coder model honoring cfg.EconomyMode: when
+// enabled, the first coding iteration starts on FastModel and automatically
+// escalates to HeavyModel via PickModel on reviewer rejection, coder errors, or
+// repeated verifier failures.
+func PickModelForConfig(s *Session, cfg Config) (model string, reason string, isFast bool) {
+	if cfg.EconomyMode && (s.CompletedIter == 0 || s.LastFailure == "") {
+		return cfg.FastModel, reasonEconomyFirst, true
+	}
+	return PickModel(s, cfg.HeavyModel, cfg.FastModel)
 }
 
 // NeedsFreshConversation reports whether the coder conversation must be reset

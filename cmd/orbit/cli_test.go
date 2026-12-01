@@ -216,3 +216,98 @@ func TestStatsAndSessionsCLI(t *testing.T) {
 		t.Fatalf("unexpected sessions payload: %+v", sp)
 	}
 }
+
+func TestHeadlessEconomyFlagAndEfficiencyJSON(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ORBIT_HOME", home)
+	cfgPath := filepath.Join(home, "config.toml")
+	t.Setenv("ORBIT_CONFIG", cfgPath)
+	t.Setenv("ORBIT_NO_GLOBAL_RULES", "1")
+	if err := os.WriteFile(cfgPath, []byte("heavy_model = \"m-heavy\"\nfast_model = \"m-fast\"\nheavy_chain = [\"m-heavy\"]\nfast_chain = [\"m-fast\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	argsCapture := filepath.Join(t.TempDir(), "captured-args.txt")
+	fakeAgy := filepath.Join(t.TempDir(), "fake-agy")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"" + argsCapture + "\"\n" +
+		`echo '{"event":"init","conversation_id":"conv-eco"}'
+echo '{"event":"step_update","step_update":{"step_type":"agent_response","state":"ACTIVE","text_delta":"Concise answer."}}'
+echo '{"event":"result","result":{"conversation_id":"conv-eco","status":"SUCCESS","response":"Concise answer.","usage":{"input_tokens":500,"output_tokens":100,"thinking_tokens":50,"total_tokens":650}}}'
+`
+	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ORBIT_AGY_BIN", fakeAgy)
+
+	var stdout, stderr bytes.Buffer
+	code := runHeadlessWithIO(
+		[]string{"-dir", t.TempDir(), "-mode", "ask", "--economy", "--output", "json", "What does this repo do?"},
+		nil, true, &stdout, &stderr, nil,
+	)
+	if code != ExitOK {
+		t.Fatalf("expected ExitOK, got %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+	}
+	var res HeadlessResult
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+		t.Fatalf("invalid JSON from orbit run --economy --output json: %v\nstdout:\n%s", err, stdout.String())
+	}
+	if res.Efficiency == nil {
+		t.Fatalf("expected efficiency field in HeadlessResult JSON, got nil")
+	}
+	if res.Efficiency.Verdict != orchestrator.EfficiencyIrit || res.Efficiency.Score < 75 || res.Efficiency.TotalTokens != 650 {
+		t.Fatalf("unexpected efficiency report: %+v", res.Efficiency)
+	}
+	argsRaw, err := os.ReadFile(argsCapture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argsStr := string(argsRaw)
+	if !strings.Contains(argsStr, "m-fast") || !strings.Contains(argsStr, "--effort\nlow") {
+		t.Fatalf("expected economy mode to use fast model and low effort for ASK, got args:\n%s", argsStr)
+	}
+}
+
+func TestStatsCLIEfficiencyJSONAndMarkdown(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ORBIT_HOME", home)
+	t.Setenv("ORBIT_CONFIG", filepath.Join(home, "config.toml"))
+
+	r1 := orchestrator.DetectRepo(t.TempDir())
+	s1, err := orchestrator.NewSession(r1, "optimize query", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1.Telemetry = &orchestrator.SessionTelemetry{}
+	s1.Telemetry.RecordCall("coder", "gemini-4-neon-high", &runner.Usage{
+		InputTokens:    1200,
+		OutputTokens:   300,
+		ThinkingTokens: 100,
+		TotalTokens:    1600,
+	}, 0, orchestrator.CavemanFull)
+	_ = s1.Save()
+
+	var stdout, stderr bytes.Buffer
+	if code := runStatsWithIO([]string{"--json", "-dir", r1.Cwd}, &stdout, &stderr); code != 0 {
+		t.Fatalf("orbit stats --json failed: code=%d stderr=%s", code, stderr.String())
+	}
+	var st statsJSONPayload
+	if err := json.Unmarshal(stdout.Bytes(), &st); err != nil {
+		t.Fatalf("invalid stats JSON: %v\n%s", err, stdout.String())
+	}
+	if st.SessionID != s1.ID || st.Session == nil || st.Session.Total.TotalTokens != 1600 {
+		t.Fatalf("backward-compat fields broken: %+v", st)
+	}
+	if st.Efficiency == nil || st.Efficiency.Verdict != orchestrator.EfficiencyIrit || st.Efficiency.Score < 75 {
+		t.Fatalf("expected Efficiency in stats JSON, got %+v", st.Efficiency)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := runStatsWithIO([]string{"-dir", r1.Cwd}, &stdout, &stderr); code != 0 {
+		t.Fatalf("orbit stats text failed: code=%d stderr=%s", code, stderr.String())
+	}
+	outText := stdout.String()
+	if !strings.Contains(outText, "Efficiency:") || !strings.Contains(outText, orchestrator.EfficiencyIrit) || !strings.Contains(outText, "/100") {
+		t.Fatalf("expected efficiency verdict & score in orbit stats text output:\n%s", outText)
+	}
+}

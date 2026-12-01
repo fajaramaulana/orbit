@@ -197,7 +197,7 @@ func (m *Model) renderDiscoveryWidget(w int) string {
 	}
 	var b strings.Builder
 	b.WriteString(sInfo.Bold(true).Render("Quick Discovery Choices"))
-	b.WriteString(sDim.Render("  Ctrl+N/P select · Enter send · Tab edit · Alt+1..5"))
+	b.WriteString(sDim.Render("  ↑/↓ select · Enter send · Tab edit · Alt+1..5"))
 	b.WriteByte('\n')
 	for i, opt := range m.discOpts {
 		prefix := "  "

@@ -86,6 +86,7 @@ type ContextStats struct {
 	Caveman          string
 	Effort           string
 	TokenCompress    bool
+	EconomyMode      bool
 	SavedTokens      int
 	AutoCompactPct   int
 	EstimatedTokens  int
@@ -121,6 +122,7 @@ func (e *Engine) ContextStats() ContextStats {
 		Caveman:         cfg.Caveman,
 		Effort:          cfg.Effort,
 		TokenCompress:   cfg.TokenCompress,
+		EconomyMode:     cfg.EconomyMode,
 		SavedTokens:     snap.SavedTokens,
 		AutoCompactPct:  cfg.AutoCompactPct,
 		ContextWindow:   cfg.ContextWindow,

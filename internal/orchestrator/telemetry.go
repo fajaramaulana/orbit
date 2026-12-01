@@ -321,6 +321,13 @@ func (e *Engine) SessionTelemetrySnapshot() SessionTelemetry {
 // FormatStatsMarkdown renders a structured markdown report for `/stats` in TUI
 // and human-readable CLI output.
 func FormatStatsMarkdown(sess SessionTelemetry, global GlobalStats, sessionID string) string {
+	return FormatStatsMarkdownWithReport(sess, global, sessionID, nil)
+}
+
+// FormatStatsMarkdownWithReport renders `/stats` markdown including token
+// efficiency verdict, score, diagnosis, and actionable suggestions when calls
+// have been recorded.
+func FormatStatsMarkdownWithReport(sess SessionTelemetry, global GlobalStats, sessionID string, rep *EfficiencyReport) string {
 	var b strings.Builder
 	b.WriteString("### 📊 Token & Cost Telemetry\n\n")
 
@@ -331,6 +338,14 @@ func FormatStatsMarkdown(sess SessionTelemetry, global GlobalStats, sessionID st
 		}
 		b.WriteString(header + "\n\n")
 		writeUsageSummary(&b, sess.Total, sess.RTKSavedTokens, sess.CavemanEstSaved)
+		if sess.Total.Calls > 0 {
+			eff := rep
+			if eff == nil {
+				r := EvaluateTokenEfficiency(sess, global, EfficiencyOptions{Mode: ModeLoop})
+				eff = &r
+			}
+			writeEfficiencySubsection(&b, *eff)
+		}
 		writeUsageTable(&b, "By Role", sess.ByRole, []string{"interviewer", "planner", "coder", "reviewer", "quick"})
 		writeUsageTable(&b, "By Model", sess.ByModel, nil)
 		b.WriteByte('\n')
@@ -347,6 +362,25 @@ func FormatStatsMarkdown(sess SessionTelemetry, global GlobalStats, sessionID st
 	writeUsageTable(&b, "Global By Role", global.ByRole, []string{"interviewer", "planner", "coder", "reviewer", "quick"})
 	writeUsageTable(&b, "Global By Model", global.ByModel, nil)
 	return strings.TrimSpace(b.String())
+}
+
+func writeEfficiencySubsection(b *strings.Builder, r EfficiencyReport) {
+	line := fmt.Sprintf("- **Efficiency:** %s (**%d/100**)", efficiencyBadge(r.Verdict), r.Score)
+	if r.BaselineAvgTokens > 0 {
+		sign := ""
+		if r.DeltaVsBaselinePct > 0 {
+			sign = "+"
+		}
+		line += fmt.Sprintf(" · vs avg: %s%.1f%% (%d tok)", sign, r.DeltaVsBaselinePct, r.BaselineAvgTokens)
+	}
+	b.WriteString(line + "\n")
+	if len(r.Reasons) > 0 {
+		fmt.Fprintf(b, "- **Diagnosis:** %s\n", strings.Join(r.Reasons, "; "))
+	}
+	if len(r.Suggestions) > 0 {
+		fmt.Fprintf(b, "- **Suggestions:** %s\n", strings.Join(r.Suggestions, "; "))
+	}
+	b.WriteByte('\n')
 }
 
 func writeUsageSummary(b *strings.Builder, u UsageStats, rtkSaved, cavemanSaved int) {

@@ -2,6 +2,9 @@ package orchestrator
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -227,6 +230,7 @@ func (e *Engine) snapshotLocked() Snapshot {
 		Caveman:       e.cfg.Caveman,
 		TokenCompress: e.cfg.TokenCompress,
 		Effort:        e.cfg.Effort,
+		EconomyMode:   e.cfg.EconomyMode,
 		SavedTokens:   e.savedBytes / 4,
 		Agents:        append([]AgentActivity(nil), e.agents...),
 		Await:         e.await,
@@ -441,7 +445,8 @@ func (e *Engine) consumeBashContexts() string {
 	var b strings.Builder
 	b.WriteString("# LOCAL COMMAND OUTPUT (!command) FROM USER\n")
 	for _, it := range items {
-		fmt.Fprintf(&b, "## $ %s\n```\n%s\n```\n\n", it.Command, it.Output)
+		out := e.compressIfEnabled(it.Command, it.Output)
+		fmt.Fprintf(&b, "## $ %s\n```\n%s\n```\n\n", it.Command, out)
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -628,6 +633,7 @@ type agentRun struct {
 	quiet      bool // suppress streaming text/tool events to main stream (used by parallel fan-out)
 	model      string
 	chain      []string // ordered fallback candidates; falls back to [model] when empty
+	effort     string   // dynamic or explicit --effort override
 	mode       string
 	prompt     string
 	conv       string
@@ -768,12 +774,16 @@ func (e *Engine) runAgentOnce(ctx context.Context, a agentRun) (runner.Result, e
 			promptText += "\n\n---\n\n" + cp
 		}
 	}
+	eff := a.effort
+	if eff == "" {
+		eff = EffectiveEffort(cfg, a.role, false, 0, false)
+	}
 	opts := runner.Options{
 		Binary:          bin,
 		Dir:             e.repo.Cwd,
 		Prompt:          promptText,
 		Model:           a.model,
-		Effort:          cfg.Effort,
+		Effort:          eff,
 		Mode:            a.mode,
 		Conversation:    a.conv,
 		PrintTimeout:    timeout,
@@ -904,25 +914,36 @@ type streamWatchdog struct {
 	stuckSig    string
 }
 
+func toolWatchdogKey(tc *runner.ToolCall) string {
+	if len(tc.Params) > 0 {
+		if b, err := json.Marshal(tc.Params); err == nil {
+			sum := sha256.Sum256(b)
+			return tc.Name + "#" + hex.EncodeToString(sum[:8])
+		}
+	}
+	return tc.Name + ":" + tc.Summary()
+}
+
 func (w *streamWatchdog) onTool(tc *runner.ToolCall) {
 	if tc == nil {
 		return
 	}
-	sig := tc.Name + ":" + tc.Summary()
+	key := toolWatchdogKey(tc)
+	displaySig := tc.Name + ":" + tc.Summary()
 	w.mu.Lock()
 	if w.totalCounts == nil {
 		w.totalCounts = map[string]int{}
 	}
-	w.totalCounts[sig]++
-	if sig == w.lastSig {
+	w.totalCounts[key]++
+	if key == w.lastSig {
 		w.consecCount++
 	} else {
-		w.lastSig = sig
+		w.lastSig = key
 		w.consecCount = 1
 	}
-	hit := w.consecCount >= watchdogConsecLimit || w.totalCounts[sig] >= watchdogTotalLimit
+	hit := w.consecCount >= watchdogConsecLimit || w.totalCounts[key] >= watchdogTotalLimit
 	if hit && w.stuckSig == "" {
-		w.stuckSig = sig
+		w.stuckSig = displaySig
 	}
 	w.mu.Unlock()
 	if hit {

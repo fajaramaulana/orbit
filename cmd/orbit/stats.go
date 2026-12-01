@@ -12,9 +12,10 @@ import (
 )
 
 type statsJSONPayload struct {
-	SessionID string                         `json:"session_id,omitempty"`
-	Session   *orchestrator.SessionTelemetry `json:"session,omitempty"`
-	Global    orchestrator.GlobalStats       `json:"global"`
+	SessionID  string                         `json:"session_id,omitempty"`
+	Session    *orchestrator.SessionTelemetry `json:"session,omitempty"`
+	Efficiency *orchestrator.EfficiencyReport `json:"efficiency,omitempty"`
+	Global     orchestrator.GlobalStats       `json:"global"`
 }
 
 func runStatsCLI(args []string) int {
@@ -55,6 +56,7 @@ func runStatsWithIO(args []string, stdout, stderr io.Writer) int {
 
 	global := orchestrator.LoadGlobalStats()
 	var sessTele orchestrator.SessionTelemetry
+	var loadedSess *orchestrator.Session
 	var sessID string
 	var hasSess bool
 
@@ -66,6 +68,7 @@ func runStatsWithIO(args []string, stdout, stderr io.Writer) int {
 				_, _ = fmt.Fprintf(stderr, "orbit stats: %v\n", err)
 				return 1
 			}
+			loadedSess = s
 			sessID = s.ID
 			if s.Telemetry != nil {
 				sessTele = s.Telemetry.Clone()
@@ -73,6 +76,7 @@ func runStatsWithIO(args []string, stdout, stderr io.Writer) int {
 			}
 		} else if list := orchestrator.ListSessions(repo, false); len(list) > 0 {
 			latest := list[0]
+			loadedSess = latest
 			sessID = latest.ID
 			if latest.Telemetry != nil {
 				sessTele = latest.Telemetry.Clone()
@@ -81,10 +85,39 @@ func runStatsWithIO(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	var effRep *orchestrator.EfficiencyReport
+	if hasSess && sessTele.Total.Calls > 0 {
+		cfg := orchestrator.LoadConfig()
+		opts := orchestrator.EfficiencyOptions{
+			Mode:          orchestrator.ModeLoop,
+			Caveman:       cfg.Caveman,
+			Effort:        cfg.Effort,
+			TokenCompress: cfg.TokenCompress,
+			EconomyMode:   cfg.EconomyMode,
+			HeavyModel:    cfg.HeavyModel,
+			FastModel:     cfg.FastModel,
+		}
+		if loadedSess != nil {
+			if loadedSess.ExecMode != "" {
+				opts.Mode = loadedSess.ExecMode
+			}
+			opts.Iterations = max(loadedSess.CompletedIter, loadedSess.CurrentIter)
+			for _, a := range loadedSess.Attempts {
+				if a.Outcome != "approve" {
+					opts.FailedIterations++
+				}
+			}
+			opts.PinnedCount = len(loadedSess.PinnedFiles)
+		}
+		r := orchestrator.EvaluateTokenEfficiency(sessTele, global, opts)
+		effRep = &r
+	}
+
 	if *jsonFlag {
 		payload := statsJSONPayload{
-			SessionID: sessID,
-			Global:    global,
+			SessionID:  sessID,
+			Efficiency: effRep,
+			Global:     global,
 		}
 		if hasSess {
 			cp := sessTele.Clone()
@@ -96,6 +129,6 @@ func runStatsWithIO(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	_, _ = fmt.Fprintln(stdout, orchestrator.FormatStatsMarkdown(sessTele, global, sessID))
+	_, _ = fmt.Fprintln(stdout, orchestrator.FormatStatsMarkdownWithReport(sessTele, global, sessID, effRep))
 	return 0
 }

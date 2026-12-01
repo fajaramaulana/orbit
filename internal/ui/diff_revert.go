@@ -242,7 +242,8 @@ func (m *Model) cmdRevert(rest string) tea.Cmd {
 func (m *Model) showStats() {
 	sessTele := m.eng.SessionTelemetrySnapshot()
 	global := orchestrator.LoadGlobalStats()
-	md := orchestrator.FormatStatsMarkdown(sessTele, global, m.snap.SessionID)
+	rep := m.eng.SessionEfficiencyReport()
+	md := orchestrator.FormatStatsMarkdownWithReport(sessTele, global, m.snap.SessionID, &rep)
 	m.add(&block{kind: bkMarkdown, text: md, final: true})
 	m.refreshStream(true)
 }

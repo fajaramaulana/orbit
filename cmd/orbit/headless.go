@@ -27,15 +27,16 @@ const (
 // HeadlessResult is the single JSON object printed to stdout when `--output json`
 // is enabled in `orbit run`.
 type HeadlessResult struct {
-	Status       string   `json:"status"`
-	SessionID    string   `json:"session_id"`
-	Iterations   int      `json:"iterations"`
-	Tokens       int      `json:"tokens"`
-	FilesChanged []string `json:"files_changed"`
-	VerifyPassed bool     `json:"verify_passed"`
-	Verdict      string   `json:"verdict"`
-	Summary      string   `json:"summary"`
-	Error        string   `json:"error,omitempty"`
+	Status       string                         `json:"status"`
+	SessionID    string                         `json:"session_id"`
+	Iterations   int                            `json:"iterations"`
+	Tokens       int                            `json:"tokens"`
+	FilesChanged []string                       `json:"files_changed"`
+	VerifyPassed bool                           `json:"verify_passed"`
+	Verdict      string                         `json:"verdict"`
+	Summary      string                         `json:"summary"`
+	Efficiency   *orchestrator.EfficiencyReport `json:"efficiency,omitempty"`
+	Error        string                         `json:"error,omitempty"`
 }
 
 func runHeadless(args []string) int {
@@ -86,6 +87,7 @@ func runHeadlessWithIO(
 		maxIterFlag    = fs.Int("max-iter", 0, "override MAX_ITER")
 		cavemanFlag    = fs.String("caveman", "", "override caveman mode (off|lite|full|ultra)")
 		effortFlag     = fs.String("effort", "", "override agy --effort (low|medium|high|xhigh|max)")
+		economyFlag    = fs.Bool("economy", false, "enable economy mode (fast model for interview/spec/ask/iter-1)")
 		verifyFlag     = fs.String("verify", "", "custom verification command (or 'skip')")
 		autoApprove    = fs.Bool("auto-approve", true, "auto-approve PLAN in headless loop mode")
 	)
@@ -182,6 +184,9 @@ func runHeadlessWithIO(
 			return emitJSONError(fmt.Sprintf("invalid effort level: %q", *effortFlag))
 		}
 		cfg.Effort = norm
+	}
+	if *economyFlag {
+		cfg.EconomyMode = true
 	}
 
 	mode, ok := orchestrator.ParseExecMode(*modeFlag)
@@ -383,6 +388,7 @@ func buildHeadlessOutcome(
 		}
 	}
 
+	rep := eng.SessionEfficiencyReport()
 	res := HeadlessResult{
 		Status:       status,
 		SessionID:    snap.SessionID,
@@ -392,6 +398,7 @@ func buildHeadlessOutcome(
 		VerifyPassed: verifyPassed,
 		Verdict:      snap.Verdict,
 		Summary:      summary,
+		Efficiency:   &rep,
 	}
 	if exitCode != ExitOK && lastErrText != "" {
 		res.Error = lastErrText
