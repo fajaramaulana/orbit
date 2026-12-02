@@ -19,6 +19,7 @@ import (
 	"github.com/fajaramaulana/orbit/internal/prompts"
 	"github.com/fajaramaulana/orbit/internal/runner"
 	"github.com/fajaramaulana/orbit/internal/updater"
+	"github.com/fajaramaulana/orbit/internal/verifier"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -1248,8 +1249,8 @@ func TestAutoUpdateNotificationAndSlashUpdate(t *testing.T) {
 		t.Fatalf("expected silent failure on background check, got avail=%q toast=%q", m.updateAvailable, m.toastText)
 	}
 
-	// 2. Startup check finding newer version sets badge & toast.
-	_, _ = m.Update(updateCheckMsg{
+	// 2. Startup check finding newer version sets badge, toast, and triggers auto-update cmd.
+	_, autoCmd := m.Update(updateCheckMsg{
 		res: updater.CheckResult{
 			CurrentVersion:  m.version,
 			LatestVersion:   "9.9.9",
@@ -1258,6 +1259,9 @@ func TestAutoUpdateNotificationAndSlashUpdate(t *testing.T) {
 		},
 		manual: false,
 	})
+	if autoCmd == nil || !m.updateApplying {
+		t.Fatalf("expected startup updateCheckMsg to trigger auto-update cmd, got autoCmd=%v updateApplying=%v", autoCmd != nil, m.updateApplying)
+	}
 	if m.updateAvailable != "v9.9.9" {
 		t.Fatalf("expected updateAvailable=v9.9.9, got %q", m.updateAvailable)
 	}
@@ -1266,6 +1270,21 @@ func TestAutoUpdateNotificationAndSlashUpdate(t *testing.T) {
 	}
 	if v := m.View(); !strings.Contains(v, "⬆ v9.9.9 (/update)") {
 		t.Fatalf("expected status bar update badge in View():\n%s", v)
+	}
+
+	// Reset updateApplying to test manual check and /update command cleanly.
+	m.updateApplying = false
+	_, manualCmd := m.Update(updateCheckMsg{
+		res: updater.CheckResult{
+			CurrentVersion:  m.version,
+			LatestVersion:   "9.9.9",
+			LatestTag:       "v9.9.9",
+			UpdateAvailable: true,
+		},
+		manual: true,
+	})
+	if manualCmd != nil || m.updateApplying {
+		t.Fatalf("expected manual check not to auto-apply, got manualCmd=%v updateApplying=%v", manualCmd != nil, m.updateApplying)
 	}
 
 	// 3. /update is indexed in slash popup.
@@ -1517,5 +1536,139 @@ func TestBannerLogoAnimation(t *testing.T) {
 	}
 	if m.blocks[0].cache == "stale" || m.blocks[0].dirty {
 		t.Fatalf("expected banner block cache to refresh on animTickMsg, got dirty=%v cache=%q", m.blocks[0].dirty, m.blocks[0].cache)
+	}
+}
+
+func TestCurrentLastAgentTextStreamingAndCopy(t *testing.T) {
+	m := newTestModel(t)
+
+	// Direct assignment fallback still works.
+	m.lastAgentText = "fallback text"
+	if got := m.currentLastAgentText(); got != "fallback text" {
+		t.Fatalf("currentLastAgentText = %q, want fallback text", got)
+	}
+
+	// Streaming deltas populate currentLastAgentText before finalizeText.
+	m.handleEngine(orchestrator.AgentStartMsg{Role: "coder", Model: "m1"})
+	m.handleEngine(orchestrator.AgentEventMsg{Ev: runner.Event{Kind: runner.KindText, Text: "1. **Goal:** Choose?\n   *Default: Option A*\n"}})
+	m.handleEngine(orchestrator.AgentEventMsg{Ev: runner.Event{Kind: runner.KindText, Text: "2. **Scope:** Standard?\n   *Default: Option B*\n"}})
+	if got := m.currentLastAgentText(); got != "1. **Goal:** Choose?\n   *Default: Option A*\n2. **Scope:** Standard?\n   *Default: Option B*\n" {
+		t.Fatalf("streaming currentLastAgentText = %q", got)
+	}
+
+	// AwaitDiscovery reads streaming text accurately.
+	m.handleEngine(orchestrator.AwaitMsg{Mode: orchestrator.AwaitDiscovery, Hint: "pick"})
+	if len(m.discOpts) < 2 {
+		t.Fatalf("discOpts len = %d, want >= 2 (%+v)", len(m.discOpts), m.discOpts)
+	}
+
+	// finalizeText flushes buffer into m.lastAgentText without losing characters.
+	m.finalizeText()
+	if m.lastAgentText != "1. **Goal:** Choose?\n   *Default: Option A*\n2. **Scope:** Standard?\n   *Default: Option B*\n" {
+		t.Fatalf("flushed lastAgentText = %q", m.lastAgentText)
+	}
+	if got := m.currentLastAgentText(); got != m.lastAgentText {
+		t.Fatalf("currentLastAgentText after flush = %q", got)
+	}
+
+	// Multi-step turn: KindText -> KindToolStart -> KindToolEnd -> KindText preserves earlier text.
+	m.handleEngine(orchestrator.AgentStartMsg{Role: "coder", Model: "m1"})
+	m.handleEngine(orchestrator.AgentEventMsg{Ev: runner.Event{Kind: runner.KindText, Text: "Part A. "}})
+	m.handleEngine(orchestrator.AgentEventMsg{Ev: runner.Event{Kind: runner.KindToolStart, StepIndex: 1, Tool: &runner.ToolCall{Name: "read_file"}}})
+	m.handleEngine(orchestrator.AgentEventMsg{Ev: runner.Event{Kind: runner.KindToolEnd, StepIndex: 1, Tool: &runner.ToolCall{Name: "read_file", Output: "ok"}}})
+	m.handleEngine(orchestrator.AgentEventMsg{Ev: runner.Event{Kind: runner.KindText, Text: "Part B."}})
+	if got := m.currentLastAgentText(); got != "Part A. Part B." {
+		t.Fatalf("multi-step streaming currentLastAgentText = %q, want %q", got, "Part A. Part B.")
+	}
+	m.handleEngine(orchestrator.AgentEventMsg{Ev: runner.Event{Kind: runner.KindStepDone}})
+	if m.lastAgentText != "Part A. Part B." || m.currentLastAgentText() != "Part A. Part B." {
+		t.Fatalf("multi-step finalized lastAgentText=%q current=%q", m.lastAgentText, m.currentLastAgentText())
+	}
+	m.handleEngine(orchestrator.AgentEventMsg{Ev: runner.Event{Kind: runner.KindText, Text: " Part C."}})
+	m.handleEngine(orchestrator.AgentEndMsg{})
+	if m.lastAgentText != "Part A. Part B. Part C." {
+		t.Fatalf("multi-step after AgentEndMsg = %q", m.lastAgentText)
+	}
+}
+
+func TestLayoutHeightsMatchRenderedComponents(t *testing.T) {
+	check := func(t *testing.T, name string, m *Model) {
+		t.Helper()
+		m.layout()
+		if got, want := m.topBarHeight(), lipgloss.Height(m.renderTopBar()); got != want {
+			t.Errorf("%s: topBarHeight=%d, want %d", name, got, want)
+		}
+		wantPlan := 0
+		if ps := m.renderPlanStrip(); ps != "" {
+			wantPlan = lipgloss.Height(ps)
+		}
+		if got := m.planStripHeight(); got != wantPlan {
+			t.Errorf("%s: planStripHeight=%d, want %d", name, got, wantPlan)
+		}
+		wantAgent := 0
+		if as := m.renderAgentStrip(); as != "" {
+			wantAgent = lipgloss.Height(as)
+		}
+		if got := m.agentStripHeight(); got != wantAgent {
+			t.Errorf("%s: agentStripHeight=%d, want %d", name, got, wantAgent)
+		}
+		wantHint := 0
+		if h := m.renderHint(); h != "" {
+			wantHint = lipgloss.Height(h)
+		}
+		if got := m.hintHeight(); got != wantHint {
+			t.Errorf("%s: hintHeight=%d, want %d", name, got, wantHint)
+		}
+		if got, want := m.statusBarHeight(), lipgloss.Height(m.renderStatus()); got != want {
+			t.Errorf("%s: statusBarHeight=%d, want %d", name, got, want)
+		}
+		if got, want := m.inputHeight(), lipgloss.Height(m.renderInput()); got != want {
+			t.Errorf("%s: inputHeight=%d, want %d", name, got, want)
+		}
+	}
+
+	m := newTestModel(t)
+	check(t, "normal", m)
+
+	m.snap.Busy = true
+	m.snap.Phase = orchestrator.PhaseCode
+	m.snap.PlanTotal = 4
+	m.snap.PlanDone = 2
+	m.snap.PlanCurrent = "Step two"
+	m.snap.Agents = []orchestrator.AgentActivity{{Name: "coder", Model: "m1", Status: "running", StartedAt: time.Now()}}
+	m.ta.SetValue("line1\nline2\nline3")
+	check(t, "busy+plan+agent+multiline", m)
+
+	m.setToast("Saved!")
+	check(t, "toast", m)
+
+	m.mode = modeApproval
+	check(t, "approval", m)
+
+	m.mode = modePrompt
+	m.slash.active = true
+	m.slash.matches = []CommandDef{{Name: "help"}}
+	check(t, "slash-popup", m)
+}
+
+func TestVerifyLinesCap(t *testing.T) {
+	m := newTestModel(t)
+	m.handleEngine(orchestrator.VerifyStartMsg{Step: verifier.Step{Name: "test", Cmd: "go test ./..."}})
+	for i := range 2600 {
+		m.handleEngine(orchestrator.VerifyLineMsg{Line: string(rune('a'+i%26)) + "-" + humanInt(i)})
+	}
+	v := m.verify
+	if v == nil {
+		t.Fatal("expected active verify block")
+	}
+	if len(v.lines) > 2048 {
+		t.Fatalf("verify lines during stream = %d, expected <= 2048", len(v.lines))
+	}
+	m.handleEngine(orchestrator.VerifyEndMsg{Result: verifier.StepResult{ExitCode: 0}})
+	if len(v.lines) > 2000 {
+		t.Fatalf("verify lines after end = %d, want <= 2000", len(v.lines))
+	}
+	if got := v.lines[len(v.lines)-1]; got != string(rune('a'+2599%26))+"-"+humanInt(2599) {
+		t.Fatalf("last verify line = %q", got)
 	}
 }

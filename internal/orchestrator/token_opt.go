@@ -83,25 +83,37 @@ func CompressOutput(cmd, raw string) (compressed string, savedBytes int) {
 	if raw == "" {
 		return "", 0
 	}
-	clean := ansiEscapeRe.ReplaceAllString(raw, "")
-	clean = strings.ReplaceAll(clean, "\r\n", "\n")
+	origLen := len(raw)
+	clean := raw
+	if strings.IndexByte(clean, '\x1b') >= 0 {
+		clean = ansiEscapeRe.ReplaceAllString(clean, "")
+	}
 
-	rawLines := strings.Split(clean, "\n")
-	var kept []string
+	var body strings.Builder
 	passCollapsed := 0
 	lastLine := ""
 	dupCount := 0
 	blankRun := 0
+	hasContent := false
+
+	writeLine := func(s string) {
+		if hasContent {
+			body.WriteByte('\n')
+		}
+		body.WriteString(s)
+		hasContent = true
+	}
 
 	flushDup := func() {
 		if dupCount > 0 {
-			kept = append(kept, fmt.Sprintf("  [repeated ×%d]", dupCount+1))
+			writeLine(fmt.Sprintf("  [repeated ×%d]", dupCount+1))
 			dupCount = 0
 		}
 	}
 
 	isTestCmd := looksLikeTestCmd(cmd)
-	for _, ln := range rawLines {
+	for ln := range strings.SplitSeq(clean, "\n") {
+		ln = strings.TrimSuffix(ln, "\r")
 		// Keep only final carriage-return segment (collapses progress bar spam).
 		if idx := strings.LastIndexByte(ln, '\r'); idx >= 0 {
 			ln = ln[idx+1:]
@@ -109,9 +121,9 @@ func CompressOutput(cmd, raw string) (compressed string, savedBytes int) {
 		trimmed := strings.TrimSpace(ln)
 		if trimmed == "" {
 			blankRun++
-			if blankRun <= 1 && len(kept) > 0 {
+			if blankRun <= 1 && hasContent {
 				flushDup()
-				kept = append(kept, "")
+				writeLine("")
 				lastLine = ""
 			}
 			continue
@@ -128,21 +140,26 @@ func CompressOutput(cmd, raw string) (compressed string, savedBytes int) {
 			continue
 		}
 		flushDup()
-		kept = append(kept, ln)
+		writeLine(ln)
 		lastLine = ln
 	}
 	flushDup()
 
-	var b strings.Builder
+	bodyStr := strings.TrimSpace(body.String())
+	var out string
 	if passCollapsed > 0 {
+		var b strings.Builder
+		b.Grow(len(bodyStr) + 64)
 		fmt.Fprintf(&b, "[rtk-compress: %d passing/boilerplate lines collapsed]\n", passCollapsed)
+		b.WriteString(bodyStr)
+		out = strings.TrimSpace(b.String())
+	} else {
+		out = bodyStr
 	}
-	b.WriteString(strings.TrimSpace(strings.Join(kept, "\n")))
-	out := strings.TrimSpace(b.String())
 	if out == "" {
-		out = strings.TrimSpace(clean)
+		out = strings.TrimSpace(strings.ReplaceAll(clean, "\r\n", "\n"))
 	}
-	saved := max(0, len(raw)-len(out))
+	saved := max(0, origLen-len(out))
 	return out, saved
 }
 
@@ -319,16 +336,22 @@ func parseDiffGitPath(header string) string {
 // CompressDiff collapses noisy lockfile, generated/minified, and binary diff
 // blocks into 1-line stubs while keeping all regular source code hunks intact.
 func CompressDiff(raw string) (compressed string, savedBytes int) {
-	if raw == "" {
-		return "", 0
-	}
-	clean := strings.ReplaceAll(raw, "\r\n", "\n")
-	if !strings.Contains(clean, "diff --git ") {
+	if raw == "" || !strings.Contains(raw, "diff --git ") {
 		return raw, 0
 	}
+	origLen := len(raw)
 
-	lines := strings.Split(clean, "\n")
-	var outLines []string
+	var out strings.Builder
+	out.Grow(len(raw))
+	wroteLine := false
+	writeOut := func(s string) {
+		if wroteLine {
+			out.WriteByte('\n')
+		}
+		out.WriteString(s)
+		wroteLine = true
+	}
+
 	var block []string
 	compressedAny := false
 
@@ -338,8 +361,10 @@ func CompressDiff(raw string) (compressed string, savedBytes int) {
 		}
 		header := block[0]
 		if !strings.HasPrefix(header, "diff --git ") {
-			outLines = append(outLines, block...)
-			block = nil
+			for _, ln := range block {
+				writeOut(ln)
+			}
+			block = block[:0]
 			return
 		}
 		filePath := parseDiffGitPath(header)
@@ -353,7 +378,7 @@ func CompressDiff(raw string) (compressed string, savedBytes int) {
 		if isBinary || isLockOrGeneratedPath(filePath) {
 			compressedAny = true
 			if isBinary {
-				outLines = append(outLines, fmt.Sprintf("[diff-compressed: %s (binary file omitted)]", filePath))
+				writeOut(fmt.Sprintf("[diff-compressed: %s (binary file omitted)]", filePath))
 			} else {
 				adds, dels := 0, 0
 				for _, ln := range block[1:] {
@@ -363,15 +388,18 @@ func CompressDiff(raw string) (compressed string, savedBytes int) {
 						dels++
 					}
 				}
-				outLines = append(outLines, fmt.Sprintf("[diff-compressed: %s (+%d/-%d lines, lockfile/generated omitted)]", filePath, adds, dels))
+				writeOut(fmt.Sprintf("[diff-compressed: %s (+%d/-%d lines, lockfile/generated omitted)]", filePath, adds, dels))
 			}
 		} else {
-			outLines = append(outLines, block...)
+			for _, ln := range block {
+				writeOut(ln)
+			}
 		}
-		block = nil
+		block = block[:0]
 	}
 
-	for _, ln := range lines {
+	for ln := range strings.SplitSeq(raw, "\n") {
+		ln = strings.TrimSuffix(ln, "\r")
 		if strings.HasPrefix(ln, "diff --git ") {
 			flushBlock()
 		}
@@ -382,9 +410,9 @@ func CompressDiff(raw string) (compressed string, savedBytes int) {
 	if !compressedAny {
 		return raw, 0
 	}
-	out := strings.Join(outLines, "\n")
-	saved := max(0, len(raw)-len(out))
-	return out, saved
+	res := out.String()
+	saved := max(0, origLen-len(res))
+	return res, saved
 }
 
 func (e *Engine) compressDiffIfEnabled(raw string) string {

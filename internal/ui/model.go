@@ -111,6 +111,7 @@ type Model struct {
 
 	expandTools   bool
 	lastAgentText string
+	lastAgentBuf  strings.Builder
 	discOpts      []pickItem
 	discCursor    int
 
@@ -134,6 +135,20 @@ type Model struct {
 	updateAvailable string
 	updateApplying  bool
 	updateDeps      *updater.Deps
+}
+
+func (m *Model) currentLastAgentText() string {
+	if m.lastAgentBuf.Len() > 0 {
+		return m.lastAgentBuf.String()
+	}
+	return m.lastAgentText
+}
+
+func (m *Model) flushLastAgentText() {
+	if m.lastAgentBuf.Len() > 0 {
+		m.lastAgentText = m.lastAgentBuf.String()
+		m.lastAgentBuf.Reset()
+	}
 }
 
 // New builds the TUI model. mdStyle is "dark" or "light".
@@ -342,7 +357,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, animTick())
 
 	case updateCheckMsg:
-		m.handleUpdateCheck(msg)
+		if cmd := m.handleUpdateCheck(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 
 	case updateApplyMsg:
 		m.handleUpdateApply(msg)

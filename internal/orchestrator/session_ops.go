@@ -269,6 +269,9 @@ func (e *Engine) ReloadPlanFromDisk() bool {
 		return false
 	}
 	goal, spec, plan := s.ReadDoc("GOAL.md"), s.ReadDoc("SPEC.md"), s.ReadDoc("PLAN.md")
+	e.mu.Lock()
+	e.planCache.valid = false
+	e.mu.Unlock()
 	s.AppendTimeline("PLAN reloaded after external editor (%d bytes)", len(plan))
 	e.emit(DocsMsg{Goal: goal, Spec: spec, Plan: plan})
 	e.emitStatus()

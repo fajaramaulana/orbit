@@ -49,25 +49,33 @@ func (m *Model) cmdUpdate(rest string) tea.Cmd {
 	return m.applyUpdateCmd(arg)
 }
 
-func (m *Model) handleUpdateCheck(msg updateCheckMsg) {
+func (m *Model) handleUpdateCheck(msg updateCheckMsg) tea.Cmd {
 	if msg.err != nil {
 		if msg.manual {
 			m.addInfo(orchestrator.LWarn, "⚠ Update check failed: "+msg.err.Error())
 		}
-		return
+		return nil
 	}
 	if msg.res.UpdateAvailable {
 		m.updateAvailable = msg.res.LatestTag
-		m.setToastFor(fmt.Sprintf("⬆ orbit %s available — run /update or `orbit update`", msg.res.LatestTag), 6*time.Second)
 		if msg.manual {
+			m.setToastFor(fmt.Sprintf("⬆ orbit %s available — run /update or `orbit update`", msg.res.LatestTag), 6*time.Second)
 			m.addInfo(orchestrator.LInfo, fmt.Sprintf("⬆ New version %s available (current v%s). Run /update to install.", msg.res.LatestTag, msg.res.CurrentVersion))
+			return nil
 		}
-		return
+		if !m.updateApplying {
+			m.updateApplying = true
+			m.setToastFor(fmt.Sprintf("⬆ Auto-updating orbit to %s…", msg.res.LatestTag), 6*time.Second)
+			m.addInfo(orchestrator.LDim, fmt.Sprintf("⏳ Auto-updating orbit v%s -> %s…", msg.res.CurrentVersion, msg.res.LatestTag))
+			return m.applyUpdateCmd("")
+		}
+		return nil
 	}
 	m.updateAvailable = ""
 	if msg.manual {
 		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ orbit v%s is up to date (latest %s).", msg.res.CurrentVersion, msg.res.LatestTag))
 	}
+	return nil
 }
 
 func (m *Model) handleUpdateApply(msg updateApplyMsg) {

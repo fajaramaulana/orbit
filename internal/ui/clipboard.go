@@ -257,7 +257,7 @@ func (m *Model) copyTextToClipboard(text string) {
 }
 
 func (m *Model) copyLastResponse(arg string) {
-	text, kind := ExtractCopyTarget(m.lastAgentText, arg)
+	text, kind := ExtractCopyTarget(m.currentLastAgentText(), arg)
 	if text == "" {
 		m.addInfo(orchestrator.LWarn, "No AI response to copy yet.")
 		return

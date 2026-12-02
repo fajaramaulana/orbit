@@ -29,10 +29,11 @@ const (
 )
 
 type block struct {
-	kind  blockKind
-	text  string
-	level orchestrator.Level
-	final bool
+	kind    blockKind
+	text    string
+	textBuf strings.Builder
+	level   orchestrator.Level
+	final   bool
 
 	cache  string
 	cacheW int
@@ -54,6 +55,17 @@ func (b *block) running() bool {
 
 func (b *block) invalidate() { b.dirty = true }
 
+func (b *block) appendText(s string) {
+	b.textBuf.WriteString(s)
+}
+
+func (b *block) bodyText() string {
+	if b.textBuf.Len() > 0 {
+		return b.textBuf.String()
+	}
+	return b.text
+}
+
 // render returns the block's rendered string for width w.
 func (b *block) render(m *Model, w int) string {
 	if !b.dirty && b.cacheW == w && b.cache != "" && !b.running() && (b.kind != bkStream || b.final) {
@@ -66,10 +78,11 @@ func (b *block) render(m *Model, w int) string {
 	case bkMarkdown:
 		out = m.renderMarkdown(b.text, w)
 	case bkStream:
+		body := b.bodyText()
 		if b.final {
-			out = m.renderMarkdown(b.text, w)
+			out = m.renderMarkdown(body, w)
 		} else {
-			out = lipgloss.NewStyle().Width(max(1, w-2)).PaddingLeft(2).Render(strings.TrimRight(b.text, "\n")) + sDim.Render(" ▍")
+			out = lipgloss.NewStyle().Width(max(1, w-2)).PaddingLeft(2).Render(strings.TrimRight(body, "\n")) + sDim.Render(" ▍")
 		}
 	case bkTool:
 		out = renderTool(m, b, w)

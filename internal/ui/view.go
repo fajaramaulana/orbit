@@ -40,11 +40,7 @@ func (m *Model) View() string {
 }
 
 func (m *Model) viewportTopY() int {
-	y := lipgloss.Height(m.renderTopBar())
-	if ps := m.renderPlanStrip(); ps != "" {
-		y += lipgloss.Height(ps)
-	}
-	return y
+	return m.topBarHeight() + m.planStripHeight()
 }
 
 // layout recomputes component sizes after every update.
@@ -55,16 +51,8 @@ func (m *Model) layout() {
 	m.ta.SetWidth(max(10, m.width-6))
 	lines := m.ta.LineCount()
 	m.ta.SetHeight(clamp(lines, 1, 6))
-	used := lipgloss.Height(m.renderTopBar()) + lipgloss.Height(m.renderInput()) + lipgloss.Height(m.renderStatus())
-	if ps := m.renderPlanStrip(); ps != "" {
-		used += lipgloss.Height(ps)
-	}
-	if as := m.renderAgentStrip(); as != "" {
-		used += lipgloss.Height(as)
-	}
-	if h := m.renderHint(); h != "" {
-		used += lipgloss.Height(h)
-	}
+	used := m.topBarHeight() + m.inputHeight() + m.statusBarHeight() +
+		m.planStripHeight() + m.agentStripHeight() + m.hintHeight()
 	vh := max(3, m.height-used)
 	for i := range m.vps {
 		if m.vps[i].Width != m.width || m.vps[i].Height != vh {
@@ -78,6 +66,62 @@ func (m *Model) layout() {
 			}
 		}
 	}
+}
+
+func (m *Model) topBarHeight() int {
+	return 2
+}
+
+func (m *Model) planStripHeight() int {
+	s := m.snap
+	if s.PlanTotal <= 0 {
+		return 0
+	}
+	if s.Phase != orchestrator.PhaseCode && s.Phase != orchestrator.PhaseVerify && s.Phase != orchestrator.PhaseReview {
+		return 0
+	}
+	return 1
+}
+
+func (m *Model) agentStripHeight() int {
+	n := 0
+	for _, a := range m.snap.Agents {
+		if a.Status == "running" {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *Model) statusBarHeight() int {
+	return 1
+}
+
+func (m *Model) hintHeight() int {
+	if m.toastText != "" && time.Now().Before(m.toastUntil) {
+		return 1
+	}
+	if m.mode == modePrompt && m.hint != "" && !m.slash.active && !m.at.active && !m.histSearch.active && !m.vpSearch.active {
+		return 1
+	}
+	return 0
+}
+
+func (m *Model) inputHeight() int {
+	if m.confirmQuit ||
+		m.mode == modeApproval ||
+		(m.mode == modePicker && m.picker != nil) ||
+		(m.mode == modeGoalWizard && m.goalWiz != nil) ||
+		m.diffConfirmRevert != "" ||
+		m.vpSearch.active ||
+		m.histSearch.active ||
+		m.revertPop.active ||
+		m.slash.active ||
+		m.at.active ||
+		(m.mode == modePrompt && !m.snap.Busy && m.await == orchestrator.AwaitDiscovery && len(m.discOpts) > 0) {
+		return lipgloss.Height(m.renderInput())
+	}
+	return m.ta.Height() + 2
 }
 
 func (m *Model) renderSplash() string {

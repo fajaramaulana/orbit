@@ -29,8 +29,8 @@ var (
 // (or any top-level numbered steps).
 func ParsePlanProgress(planMD string, completedIter int) PlanProgress {
 	var p PlanProgress
-	lines := strings.Split(strings.ReplaceAll(planMD, "\r\n", "\n"), "\n")
-	for _, ln := range lines {
+	for ln := range strings.SplitSeq(planMD, "\n") {
+		ln = strings.TrimSuffix(ln, "\r")
 		if m := planCheckboxRe.FindStringSubmatch(ln); m != nil {
 			p.Total++
 			if strings.EqualFold(m[1], "x") {
@@ -49,7 +49,8 @@ func ParsePlanProgress(planMD string, completedIter int) PlanProgress {
 	lowPlan := strings.ToLower(planMD)
 	hasStepsSection := strings.Contains(lowPlan, "implementation steps") || strings.Contains(lowPlan, "langkah implementasi")
 	var steps []string
-	for _, ln := range lines {
+	for ln := range strings.SplitSeq(planMD, "\n") {
+		ln = strings.TrimSuffix(ln, "\r")
 		trim := strings.TrimSpace(ln)
 		if strings.HasPrefix(trim, "## ") {
 			lowTrim := strings.ToLower(trim)

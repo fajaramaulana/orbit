@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -398,8 +399,10 @@ func (a *runAccumulator) emit(e Event) {
 		}
 	case KindStderr:
 		a.stderrQ = append(a.stderrQ, e.Text)
-		if len(a.stderrQ) > 200 {
-			a.stderrQ = a.stderrQ[len(a.stderrQ)-200:]
+		if len(a.stderrQ) >= 256 {
+			copy(a.stderrQ, a.stderrQ[len(a.stderrQ)-200:])
+			clear(a.stderrQ[200:])
+			a.stderrQ = a.stderrQ[:200]
 		}
 	}
 	if a.res.ConversationID == "" && e.ConversationID != "" {
@@ -414,6 +417,11 @@ func (a *runAccumulator) finish(model string, start time.Time, canceled bool, wa
 	a.res.Model = model
 	a.res.Duration = time.Since(start)
 	a.res.Canceled = canceled
+	if len(a.stderrQ) > 200 {
+		copy(a.stderrQ, a.stderrQ[len(a.stderrQ)-200:])
+		clear(a.stderrQ[200:])
+		a.stderrQ = a.stderrQ[:200]
+	}
 	a.res.Stderr = a.stderrQ
 	if a.res.Response == "" {
 		a.res.Response = a.text.String()
@@ -439,8 +447,21 @@ func KillGroup(pgid int, sig syscall.Signal) {
 
 func readLines(r io.Reader, fn func([]byte)) {
 	br := bufio.NewReaderSize(r, 256*1024)
+	var spill bytes.Buffer
 	for {
-		line, err := br.ReadBytes('\n')
+		frag, err := br.ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			spill.Write(frag)
+			continue
+		}
+		var line []byte
+		if spill.Len() > 0 {
+			spill.Write(frag)
+			line = spill.Bytes()
+			spill.Reset()
+		} else {
+			line = frag
+		}
 		if len(line) > 0 {
 			fn(line)
 		}
