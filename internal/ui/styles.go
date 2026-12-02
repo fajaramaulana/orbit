@@ -29,7 +29,6 @@ var (
 	cText     = lipgloss.AdaptiveColor{Light: "#111827", Dark: "#C0CAF5"} // crisp foreground
 	cPillText = lipgloss.Color("#15161E")
 
-	sLogo        = lipgloss.NewStyle().Bold(true).Foreground(cBlue)
 	sBar         = lipgloss.NewStyle().Background(cBarBg).Foreground(cText)
 	sBarDim      = lipgloss.NewStyle().Background(cBarBg).Foreground(cDim)
 	sBarSep      = lipgloss.NewStyle().Background(cBarBg).Foreground(cFaint)
