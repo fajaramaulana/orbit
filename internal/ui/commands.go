@@ -103,6 +103,8 @@ func (m *Model) runCommand(text string) tea.Cmd {
 			m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Reloaded config, repo conventions, and %d custom commands.", n))
 		}
 		return nil
+	case "/update":
+		return m.cmdUpdate(rest)
 	case "/done":
 		m.addUser("/done")
 		report(m.eng.FinishDiscovery())
@@ -811,7 +813,7 @@ func (m *Model) showHelp() {
 	b.WriteString("\n**Modes (`Shift+Tab`):** `LOOP` (full 5 phases) · `DIRECT` (quick edits) · `ASK` (read-only Q&A).\n\n" +
 		"**Inline shell:** `!cmd` (output attached to next prompt) · `!!cmd` (local output only).\n\n" +
 		"**Shortcuts:** `F5` retry · `Alt+C` copy · `Alt+M` mouse toggle · `Ctrl+R` history search · `Ctrl+G` `$EDITOR` · `Ctrl+V` paste image/text · `Alt+S` immediate steer · `Ctrl+O` expand/collapse tool · `Ctrl+C` stop/quit.\n\n" +
-		"Orbit **never** runs `git commit`/`git push`.")
+		"**Git policy:** `LOOP`/`ASK` never run `git commit`/`git push`; `DIRECT` and `/quick` allow git operations except deleting branches or repositories.")
 	m.add(&block{kind: bkMarkdown, text: b.String(), final: true})
 	m.refreshStream(true)
 }

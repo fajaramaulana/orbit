@@ -69,6 +69,7 @@ var builtinCommands = []CommandDef{
 	{Name: "/commands", Description: "List all built-in and custom commands", Category: "System"},
 	{Name: "/config", Description: "Show global config.toml location & summary", Category: "System"},
 	{Name: "/reload", Description: "Reload config.toml, repo conventions & custom commands", Category: "System"},
+	{Name: "/update", Args: "[check|version]", Description: "Check for or install the latest orbit release", Category: "System"},
 	{Name: "/status", Description: "Show session runtime status & herdr status file", Category: "System"},
 	{Name: "/stats", Description: "Show token, call & duration telemetry by role/model + RTK/Caveman savings", Category: "System"},
 	{Name: "/hotkeys", Description: "Show all keyboard shortcuts", Category: "System"},
@@ -209,6 +210,11 @@ func (m *Model) handleSlashPopupKey(k tea.KeyMsg) (tea.Cmd, bool) {
 		m.applySelectedSlash(false)
 		return nil, true
 	case "enter":
+		if len(m.slash.matches) == 0 {
+			m.slash.active = false
+			return nil, true
+		}
+		m.slash.cursor = clamp(m.slash.cursor, 0, len(m.slash.matches)-1)
 		chosen := m.slash.matches[m.slash.cursor]
 		cur := strings.TrimSpace(m.ta.Value())
 		if cur == chosen.Name || !chosen.NeedsArgs {
@@ -228,6 +234,7 @@ func (m *Model) applySelectedSlash(forArgs bool) {
 	if !m.slash.active || len(m.slash.matches) == 0 {
 		return
 	}
+	m.slash.cursor = clamp(m.slash.cursor, 0, len(m.slash.matches)-1)
 	chosen := m.slash.matches[m.slash.cursor]
 	val := chosen.Name
 	if chosen.Args != "" || forArgs {
@@ -243,6 +250,7 @@ func (m *Model) renderSlashPopup(w int) string {
 		return ""
 	}
 	total := len(m.slash.matches)
+	m.slash.cursor = clamp(m.slash.cursor, 0, total-1)
 	start := 0
 	if m.slash.cursor >= slashPopupMaxRows {
 		start = m.slash.cursor - slashPopupMaxRows + 1

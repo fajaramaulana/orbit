@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-02
+
+### Added
+- **Self-Updater (`orbit update` & `/update`):** Added `internal/updater`, `orbit update [--check] [--force] [--version <tag>] [--json]`, and TUI `/update` (`/update check`) with startup background version check, SHA-256 checksum verification, and atomic binary replacement.
+- **TUI & Slash Command Polish:** Added `Ctrl+O` / `/model` picker, `Esc` interrupt/clear improvements, and updated slash popup & status bar styling.
+- **Git-Write Guardrails in Direct/Quick Modes:** Allowed `git commit`/`git push` in `DIRECT`/`QUICK` modes while strictly forbidding branch/repository deletion and keeping `ASK` mode read-only.
+
 ## [0.8.4] - 2026-12-01
 
 ### Fixed

@@ -1752,3 +1752,192 @@ func TestAskAndDirectSessionPersistenceAndResume(t *testing.T) {
 		t.Fatalf("expected resumed ASK turn to reuse conversation conv-ask-persisted, got %q", followUpOpts.Conversation)
 	}
 }
+
+func TestResumeForceClosedEmptyDiscoveryDoesNotPanic(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ORBIT_HOME", home)
+	t.Setenv("ORBIT_CONFIG", filepath.Join(home, "config.toml"))
+	repoDir := t.TempDir()
+
+	cfg := DefaultConfig()
+	cfg.AgyBin = "/usr/bin/true"
+	cfg.HeavyModel = "heavy-m"
+	cfg.FastModel = "fast-m"
+	cfg.HeavyChain = []string{"heavy-m"}
+	cfg.FastChain = []string{"fast-m"}
+
+	e := New(repoDir, cfg)
+	defer e.Shutdown()
+
+	var calls int
+	e.runFunc = func(_ context.Context, opts runner.Options, _ func(runner.Event)) (runner.Result, error) {
+		calls++
+		return runner.Result{
+			ConversationID: "conv-disc-1",
+			Model:          opts.Model,
+			Status:         "SUCCESS",
+			Response:       "STATUS: READY",
+			GotResult:      true,
+			Usage:          &runner.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15},
+		}, nil
+	}
+
+	// 1. Force-closed after NewSession: Phase=DISCOVERY, Discovery=nil, Task="fix bug".
+	s1, err := NewSession(e.Repo(), "fix bug", cfg.MaxIter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Resume(s1.ID); err != nil {
+		t.Fatalf("Resume s1 failed: %v", err)
+	}
+	if !e.WaitIdle(5 * time.Second) {
+		t.Fatal("s1 discovery job did not finish")
+	}
+	if calls != 1 {
+		t.Fatalf("expected 1 interviewer call for s1, got %d", calls)
+	}
+	got1 := e.session()
+	if got1 == nil || len(got1.Discovery) < 2 || got1.Discovery[0].Role != "user" || got1.Discovery[0].Text != "fix bug" {
+		t.Fatalf("expected s1 Discovery[0] seeded from Task, got %+v", got1)
+	}
+
+	// 2. Phase=IDLE + ExecMode=LOOP + Discovery=nil + Task="fix loop".
+	s2, err := NewSession(e.Repo(), "fix loop", cfg.MaxIter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2.Phase = PhaseIdle
+	s2.ExecMode = ModeLoop
+	s2.Discovery = nil
+	if err := s2.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Resume(s2.ID); err != nil {
+		t.Fatalf("Resume s2 failed: %v", err)
+	}
+	if !e.WaitIdle(5 * time.Second) {
+		t.Fatal("s2 discovery job did not finish")
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 interviewer calls after s2, got %d", calls)
+	}
+
+	// 3. Empty Task + Discovery=nil -> AwaitDiscovery without calling interviewer.
+	s3, err := NewSession(e.Repo(), "", cfg.MaxIter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Resume(s3.ID); err != nil {
+		t.Fatalf("Resume s3 failed: %v", err)
+	}
+	if !e.WaitIdle(5 * time.Second) {
+		t.Fatal("s3 did not stay idle")
+	}
+	if calls != 2 {
+		t.Fatalf("expected interviewer not called for empty Task, got calls=%d", calls)
+	}
+	if gotAwait := e.currentAwait(); gotAwait != AwaitDiscovery {
+		t.Fatalf("expected AwaitDiscovery for empty Task, got %v", gotAwait)
+	}
+}
+
+func TestResumeNegativeCompletedIterClamped(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ORBIT_HOME", home)
+	t.Setenv("ORBIT_CONFIG", filepath.Join(home, "config.toml"))
+	repoDir := t.TempDir()
+
+	cfg := DefaultConfig()
+	cfg.AgyBin = "/usr/bin/true"
+	cfg.MaxIter = 4
+	cfg.HeavyModel = "heavy-m"
+	cfg.FastModel = "fast-m"
+	cfg.HeavyChain = []string{"heavy-m"}
+	cfg.FastChain = []string{"fast-m"}
+
+	e := New(repoDir, cfg)
+	defer e.Shutdown()
+	e.runFunc = func(ctx context.Context, _ runner.Options, _ func(runner.Event)) (runner.Result, error) {
+		return runner.Result{}, context.Canceled
+	}
+
+	s, err := NewSession(e.Repo(), "fix bug", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Phase = PhaseCode
+	s.CompletedIter = -2
+	s.MaxIter = 0
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := e.Resume(s.ID); err != nil {
+		t.Fatalf("Resume failed: %v", err)
+	}
+	if !e.WaitIdle(5 * time.Second) {
+		t.Fatal("loop job did not finish")
+	}
+	got := e.session()
+	if got == nil {
+		t.Fatal("expected active session")
+	}
+	if got.CompletedIter != 0 {
+		t.Fatalf("expected CompletedIter clamped to 0, got %d", got.CompletedIter)
+	}
+	if got.MaxIter != cfg.MaxIter {
+		t.Fatalf("expected MaxIter restored to %d, got %d", cfg.MaxIter, got.MaxIter)
+	}
+}
+
+func TestDirectQuickAndAskGitPolicy(t *testing.T) {
+	h := newHarness(t)
+	var seen []string
+	var mu sync.Mutex
+	h.e.runFunc = func(ctx context.Context, opts runner.Options, onEvent func(runner.Event)) (runner.Result, error) {
+		mu.Lock()
+		seen = append(seen, opts.Prompt)
+		mu.Unlock()
+		return h.fake.run(ctx, opts, onEvent)
+	}
+
+	if err := h.e.RunDirectPrompt(ModeDirect, "commit perubahan", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !h.e.WaitIdle(5 * time.Second) {
+		t.Fatal("DIRECT job did not finish")
+	}
+	if err := h.e.Quick("buat branch dan push"); err != nil {
+		t.Fatal(err)
+	}
+	if !h.e.WaitIdle(5 * time.Second) {
+		t.Fatal("Quick job did not finish")
+	}
+	if err := h.e.RunDirectPrompt(ModeAsk, "cek status", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !h.e.WaitIdle(5 * time.Second) {
+		t.Fatal("ASK job did not finish")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 3 {
+		t.Fatalf("expected 3 runner calls, got %d", len(seen))
+	}
+	for i, name := range []string{"DIRECT", "QUICK"} {
+		p := seen[i]
+		if strings.Contains(p, "Do not commit.") {
+			t.Fatalf("%s prompt should not contain 'Do not commit.':\n%s", name, p)
+		}
+		for _, want := range []string{"git commit", "git push", "git branch -d", "git push --delete", "gh repo delete"} {
+			if !strings.Contains(p, want) {
+				t.Fatalf("%s prompt missing %q:\n%s", name, want, p)
+			}
+		}
+	}
+	askPrompt := seen[2]
+	if !strings.Contains(askPrompt, "MODE: ASK (READ-ONLY)") || !strings.Contains(askPrompt, "NEVER run git write operations") {
+		t.Fatalf("ASK prompt missing read-only / git write ban:\n%s", askPrompt)
+	}
+}

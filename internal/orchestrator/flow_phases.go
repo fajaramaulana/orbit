@@ -88,6 +88,22 @@ func (e *Engine) repoContext() string {
 func (e *Engine) interview(ctx context.Context) error {
 	for {
 		s := e.session()
+		if s == nil {
+			return errors.New("no active session")
+		}
+		if len(s.Discovery) == 0 && strings.TrimSpace(s.Task) != "" {
+			expanded := e.ExpandContextMentions(s.Task)
+			e.update(func(s *Session) {
+				if len(s.Discovery) == 0 && strings.TrimSpace(s.Task) != "" {
+					s.Discovery = append(s.Discovery, Message{
+						Role: "user",
+						Text: expanded,
+						At:   time.Now(),
+					})
+				}
+			})
+			s = e.session()
+		}
 		cfg := e.Config()
 		model := cfg.HeavyModel
 		chain := cfg.EffectiveHeavyChain()
@@ -100,7 +116,10 @@ func (e *Engine) interview(ctx context.Context) error {
 		e.setPhase(PhaseDiscovery, "Phase 1 · DISCOVERY — interviewer · "+model)
 		e.update(func(s *Session) { s.Status = StatusDiscovery })
 
-		last := s.Discovery[len(s.Discovery)-1].Text
+		var last string
+		if n := len(s.Discovery); n > 0 {
+			last = s.Discovery[n-1].Text
+		}
 		bashCtx := e.consumeBashContexts()
 		role := prompts.Interviewer
 		if s.Goal != nil && s.Goal.Guided {

@@ -1,8 +1,12 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -13,6 +17,7 @@ import (
 
 	"github.com/fajaramaulana/orbit/internal/orchestrator"
 	"github.com/fajaramaulana/orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/updater"
 )
 
 func TestCleanToSNoForbiddenImports(t *testing.T) {
@@ -309,5 +314,82 @@ func TestStatsCLIEfficiencyJSONAndMarkdown(t *testing.T) {
 	outText := stdout.String()
 	if !strings.Contains(outText, "Efficiency:") || !strings.Contains(outText, orchestrator.EfficiencyIrit) || !strings.Contains(outText, "/100") {
 		t.Fatalf("expected efficiency verdict & score in orbit stats text output:\n%s", outText)
+	}
+}
+
+func TestUpdateCLICheckJSONAndInstall(t *testing.T) {
+	dir := t.TempDir()
+	exePath := filepath.Join(dir, "orbit")
+	if err := os.WriteFile(exePath, []byte("old-cli-bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var tarBuf bytes.Buffer
+	gz := gzip.NewWriter(&tarBuf)
+	tw := tar.NewWriter(gz)
+	payload := []byte("new-cli-bin-v9.9.9")
+	_ = tw.WriteHeader(&tar.Header{Name: "orbit", Mode: 0o755, Size: int64(len(payload))})
+	_, _ = tw.Write(payload)
+	_ = tw.Close()
+	_ = gz.Close()
+	tarBytes := tarBuf.Bytes()
+
+	sum := sha256.Sum256(tarBytes)
+	archiveName := "orbit_9.9.9_linux_amd64.tar.gz"
+	checksums := hex.EncodeToString(sum[:]) + "  " + archiveName + "\n"
+
+	deps := &updater.Deps{
+		GOOS:     "linux",
+		GOARCH:   "amd64",
+		ExecPath: func() (string, error) { return exePath, nil },
+		ResolveLatestURL: func(_ context.Context, _ string) (string, error) {
+			return "https://github.com/fajaramaulana/orbit/releases/tag/v9.9.9", nil
+		},
+		DownloadFile: func(_ context.Context, url, dstPath string) error {
+			if strings.HasSuffix(url, "checksums.txt") {
+				return os.WriteFile(dstPath, []byte(checksums), 0o644)
+			}
+			return os.WriteFile(dstPath, tarBytes, 0o644)
+		},
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := runUpdateWithIO([]string{"check"}, &stdout, &stderr, deps); code != 1 {
+		t.Fatalf("expected unexpected positional arg to fail with code 1, got %d", code)
+	}
+	if !strings.Contains(stderr.String(), "unexpected arguments") {
+		t.Fatalf("expected unexpected arguments error in stderr, got %q", stderr.String())
+	}
+	if got, _ := os.ReadFile(exePath); string(got) != "old-cli-bin" {
+		t.Fatalf("unexpected positional arg should not modify binary: %q", string(got))
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := runUpdateWithIO([]string{"--check", "--json"}, &stdout, &stderr, deps); code != 0 {
+		t.Fatalf("orbit update --check --json failed: code=%d stderr=%s", code, stderr.String())
+	}
+	var chk updater.CheckResult
+	if err := json.Unmarshal(stdout.Bytes(), &chk); err != nil {
+		t.Fatalf("invalid check JSON: %v\n%s", err, stdout.String())
+	}
+	if !chk.UpdateAvailable || chk.LatestTag != "v9.9.9" {
+		t.Fatalf("unexpected check result: %+v", chk)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := runUpdateWithIO([]string{"--json"}, &stdout, &stderr, deps); code != 0 {
+		t.Fatalf("orbit update --json failed: code=%d stderr=%s", code, stderr.String())
+	}
+	var res updater.UpdateResult
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+		t.Fatalf("invalid update JSON: %v\n%s", err, stdout.String())
+	}
+	if res.AlreadyLatest || res.NewTag != "v9.9.9" || res.BinaryPath != exePath {
+		t.Fatalf("unexpected update result: %+v", res)
+	}
+	if got, _ := os.ReadFile(exePath); string(got) != "new-cli-bin-v9.9.9" {
+		t.Fatalf("binary not updated: %q", string(got))
 	}
 }

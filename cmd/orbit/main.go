@@ -15,7 +15,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-var version = "0.8.4"
+var version = "0.9.0"
 
 func main() {
 	if len(os.Args) > 1 {
@@ -28,6 +28,8 @@ func main() {
 			os.Exit(runStatsCLI(os.Args[2:]))
 		case "sessions":
 			os.Exit(runSessionsCLI(os.Args[2:]))
+		case "update":
+			os.Exit(runUpdateCLI(os.Args[2:]))
 		}
 	}
 	var (
@@ -47,7 +49,8 @@ func main() {
 			"  orbit run [flags] [prompt]                headless / CI runner (--output json, stdin pipe)\n"+
 			"  orbit doctor [--json] [-dir <path>]       environment & config diagnostics\n"+
 			"  orbit stats [--json] [-dir <path>]        token & cost telemetry breakdown\n"+
-			"  orbit sessions [--json] [filter query]    cross-repo saved sessions browser\n\nFlags:\n")
+			"  orbit sessions [--json] [filter query]    cross-repo saved sessions browser\n"+
+			"  orbit update [--check] [--force] [--version <tag>] [--json]  check/install latest orbit release\n\nFlags:\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -90,7 +93,12 @@ func main() {
 		mdStyle = "light"
 	}
 
+	initialPrompt := strings.TrimSpace(strings.Join(flag.Args(), " "))
+
 	m := ui.New(eng, version, mdStyle)
+	if *resumeFlag == "" && initialPrompt == "" {
+		m.EnableSplash()
+	}
 	p := tea.NewProgram(
 		m,
 		tea.WithAltScreen(),
@@ -106,7 +114,6 @@ func main() {
 		p.Quit()
 	}()
 
-	initialPrompt := strings.TrimSpace(strings.Join(flag.Args(), " "))
 	if *resumeFlag != "" {
 		if err := eng.Resume(*resumeFlag); err != nil {
 			fmt.Fprintf(os.Stderr, "orbit: %v\n", err)

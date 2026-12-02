@@ -417,6 +417,9 @@ func (e *Engine) Resume(id string) error {
 		return e.startJob("loop", func(ctx context.Context) error {
 			cfg := e.Config()
 			e.update(func(s *Session) {
+				if s.CompletedIter < 0 {
+					s.CompletedIter = 0
+				}
 				if s.CompletedIter >= s.MaxIter {
 					s.MaxIter = s.CompletedIter + cfg.MaxIter
 				}
@@ -453,12 +456,33 @@ func (e *Engine) Resume(id string) error {
 		}
 		fallthrough
 	default: // DISCOVERY / IDLE
-		e.update(func(s *Session) { s.Status = StatusDiscovery; s.Phase = PhaseDiscovery; s.PauseReason = "" })
+		var expandedTask string
+		if len(s.Discovery) == 0 && strings.TrimSpace(s.Task) != "" {
+			expandedTask = e.ExpandContextMentions(s.Task)
+		}
+		e.update(func(s *Session) {
+			s.Status = StatusDiscovery
+			s.Phase = PhaseDiscovery
+			s.PauseReason = ""
+			if len(s.Discovery) == 0 && expandedTask != "" {
+				s.Discovery = append(s.Discovery, Message{
+					Role: "user",
+					Text: expandedTask,
+					At:   time.Now(),
+				})
+			}
+		})
 		e.setPhase(PhaseDiscovery, "")
+		s = e.session()
 		if t := s.Transcript(); t != "" {
 			e.emit(MarkdownMsg{Body: t})
 		}
-		if n := len(s.Discovery); n == 0 || s.Discovery[n-1].Role == "user" {
+		n := len(s.Discovery)
+		if n == 0 {
+			e.awaitMode(AwaitDiscovery, "Enter your task or details, or type /done to generate PLAN.")
+			return nil
+		}
+		if s.Discovery[n-1].Role == "user" {
 			return e.startJob("discovery", e.interview)
 		}
 		e.awaitMode(AwaitDiscovery, "Continue answering, or type /done to generate PLAN.")
