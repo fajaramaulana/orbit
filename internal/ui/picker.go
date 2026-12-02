@@ -25,7 +25,23 @@ type picker struct {
 
 const pickerRows = 8
 
+func (p *picker) clamp() {
+	if len(p.items) == 0 {
+		p.cursor, p.offset = 0, 0
+		return
+	}
+	p.cursor = clamp(p.cursor, 0, len(p.items)-1)
+	if p.cursor < p.offset {
+		p.offset = p.cursor
+	}
+	if p.cursor >= p.offset+pickerRows {
+		p.offset = p.cursor - pickerRows + 1
+	}
+	p.offset = clamp(p.offset, 0, len(p.items)-1)
+}
+
 func (p *picker) handleKey(m *Model, k tea.KeyMsg) tea.Cmd {
+	p.clamp()
 	switch k.String() {
 	case "up", "k", "ctrl+p":
 		if p.cursor > 0 {
@@ -38,7 +54,7 @@ func (p *picker) handleKey(m *Model, k tea.KeyMsg) tea.Cmd {
 	case "home", "g":
 		p.cursor = 0
 	case "end", "G":
-		p.cursor = len(p.items) - 1
+		p.cursor = max(0, len(p.items)-1)
 	case "enter":
 		if len(p.items) == 0 {
 			m.closePicker()
@@ -46,7 +62,10 @@ func (p *picker) handleKey(m *Model, k tea.KeyMsg) tea.Cmd {
 		}
 		it := p.items[p.cursor]
 		m.closePicker()
-		return p.onSelect(m, it)
+		if p.onSelect != nil {
+			return p.onSelect(m, it)
+		}
+		return nil
 	case "d", "delete":
 		if p.onDelete != nil && len(p.items) > 0 {
 			it := p.items[p.cursor]
@@ -56,16 +75,12 @@ func (p *picker) handleKey(m *Model, k tea.KeyMsg) tea.Cmd {
 	case "esc", "q":
 		m.closePicker()
 	}
-	if p.cursor < p.offset {
-		p.offset = p.cursor
-	}
-	if p.cursor >= p.offset+pickerRows {
-		p.offset = p.cursor - pickerRows + 1
-	}
+	p.clamp()
 	return nil
 }
 
 func (p *picker) view(w int) string {
+	p.clamp()
 	var b strings.Builder
 	b.WriteString(sSel.Render(p.title))
 	hint := "   ↑/↓ select · Enter OK · Esc cancel"
@@ -74,21 +89,23 @@ func (p *picker) view(w int) string {
 	}
 	b.WriteString(sDim.Render(hint))
 	b.WriteByte('\n')
-	end := min(len(p.items), p.offset+pickerRows)
-	for i := p.offset; i < end; i++ {
-		it := p.items[i]
-		line := "  " + it.label
-		if it.desc != "" {
-			line += sDim.Render("  " + it.desc)
-		}
-		if i == p.cursor {
-			line = sSel.Render("❯ ") + sSel.Render(it.label)
+	if len(p.items) > 0 {
+		end := min(len(p.items), p.offset+pickerRows)
+		for i := p.offset; i < end; i++ {
+			it := p.items[i]
+			line := "  " + it.label
 			if it.desc != "" {
 				line += sDim.Render("  " + it.desc)
 			}
+			if i == p.cursor {
+				line = sSel.Render("❯ ") + sSel.Render(it.label)
+				if it.desc != "" {
+					line += sDim.Render("  " + it.desc)
+				}
+			}
+			b.WriteString(truncStr(line, max(10, w-4)))
+			b.WriteByte('\n')
 		}
-		b.WriteString(truncStr(line, max(10, w-4)))
-		b.WriteByte('\n')
 	}
 	if len(p.items) > pickerRows {
 		b.WriteString(sFaint.Render(fmt.Sprintf("  %d/%d", p.cursor+1, len(p.items))))
@@ -97,6 +114,10 @@ func (p *picker) view(w int) string {
 }
 
 func (m *Model) openPicker(p *picker) {
+	if p == nil {
+		return
+	}
+	p.clamp()
 	m.picker = p
 	m.setMode(modePicker)
 }

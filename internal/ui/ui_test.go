@@ -1,7 +1,13 @@
 package ui
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,8 +18,10 @@ import (
 	"github.com/fajaramaulana/orbit/internal/orchestrator"
 	"github.com/fajaramaulana/orbit/internal/prompts"
 	"github.com/fajaramaulana/orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/updater"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 func newTestModel(t *testing.T) *Model {
@@ -1149,5 +1157,365 @@ func TestCtrlCQuitConfirmationBackslashNewlineAndScrollIndicator(t *testing.T) {
 	_, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'y'}})
 	if m.confirmQuit || cmd == nil {
 		t.Fatalf("expected 'y' on quit confirmation to return quit cmd")
+	}
+}
+
+func TestSplashscreenLifecycleAndKeySkip(t *testing.T) {
+	// Default newTestModel has showSplash == false for deterministic UI tests.
+	m := newTestModel(t)
+	if m.showSplash {
+		t.Fatal("expected default Model.showSplash == false")
+	}
+
+	// EnableSplash activates splash view with ASCII logo & version.
+	m.EnableSplash()
+	if !m.showSplash {
+		t.Fatal("expected EnableSplash() to set showSplash == true")
+	}
+	v := m.View()
+	if !strings.Contains(v, "v"+m.version) || !strings.Contains(v, "press any key to skip") {
+		t.Fatalf("splash view missing version or skip hint:\n%s", v)
+	}
+
+	// animTickMsg advances animFrame while splash is active.
+	_, cmd := m.Update(animTickMsg(time.Now()))
+	if m.animFrame != 1 || cmd == nil {
+		t.Fatalf("expected animFrame=1 and non-nil tick cmd, got frame=%d cmd=%v", m.animFrame, cmd)
+	}
+
+	// Any key skips splash without leaking into textarea.
+	for _, k := range []tea.KeyMsg{
+		{Type: tea.KeyEnter},
+		{Type: tea.KeySpace},
+		{Type: tea.KeyEsc},
+		{Type: tea.KeyRunes, Runes: []rune{'x'}},
+	} {
+		m.EnableSplash()
+		_, _ = m.Update(k)
+		if m.showSplash {
+			t.Fatalf("expected key %v to dismiss splash", k)
+		}
+		if m.ta.Value() != "" {
+			t.Fatalf("expected skip key %v not to enter textarea, got %q", k, m.ta.Value())
+		}
+	}
+
+	// splashDoneMsg also dismisses splash.
+	m.EnableSplash()
+	_, _ = m.Update(splashDoneMsg{})
+	if m.showSplash {
+		t.Fatal("expected splashDoneMsg to dismiss splash")
+	}
+
+	// Tiny terminal must not panic when rendering splash.
+	m.EnableSplash()
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 16, Height: 4})
+	if tiny := m.View(); !strings.Contains(tiny, "orbit") {
+		t.Fatalf("expected tiny splash to contain orbit, got %q", tiny)
+	}
+}
+
+func TestWaveLogoAnimationAndTopBarWidth(t *testing.T) {
+	m := newTestModel(t)
+	for _, w := range []int{80, 120} {
+		_, _ = m.Update(tea.WindowSizeMsg{Width: w, Height: 30})
+		for f := 0; f < 16; f++ {
+			if got := lipgloss.Width(renderWaveText("◆ orbit", f)); got != 7 {
+				t.Fatalf("frame %d: lipgloss.Width(renderWaveText) = %d, want 7", f, got)
+			}
+			_, cmd := m.Update(animTickMsg(time.Now()))
+			if cmd == nil {
+				t.Fatalf("frame %d: expected non-nil animTick cmd", f)
+			}
+			top := m.renderTopBar()
+			firstLine := strings.SplitN(top, "\n", 2)[0]
+			if lw := lipgloss.Width(firstLine); lw != w {
+				t.Fatalf("width %d frame %d: topBar first line width = %d, want %d", w, f, lw, w)
+			}
+		}
+	}
+	if m.animFrame != 32 {
+		t.Fatalf("expected animFrame=32 after 32 ticks, got %d", m.animFrame)
+	}
+}
+
+func TestAutoUpdateNotificationAndSlashUpdate(t *testing.T) {
+	m := newTestModel(t)
+
+	// 1. Startup check error must be silent (no toast, no badge).
+	_, _ = m.Update(updateCheckMsg{err: errors.New("offline"), manual: false})
+	if m.updateAvailable != "" || m.toastText != "" {
+		t.Fatalf("expected silent failure on background check, got avail=%q toast=%q", m.updateAvailable, m.toastText)
+	}
+
+	// 2. Startup check finding newer version sets badge & toast.
+	_, _ = m.Update(updateCheckMsg{
+		res: updater.CheckResult{
+			CurrentVersion:  m.version,
+			LatestVersion:   "9.9.9",
+			LatestTag:       "v9.9.9",
+			UpdateAvailable: true,
+		},
+		manual: false,
+	})
+	if m.updateAvailable != "v9.9.9" {
+		t.Fatalf("expected updateAvailable=v9.9.9, got %q", m.updateAvailable)
+	}
+	if !strings.Contains(m.toastText, "v9.9.9") {
+		t.Fatalf("expected toast to mention v9.9.9, got %q", m.toastText)
+	}
+	if v := m.View(); !strings.Contains(v, "⬆ v9.9.9 (/update)") {
+		t.Fatalf("expected status bar update badge in View():\n%s", v)
+	}
+
+	// 3. /update is indexed in slash popup.
+	foundUpdateCmd := false
+	for _, c := range m.AllCommands() {
+		if c.Name == "/update" {
+			foundUpdateCmd = true
+			break
+		}
+	}
+	if !foundUpdateCmd {
+		t.Fatal("expected /update in AllCommands()")
+	}
+
+	// 4. /update with mock deps executes update and never returns tea.Quit.
+	dir := t.TempDir()
+	exePath := filepath.Join(dir, "orbit")
+	if err := os.WriteFile(exePath, []byte("old-tui-bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var tarBuf bytes.Buffer
+	gz := gzip.NewWriter(&tarBuf)
+	tw := tar.NewWriter(gz)
+	payload := []byte("new-tui-bin-v9.9.9")
+	_ = tw.WriteHeader(&tar.Header{Name: "orbit", Mode: 0o755, Size: int64(len(payload))})
+	_, _ = tw.Write(payload)
+	_ = tw.Close()
+	_ = gz.Close()
+	tarBytes := tarBuf.Bytes()
+	sum := sha256.Sum256(tarBytes)
+	checksums := hex.EncodeToString(sum[:]) + "  orbit_9.9.9_linux_amd64.tar.gz\n"
+
+	m.updateDeps = &updater.Deps{
+		GOOS:     "linux",
+		GOARCH:   "amd64",
+		ExecPath: func() (string, error) { return exePath, nil },
+		ResolveLatestURL: func(_ context.Context, _ string) (string, error) {
+			return "https://github.com/fajaramaulana/orbit/releases/tag/v9.9.9", nil
+		},
+		DownloadFile: func(_ context.Context, url, dstPath string) error {
+			if strings.HasSuffix(url, "checksums.txt") {
+				return os.WriteFile(dstPath, []byte(checksums), 0o644)
+			}
+			return os.WriteFile(dstPath, tarBytes, 0o644)
+		},
+	}
+
+	cmd := m.runCommand("/update")
+	if cmd == nil {
+		t.Fatal("expected /update to return async update cmd")
+	}
+	msg := cmd()
+	_, applyCmd := m.Update(msg)
+	if applyCmd != nil {
+		// Make sure applyCmd is not tea.Quit
+		if _, isQuit := applyCmd().(tea.QuitMsg); isQuit {
+			t.Fatal("TUI /update must never auto-quit")
+		}
+	}
+	if m.updateApplying || m.updateAvailable != "" {
+		t.Fatalf("expected updateApplying=false and updateAvailable cleared, got applying=%v avail=%q", m.updateApplying, m.updateAvailable)
+	}
+	if got, _ := os.ReadFile(exePath); string(got) != "new-tui-bin-v9.9.9" {
+		t.Fatalf("binary not replaced: %q", string(got))
+	}
+	if strings.HasPrefix(m.toastText, "✓") || strings.Contains(m.renderHint(), "✓ ✓") {
+		t.Fatalf("expected no duplicate checkmark in toast/hint, got toast=%q hint=%q", m.toastText, m.renderHint())
+	}
+}
+
+func TestPickerBoundsAndResumeSelectionDoesNotPanic(t *testing.T) {
+	m := newTestModel(t)
+
+	// (a) Empty picker: end/G, enter, d, view() must not panic.
+	m.openPicker(&picker{title: "Empty"})
+	for _, k := range []tea.KeyMsg{
+		{Type: tea.KeyEnd},
+		{Type: tea.KeyRunes, Runes: []rune{'G'}},
+		{Type: tea.KeyEnter},
+	} {
+		if m.mode == modePicker {
+			_, _ = m.Update(k)
+		}
+	}
+	emptyP := &picker{title: "Empty", onDelete: func(*Model, pickItem) tea.Cmd { return nil }}
+	m.openPicker(emptyP)
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'G'}})
+	if emptyP.cursor != 0 || emptyP.offset != 0 {
+		t.Fatalf("expected empty picker cursor/offset=0, got %d/%d", emptyP.cursor, emptyP.offset)
+	}
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	_ = emptyP.view(80)
+	m.closePicker()
+
+	// (b) Out-of-range negative & over-length cursor/offset: view, enter, d must clamp and not panic.
+	var selected string
+	var deleted string
+	pNeg := &picker{
+		title:  "Neg",
+		items:  []pickItem{{label: "first", value: "v1"}, {label: "second", value: "v2"}},
+		cursor: -5,
+		offset: -3,
+		onSelect: func(_ *Model, it pickItem) tea.Cmd {
+			selected = it.value
+			return nil
+		},
+	}
+	_ = pNeg.view(80)
+	if pNeg.cursor != 0 || pNeg.offset != 0 {
+		t.Fatalf("expected clamped 0/0, got %d/%d", pNeg.cursor, pNeg.offset)
+	}
+	m.openPicker(pNeg)
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if selected != "v1" {
+		t.Fatalf("expected first item selected, got %q", selected)
+	}
+
+	pOver := &picker{
+		title:  "Over",
+		items:  []pickItem{{label: "first", value: "v1"}, {label: "second", value: "v2"}},
+		cursor: 99,
+		offset: 50,
+		onDelete: func(_ *Model, it pickItem) tea.Cmd {
+			deleted = it.value
+			return nil
+		},
+	}
+	m.openPicker(pOver)
+	if pOver.cursor != 1 || pOver.offset != 1 {
+		t.Fatalf("expected clamped cursor/offset 1/1, got %d/%d", pOver.cursor, pOver.offset)
+	}
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	if deleted != "v2" {
+		t.Fatalf("expected second item deleted, got %q", deleted)
+	}
+
+	// (c) modePicker with m.picker == nil must not panic.
+	m.picker = nil
+	m.setMode(modePicker)
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.mode == modePicker {
+		t.Fatal("expected modePicker with nil picker to close")
+	}
+
+	// (d) End-to-end /resume picker on force-closed session (Discovery=nil), press Enter on first item.
+	t.Setenv("ORBIT_HOME", t.TempDir())
+	t.Setenv("ORBIT_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	cfg := orchestrator.DefaultConfig()
+	cfg.AgyBin = "/bin/false"
+	eng := orchestrator.New(t.TempDir(), cfg)
+	t.Cleanup(eng.Shutdown)
+
+	rm := New(eng, "0.2.0-test", "dark")
+	rm.termOut = io.Discard
+	_, _ = rm.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+
+	sess, err := orchestrator.NewSession(rm.eng.Repo(), "force-closed task", rm.eng.Config().MaxIter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = rm.runCommand("/resume")
+	if rm.mode != modePicker || rm.picker == nil || len(rm.picker.items) == 0 {
+		t.Fatalf("expected /resume to open non-empty picker, got mode=%d picker=%v", rm.mode, rm.picker)
+	}
+	if rm.picker.items[0].value != sess.ID {
+		t.Fatalf("expected first resume item %q, got %q", sess.ID, rm.picker.items[0].value)
+	}
+	_, _ = rm.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if rm.tab != tabStream {
+		t.Fatalf("expected tabStream after /resume selection, got %d", rm.tab)
+	}
+	if rm.mode == modePicker {
+		t.Fatal("expected picker closed after Enter")
+	}
+	if !rm.eng.WaitIdle(5 * time.Second) {
+		t.Fatal("resumed interview job did not finish")
+	}
+}
+
+func TestSlashPopupEnterBoundsGuard(t *testing.T) {
+	m := newTestModel(t)
+
+	// Empty matches + Enter must not panic and must close popup.
+	m.slash.active = true
+	m.slash.matches = nil
+	m.slash.cursor = 2
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if m.slash.active {
+		t.Fatal("expected slash popup closed when matches empty")
+	}
+
+	// Out-of-range cursor in renderSlashPopup + Tab must clamp without panic.
+	m.slash.active = true
+	m.slash.matches = []CommandDef{{Name: "/help", Description: "help"}}
+	m.slash.cursor = 99
+	rendered := m.renderSlashPopup(80)
+	if m.slash.cursor != 0 || !strings.Contains(rendered, "/help") {
+		t.Fatalf("expected renderSlashPopup to clamp cursor=0 and render /help, got cursor=%d out=%q", m.slash.cursor, rendered)
+	}
+	m.slash.cursor = 99
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	if m.ta.Value() != "/help" {
+		t.Fatalf("expected /help completed via Tab, got %q", m.ta.Value())
+	}
+}
+
+func TestShowHelpGitPolicy(t *testing.T) {
+	m := newTestModel(t)
+	before := len(m.blocks)
+	m.runCommand("/help")
+	if len(m.blocks) != before+1 {
+		t.Fatalf("expected 1 new block after /help, got %d", len(m.blocks)-before)
+	}
+	got := m.blocks[len(m.blocks)-1]
+	if got.kind != bkMarkdown {
+		t.Fatalf("expected bkMarkdown block, got %v", got.kind)
+	}
+	if strings.Contains(got.text, "Orbit **never** runs `git commit`/`git push`.") {
+		t.Fatalf("help text still contains old global git ban:\n%s", got.text)
+	}
+	for _, want := range []string{"`LOOP`/`ASK`", "`DIRECT`", "`/quick`", "deleting branches or repositories"} {
+		if !strings.Contains(got.text, want) {
+			t.Fatalf("help text missing %q:\n%s", want, got.text)
+		}
+	}
+}
+
+func TestBannerLogoAnimation(t *testing.T) {
+	m := newTestModel(t)
+	_, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	if len(m.blocks) == 0 || m.blocks[0].kind != bkBanner {
+		t.Fatalf("expected initial bkBanner block")
+	}
+
+	// Wide and narrow banners both render expected header text.
+	if wide := m.renderBanner(110); !strings.Contains(wide, "autonomous loop") {
+		t.Fatalf("wide banner missing subtitle:\n%s", wide)
+	}
+	if narrow := m.renderBanner(60); !strings.Contains(narrow, "orbit") || !strings.Contains(narrow, "v"+m.version) {
+		t.Fatalf("narrow banner missing orbit/version:\n%s", narrow)
+	}
+
+	// animTickMsg advances animFrame and refreshes the visible banner block.
+	m.blocks[0].cache = "stale"
+	m.blocks[0].dirty = false
+	_, _ = m.Update(animTickMsg(time.Now()))
+	if m.animFrame != 1 {
+		t.Fatalf("expected animFrame=1, got %d", m.animFrame)
+	}
+	if m.blocks[0].cache == "stale" || m.blocks[0].dirty {
+		t.Fatalf("expected banner block cache to refresh on animTickMsg, got dirty=%v cache=%q", m.blocks[0].dirty, m.blocks[0].cache)
 	}
 }

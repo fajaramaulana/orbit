@@ -9,6 +9,7 @@ import (
 
 	"github.com/fajaramaulana/orbit/internal/orchestrator"
 	"github.com/fajaramaulana/orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/updater"
 
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/spinner"
@@ -41,6 +42,8 @@ type (
 	engineMsg         struct{ m orchestrator.Msg }
 	engineDone        struct{}
 	tickMsg           time.Time
+	animTickMsg       time.Time
+	splashDoneMsg     struct{}
 	dragScrollTickMsg struct{}
 	diffMsg           struct {
 		diff, stat string
@@ -49,6 +52,15 @@ type (
 	modelsMsg struct {
 		models [][2]string
 		err    error
+	}
+	updateCheckMsg struct {
+		res    updater.CheckResult
+		err    error
+		manual bool
+	}
+	updateApplyMsg struct {
+		res updater.UpdateResult
+		err error
 	}
 )
 
@@ -106,17 +118,22 @@ type Model struct {
 	md      *glamour.TermRenderer
 	mdW     int
 
-	history       []string
-	histIdx       int
-	historyPath   string
-	lastTick      time.Time
-	lastState     string
-	termOut       io.Writer
-	mouseDisabled bool
-	sel           textSelection
-	confirmQuit   bool
-	toastText     string
-	toastUntil    time.Time
+	history         []string
+	histIdx         int
+	historyPath     string
+	lastTick        time.Time
+	lastState       string
+	termOut         io.Writer
+	mouseDisabled   bool
+	sel             textSelection
+	confirmQuit     bool
+	toastText       string
+	toastUntil      time.Time
+	showSplash      bool
+	animFrame       int
+	updateAvailable string
+	updateApplying  bool
+	updateDeps      *updater.Deps
 }
 
 // New builds the TUI model. mdStyle is "dark" or "light".
@@ -179,14 +196,41 @@ func tick() tea.Cmd {
 	return tea.Tick(time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
 
+func animTick() tea.Cmd {
+	return tea.Tick(100*time.Millisecond, func(t time.Time) tea.Msg { return animTickMsg(t) })
+}
+
+func splashDoneTick() tea.Cmd {
+	return tea.Tick(1200*time.Millisecond, func(time.Time) tea.Msg { return splashDoneMsg{} })
+}
+
 func dragScrollTick() tea.Cmd {
 	return tea.Tick(60*time.Millisecond, func(time.Time) tea.Msg { return dragScrollTickMsg{} })
+}
+
+// EnableSplash enables the startup splashscreen (used when launching
+// interactive TUI without an initial prompt or --resume).
+func (m *Model) EnableSplash() {
+	m.showSplash = true
 }
 
 // Init implements tea.Model.
 func (m *Model) Init() tea.Cmd {
 	title := FormatTerminalTitle(m.snap, m.repo)
-	return tea.Batch(textarea.Blink, m.spin.Tick, waitEngine(m.eng.Events()), tick(), tea.SetWindowTitle(title), m.loadRepoFiles())
+	cmds := []tea.Cmd{
+		textarea.Blink,
+		m.spin.Tick,
+		waitEngine(m.eng.Events()),
+		tick(),
+		animTick(),
+		tea.SetWindowTitle(title),
+		m.loadRepoFiles(),
+		m.checkUpdateCmd(false),
+	}
+	if m.showSplash {
+		cmds = append(cmds, splashDoneTick())
+	}
+	return tea.Batch(cmds...)
 }
 
 // Update implements tea.Model.
@@ -203,12 +247,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refreshDiffView()
 
 	case tea.MouseMsg:
+		if m.showSplash {
+			break
+		}
 		cmds = append(cmds, m.handleMouse(msg))
 
 	case dragScrollTickMsg:
 		cmds = append(cmds, m.handleDragScrollTick())
 
 	case tea.KeyMsg:
+		if m.showSplash {
+			m.showSplash = false
+			break
+		}
 		if msg.Paste && (m.mode == modePrompt || m.mode == modeRevise || m.goalWizardWantsText()) {
 			m.insertPastedText(string(msg.Runes))
 		} else if c, handled := m.handleKey(msg); handled {
@@ -278,6 +329,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case editorFinishedMsg:
 		m.handleEditorFinished(msg)
+
+	case splashDoneMsg:
+		m.showSplash = false
+
+	case animTickMsg:
+		m.animFrame++
+		if m.tab == tabStream && !m.showSplash && !m.sel.active && len(m.blocks) > 0 && m.blocks[0].kind == bkBanner && m.vps[tabStream].YOffset < 25 {
+			m.blocks[0].invalidate()
+			m.refreshStream(false)
+		}
+		cmds = append(cmds, animTick())
+
+	case updateCheckMsg:
+		m.handleUpdateCheck(msg)
+
+	case updateApplyMsg:
+		m.handleUpdateApply(msg)
 	}
 
 	m.layout()
@@ -525,6 +593,10 @@ func (m *Model) handleAtPopupKey(k tea.KeyMsg) (tea.Cmd, bool) {
 func (m *Model) handleSubModeKey(k tea.KeyMsg) (tea.Cmd, bool) {
 	switch m.mode {
 	case modePicker:
+		if m.picker == nil {
+			m.closePicker()
+			return nil, true
+		}
 		return m.picker.handleKey(m, k), true
 	case modeGoalWizard:
 		return m.handleGoalWizardKey(k)
@@ -696,8 +768,12 @@ func (m *Model) recordPromptHistory(s string) {
 }
 
 func (m *Model) setToast(msg string) {
+	m.setToastFor(msg, 3*time.Second)
+}
+
+func (m *Model) setToastFor(msg string, d time.Duration) {
 	m.toastText = msg
-	m.toastUntil = time.Now().Add(3 * time.Second)
+	m.toastUntil = time.Now().Add(d)
 }
 
 func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {

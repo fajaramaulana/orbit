@@ -97,7 +97,7 @@ func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) er
 		model := cfg.FastModel
 		chain := cfg.EffectiveFastChain()
 		title := "⚡ DIRECT · " + model
-		modeInstr := "# MODE: DIRECT (Direct edit with session context)\nComplete the user's request directly in this repository. Do not commit."
+		modeInstr := "# MODE: DIRECT (Direct edit with session context)\nComplete the user's request directly in this repository. You may run `git commit`, `git push`, and other git operations when requested, but NEVER delete branches (`git branch -d`, `git branch -D`, `git push --delete`, `git push <remote> :<branch>`) or delete the repository (`gh repo delete`, removing `.git`/repo)."
 		if mode == ModeAsk {
 			agyMode = cfg.ReadOnlyMode
 			if cfg.EconomyMode {
@@ -108,7 +108,7 @@ func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) er
 				chain = cfg.EffectiveHeavyChain()
 			}
 			title = "🔍 ASK (read-only) · " + model
-			modeInstr = "# MODE: ASK (READ-ONLY)\nYou may only read/inspect the codebase and answer the user's question. NEVER create, modify, or delete any file."
+			modeInstr = "# MODE: ASK (READ-ONLY)\nYou may only read/inspect the codebase and answer the user's question. NEVER create, modify, or delete any file, and NEVER run git write operations."
 		}
 		if modelOverride != "" {
 			model = modelOverride

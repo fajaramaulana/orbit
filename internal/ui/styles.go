@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"strings"
+
 	"github.com/charmbracelet/lipgloss"
 	"github.com/muesli/reflow/truncate"
 )
@@ -52,4 +54,60 @@ var (
 	sPicker      = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(cBlue).Padding(0, 1)
 	sWelcomeCard = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(cFaint).Padding(0, 1)
 	sSel         = lipgloss.NewStyle().Foreground(cAccent2).Bold(true)
+
+	waveStyles = []lipgloss.Style{
+		lipgloss.NewStyle().Bold(true).Foreground(cBlue),
+		lipgloss.NewStyle().Bold(true).Foreground(cAccent),
+		lipgloss.NewStyle().Bold(true).Foreground(cAccent2),
+		lipgloss.NewStyle().Bold(true).Foreground(cGreen),
+	}
+
+	orbitLogoLines = []string{
+		"              _     _ _   ",
+		"   ___  _ __ | |__ (_) |_ ",
+		"  / _ \\| '__|| '_ \\| | __|",
+		" | (_) | |   | |_) | | |_ ",
+		"  \\___/|_|   |_.__/|_|\\__|",
+	}
 )
+
+// renderWaveText renders text with a per-rune shifting wave across waveStyles.
+// Because waveStyles only set Bold and Foreground, lipgloss.Width(renderWaveText(s, f)) == lipgloss.Width(s).
+func renderWaveText(text string, frame int) string {
+	if len(waveStyles) == 0 || text == "" {
+		return text
+	}
+	var b strings.Builder
+	n := len(waveStyles)
+	i := 0
+	for _, r := range text {
+		if r == ' ' || r == '\t' {
+			b.WriteRune(r)
+		} else {
+			idx := ((i+frame)%n + n) % n
+			b.WriteString(waveStyles[idx].Render(string(r)))
+		}
+		i++
+	}
+	return b.String()
+}
+
+// renderWaveASCIILine renders one row of the ASCII logo with a diagonal color wave.
+func renderWaveASCIILine(line string, row, frame int) string {
+	if len(waveStyles) == 0 || line == "" {
+		return line
+	}
+	var b strings.Builder
+	n := len(waveStyles)
+	col := 0
+	for _, r := range line {
+		if r == ' ' {
+			b.WriteRune(r)
+		} else {
+			idx := ((col/2+row+frame)%n + n) % n
+			b.WriteString(waveStyles[idx].Render(string(r)))
+		}
+		col++
+	}
+	return b.String()
+}

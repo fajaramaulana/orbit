@@ -17,6 +17,9 @@ func (m *Model) View() string {
 	if !m.ready {
 		return "\n  loading orbit…"
 	}
+	if m.showSplash {
+		return m.renderSplash()
+	}
 	parts := []string{m.renderTopBar()}
 	if ps := m.renderPlanStrip(); ps != "" {
 		parts = append(parts, ps)
@@ -77,6 +80,25 @@ func (m *Model) layout() {
 	}
 }
 
+func (m *Model) renderSplash() string {
+	w := max(1, m.width)
+	h := max(1, m.height)
+	var b strings.Builder
+	if w >= 32 && h >= 10 {
+		for i, ln := range orbitLogoLines {
+			b.WriteString(renderWaveASCIILine(ln, i, m.animFrame))
+			b.WriteByte('\n')
+		}
+		b.WriteByte('\n')
+		b.WriteString(renderWaveText("◆ orbit", m.animFrame) + "  " + sBold.Render("v"+m.version))
+		b.WriteByte('\n')
+		b.WriteString(sDim.Render("autonomous coding loop · press any key to skip"))
+	} else {
+		b.WriteString(renderWaveText("◆ orbit", m.animFrame) + " " + sDim.Render("v"+m.version))
+	}
+	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, b.String())
+}
+
 func (m *Model) renderTopBar() string {
 	w := max(1, m.width)
 	var ph []string
@@ -87,7 +109,7 @@ func (m *Model) renderTopBar() string {
 			ph = append(ph, sPhaseOff.Render(string(p)))
 		}
 	}
-	left := " " + sLogo.Render("◆ orbit") + sFaint.Render(" │ ") + strings.Join(ph, sFaint.Render(" · "))
+	left := " " + renderWaveText("◆ orbit", m.animFrame) + sFaint.Render(" │ ") + strings.Join(ph, sFaint.Render(" · "))
 	if m.snap.SessionName != "" {
 		left += sFaint.Render(" · ") + sWarn.Render(truncStr(m.snap.SessionName, 20))
 	}
@@ -272,6 +294,9 @@ func (m *Model) renderStatus() string {
 	}
 	if runningSub > 0 {
 		rightSegs = append(rightSegs, sBar.Foreground(cAccent).Bold(true).Render(fmt.Sprintf("🤖 %d sub", runningSub)))
+	}
+	if m.updateAvailable != "" {
+		rightSegs = append(rightSegs, sBar.Foreground(cGreen).Bold(true).Render(fmt.Sprintf("⬆ %s (/update)", m.updateAvailable)))
 	}
 	if s.PinnedCount > 0 {
 		rightSegs = append(rightSegs, sBar.Foreground(cBlue).Render(fmt.Sprintf("📌%d", s.PinnedCount)))
@@ -507,24 +532,14 @@ func (m *Model) renderBanner(w int) string {
 
 	// Left column: gradient brand logo + runtime environment + resumable sessions.
 	var left strings.Builder
-	logoLines := []struct {
-		text  string
-		color lipgloss.AdaptiveColor
-	}{
-		{"              _     _ _   ", cBlue},
-		{"   ___  _ __ | |__ (_) |_ ", cAccent},
-		{"  / _ \\| '__|| '_ \\| | __|", cAccent2},
-		{" | (_) | |   | |_) | | |_ ", cGreen},
-		{"  \\___/|_|   |_.__/|_|\\__|", cDim},
-	}
 	if w >= 86 {
-		for _, ll := range logoLines {
-			left.WriteString(lipgloss.NewStyle().Bold(true).Foreground(ll.color).Render(ll.text))
+		for i, ll := range orbitLogoLines {
+			left.WriteString(renderWaveASCIILine(ll, i, m.animFrame))
 			left.WriteByte('\n')
 		}
 		fmt.Fprintf(&left, "  %s  %s\n\n", sBold.Render("orbit v"+m.version), sDim.Render("autonomous loop · agy"))
 	} else {
-		fmt.Fprintf(&left, "%s %s\n\n", sLogo.Render("◆ orbit"), sDim.Render("v"+m.version))
+		fmt.Fprintf(&left, "%s %s\n\n", renderWaveText("◆ orbit", m.animFrame), sDim.Render("v"+m.version))
 	}
 
 	kv := func(b *strings.Builder, k, v string) {
