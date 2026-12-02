@@ -1,8 +1,10 @@
 package runner
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -18,8 +20,8 @@ import (
 //	{"event":"result","result":{"conversation_id":"…","status":"SUCCESS",
 //	    "response":"…","duration_seconds":3.5,"num_turns":1,"usage":{…}}}
 //
-// The parser below is deliberately map-based so that unknown fields, missing
-// fields or type drift in future agy versions never break the stream.
+// The parser below uses tolerant envelope structs so that unknown fields,
+// missing fields or type drift in future agy versions never break the stream.
 
 // Kind classifies a parsed event.
 type Kind string
@@ -142,92 +144,113 @@ var failStates = map[string]bool{
 // ParseLine converts one stdout line into zero or more events.
 // It never returns an error: malformed input becomes KindNonJSON.
 func ParseLine(line []byte) []Event {
-	s := strings.TrimSpace(string(line))
-	if s == "" {
+	trimmed := bytes.TrimSpace(line)
+	if len(trimmed) == 0 {
 		return nil
 	}
-	if !strings.HasPrefix(s, "{") {
-		return []Event{{Kind: KindNonJSON, Text: s, Raw: s}}
+	raw := string(trimmed)
+	if trimmed[0] != '{' {
+		return []Event{{Kind: KindNonJSON, Text: raw, Raw: raw}}
 	}
-	var m map[string]any
-	if err := json.Unmarshal([]byte(s), &m); err != nil {
-		return []Event{{Kind: KindNonJSON, Text: s, Raw: s}}
+	var env rawEnvelope
+	if err := json.Unmarshal(trimmed, &env); err != nil {
+		return []Event{{Kind: KindNonJSON, Text: raw, Raw: raw}}
 	}
-	ev := str(m, "event")
+	ev := string(env.Event)
 	if ev == "" {
-		ev = str(m, "type")
+		ev = string(env.Type)
 	}
-	convID := str(m, "conversation_id")
+	convID := string(env.ConversationID)
 
 	switch ev {
 	case "init":
-		if convID == "" {
-			convID = str(obj(m, "init"), "conversation_id")
+		if convID == "" && env.Init.v != nil {
+			convID = string(env.Init.v.ConversationID)
 		}
-		return []Event{{Kind: KindInit, ConversationID: convID, Raw: s}}
+		return []Event{{Kind: KindInit, ConversationID: convID, Raw: raw}}
 
 	case "step_update", "step":
-		su := obj(m, "step_update")
+		su := env.StepUpdate.v
 		if su == nil {
-			su = obj(m, "step")
+			su = env.Step.v
 		}
 		if su == nil {
-			su = m
+			var flat rawStep
+			if err := json.Unmarshal(trimmed, &flat); err == nil {
+				su = &flat
+			}
 		}
-		return parseStep(su, convID, s)
+		if su == nil {
+			return nil
+		}
+		return parseStep(su, convID, raw)
 
 	case "result", "final":
-		r := obj(m, "result")
+		r := env.Result.v
 		if r == nil {
-			r = m
+			var flat rawResult
+			if err := json.Unmarshal(trimmed, &flat); err == nil {
+				r = &flat
+			}
+		}
+		if r == nil {
+			r = &rawResult{}
 		}
 		e := Event{
 			Kind:           KindResult,
-			ConversationID: firstNonEmpty(str(r, "conversation_id"), convID),
-			Status:         str(r, "status"),
-			Response:       str(r, "response"),
-			ErrorText:      firstNonEmpty(errText(r["error"]), str(r, "error_message"), errText(m["error"])),
-			Usage:          usage(r),
-			Duration:       num(r, "duration_seconds"),
-			Raw:            s,
+			ConversationID: firstNonEmpty(string(r.ConversationID), convID),
+			Status:         string(r.Status),
+			Response:       string(r.Response),
+			ErrorText:      firstNonEmpty(rawErrText(r.Error), string(r.ErrorMessage), rawErrText(env.Error)),
+			Usage:          r.Usage.v.toUsage(),
+			Duration:       float64(r.DurationSeconds),
+			Raw:            raw,
 		}
 		return []Event{e}
 
 	case "error":
-		txt := firstNonEmpty(errText(m["error"]), str(m, "message"), s)
-		return []Event{{Kind: KindError, ConversationID: convID, ErrorText: txt, Raw: s}}
+		txt := firstNonEmpty(rawErrText(env.Error), string(env.Message), raw)
+		return []Event{{Kind: KindError, ConversationID: convID, ErrorText: txt, Raw: raw}}
 	}
 
-	if e := errText(m["error"]); e != "" {
-		return []Event{{Kind: KindError, ConversationID: convID, ErrorText: e, Raw: s}}
+	if e := rawErrText(env.Error); e != "" {
+		return []Event{{Kind: KindError, ConversationID: convID, ErrorText: e, Raw: raw}}
 	}
-	return []Event{{Kind: KindUnknown, ConversationID: convID, Raw: s}}
+	return []Event{{Kind: KindUnknown, ConversationID: convID, Raw: raw}}
 }
 
-func parseStep(su map[string]any, convID, raw string) []Event {
+func parseStep(su *rawStep, convID, raw string) []Event {
 	base := Event{
-		ConversationID: firstNonEmpty(str(su, "conversation_id"), convID),
-		StepIndex:      int(num(su, "step_index")),
-		StepType:       str(su, "step_type"),
-		State:          strings.ToUpper(str(su, "state")),
-		Duration:       num(su, "duration_seconds"),
-		Usage:          usage(su),
+		ConversationID: firstNonEmpty(string(su.ConversationID), convID),
+		StepIndex:      int(su.StepIndex),
+		StepType:       string(su.StepType),
+		State:          strings.ToUpper(string(su.State)),
+		Duration:       float64(su.DurationSeconds),
+		Usage:          su.Usage.v.toUsage(),
 		Raw:            raw,
 	}
-	stepErr := firstNonEmpty(errText(su["error"]), str(su, "error_message"))
-	toolName := str(su, "tool_name")
-	ti := obj(su, "tool_info")
+	stepErr := firstNonEmpty(rawErrText(su.Error), string(su.ErrorMessage))
+	toolName := string(su.ToolName)
+	ti := su.ToolInfo.v
 	isTool := base.StepType == "tool" || toolName != "" || ti != nil
 
 	var out []Event
 	if isTool && base.StepType != "agent_response" {
+		var tiName, tiOutput, tiErr string
+		var tiParams map[string]any
+		if ti != nil {
+			tiName = string(ti.Name)
+			tiParams = map[string]any(ti.Parameters)
+			tiOutput = rawAnyText(ti.Output)
+			tiErr = rawErrText(ti.Error)
+		}
 		tc := &ToolCall{
-			Name:     firstNonEmpty(toolName, str(ti, "name"), "tool"),
-			Params:   obj(ti, "parameters"),
-			Output:   anyText(ti["output"]),
+			Name:     firstNonEmpty(toolName, tiName, "tool"),
+			Params:   tiParams,
+			Output:   tiOutput,
 			Duration: base.Duration,
 		}
-		tErr := firstNonEmpty(stepErr, errText(ti["error"]))
+		tErr := firstNonEmpty(stepErr, tiErr)
 		if failStates[base.State] || tErr != "" {
 			tc.Failed = true
 			if tErr != "" && tc.Output == "" {
@@ -246,7 +269,7 @@ func parseStep(su map[string]any, convID, raw string) []Event {
 		return append(out, e)
 	}
 
-	if d := str(su, "text_delta"); d != "" {
+	if d := string(su.TextDelta); d != "" {
 		e := base
 		e.Kind = KindText
 		e.Text = d
@@ -266,98 +289,221 @@ func parseStep(su map[string]any, convID, raw string) []Event {
 	return out
 }
 
-// ---- tolerant accessors -------------------------------------------------
+// ---- tolerant envelope structs ------------------------------------------
 
-func obj(m map[string]any, k string) map[string]any {
-	if m == nil {
+// optObj decodes a JSON object into *T and silently ignores non-object tokens
+// (strings, numbers, arrays, booleans, null) so schema type-drift never breaks
+// event parsing.
+type optObj[T any] struct {
+	v *T
+}
+
+func (o *optObj[T]) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || b[0] != '{' {
+		o.v = nil
 		return nil
 	}
-	if v, ok := m[k].(map[string]any); ok {
-		return v
+	var v T
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
 	}
+	o.v = &v
 	return nil
 }
 
-func str(m map[string]any, k string) string {
-	if m == nil {
-		return ""
+// optMap decodes a JSON object into map[string]any and ignores non-object tokens.
+type optMap map[string]any
+
+func (m *optMap) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || b[0] != '{' {
+		*m = nil
+		return nil
 	}
-	switch v := m[k].(type) {
-	case string:
-		return v
-	case float64:
-		return fmt.Sprintf("%v", v)
-	case bool:
-		return fmt.Sprintf("%v", v)
+	var out map[string]any
+	if err := json.Unmarshal(b, &out); err != nil {
+		return err
 	}
-	return ""
+	*m = out
+	return nil
 }
 
-func num(m map[string]any, k string) float64 {
-	if m == nil {
-		return 0
-	}
-	switch v := m[k].(type) {
-	case float64:
-		return v
-	case string:
-		var f float64
-		_, _ = fmt.Sscanf(v, "%g", &f)
-		return f
-	}
-	return 0
+type rawEnvelope struct {
+	Event          flexString        `json:"event"`
+	Type           flexString        `json:"type"`
+	ConversationID flexString        `json:"conversation_id"`
+	Init           optObj[rawInit]   `json:"init"`
+	StepUpdate     optObj[rawStep]   `json:"step_update"`
+	Step           optObj[rawStep]   `json:"step"`
+	Result         optObj[rawResult] `json:"result"`
+	Error          json.RawMessage   `json:"error"`
+	Message        flexString        `json:"message"`
 }
 
-func usage(m map[string]any) *Usage {
-	u := obj(m, "usage")
+type rawInit struct {
+	ConversationID flexString `json:"conversation_id"`
+}
+
+type rawStep struct {
+	ConversationID  flexString          `json:"conversation_id"`
+	StepIndex       flexFloat           `json:"step_index"`
+	StepType        flexString          `json:"step_type"`
+	State           flexString          `json:"state"`
+	TextDelta       flexString          `json:"text_delta"`
+	ToolName        flexString          `json:"tool_name"`
+	ToolInfo        optObj[rawToolInfo] `json:"tool_info"`
+	DurationSeconds flexFloat           `json:"duration_seconds"`
+	Usage           optObj[rawUsage]    `json:"usage"`
+	Error           json.RawMessage     `json:"error"`
+	ErrorMessage    flexString          `json:"error_message"`
+}
+
+type rawToolInfo struct {
+	Name       flexString      `json:"name"`
+	Parameters optMap          `json:"parameters"`
+	Output     json.RawMessage `json:"output"`
+	Error      json.RawMessage `json:"error"`
+}
+
+type rawResult struct {
+	ConversationID  flexString       `json:"conversation_id"`
+	Status          flexString       `json:"status"`
+	Response        flexString       `json:"response"`
+	DurationSeconds flexFloat        `json:"duration_seconds"`
+	Usage           optObj[rawUsage] `json:"usage"`
+	Error           json.RawMessage  `json:"error"`
+	ErrorMessage    flexString       `json:"error_message"`
+}
+
+type rawUsage struct {
+	InputTokens     flexFloat `json:"input_tokens"`
+	OutputTokens    flexFloat `json:"output_tokens"`
+	ThinkingTokens  flexFloat `json:"thinking_tokens"`
+	CacheReadTokens flexFloat `json:"cache_read_tokens"`
+	TotalTokens     flexFloat `json:"total_tokens"`
+}
+
+func (u *rawUsage) toUsage() *Usage {
 	if u == nil {
 		return nil
 	}
 	return &Usage{
-		InputTokens:     int(num(u, "input_tokens")),
-		OutputTokens:    int(num(u, "output_tokens")),
-		ThinkingTokens:  int(num(u, "thinking_tokens")),
-		CacheReadTokens: int(num(u, "cache_read_tokens")),
-		TotalTokens:     int(num(u, "total_tokens")),
+		InputTokens:     int(u.InputTokens),
+		OutputTokens:    int(u.OutputTokens),
+		ThinkingTokens:  int(u.ThinkingTokens),
+		CacheReadTokens: int(u.CacheReadTokens),
+		TotalTokens:     int(u.TotalTokens),
 	}
 }
 
-func errText(v any) string {
-	switch t := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return t
-	case map[string]any:
-		if s := firstNonEmpty(str(t, "message"), str(t, "error"), str(t, "detail")); s != "" {
-			if c := str(t, "code"); c != "" {
-				return c + ": " + s
+type flexString string
+
+func (f *flexString) UnmarshalJSON(b []byte) error {
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) {
+		*f = ""
+		return nil
+	}
+	switch b[0] {
+	case '"':
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		*f = flexString(s)
+	case 't', 'f':
+		var bv bool
+		if err := json.Unmarshal(b, &bv); err == nil {
+			if bv {
+				*f = "true"
+			} else {
+				*f = "false"
 			}
+		}
+	case '{', '[':
+		*f = ""
+	default:
+		var n float64
+		if err := json.Unmarshal(b, &n); err == nil {
+			*f = flexString(strconv.FormatFloat(n, 'g', -1, 64))
+		}
+	}
+	return nil
+}
+
+type flexFloat float64
+
+func (f *flexFloat) UnmarshalJSON(b []byte) error {
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) {
+		*f = 0
+		return nil
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err == nil {
+			var v float64
+			if _, err := fmt.Sscanf(s, "%g", &v); err == nil {
+				*f = flexFloat(v)
+			}
+		}
+		return nil
+	}
+	var v float64
+	if err := json.Unmarshal(b, &v); err == nil {
+		*f = flexFloat(v)
+	}
+	return nil
+}
+
+func rawErrText(raw json.RawMessage) string {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) {
+		return ""
+	}
+	switch b[0] {
+	case '"':
+		var s string
+		if err := json.Unmarshal(b, &s); err == nil {
 			return s
 		}
-		b, _ := json.Marshal(t)
 		return string(b)
-	case bool:
-		if t {
-			return "error"
+	case '{':
+		var obj struct {
+			Message flexString `json:"message"`
+			Error   flexString `json:"error"`
+			Detail  flexString `json:"detail"`
+			Code    flexString `json:"code"`
 		}
+		if err := json.Unmarshal(b, &obj); err == nil {
+			if s := firstNonEmpty(string(obj.Message), string(obj.Error), string(obj.Detail)); s != "" {
+				if obj.Code != "" {
+					return string(obj.Code) + ": " + s
+				}
+				return s
+			}
+		}
+		return string(b)
+	case 't':
+		return "error"
+	case 'f':
 		return ""
 	default:
-		b, _ := json.Marshal(t)
 		return string(b)
 	}
 }
 
-func anyText(v any) string {
-	switch t := v.(type) {
-	case nil:
+func rawAnyText(raw json.RawMessage) string {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) {
 		return ""
-	case string:
-		return t
-	default:
-		b, _ := json.Marshal(t)
-		return string(b)
 	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err == nil {
+			return s
+		}
+	}
+	return string(b)
 }
 
 func firstNonEmpty(vals ...string) string {

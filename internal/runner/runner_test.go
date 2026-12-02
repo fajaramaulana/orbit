@@ -329,3 +329,114 @@ func TestBuildArgsEffortAndParseMCPList(t *testing.T) {
 		t.Fatal("read_file must not be classified as subagent")
 	}
 }
+
+func TestParseLineEdgeCases(t *testing.T) {
+	// Flat step payload without nested step_update/step object.
+	flatStep := ParseLine([]byte(`{"event":"step","step_index":"3","state":"ACTIVE","step_type":"agent_response","text_delta":"hi"}`))
+	if len(flatStep) != 1 || flatStep[0].Kind != KindText || flatStep[0].StepIndex != 3 || flatStep[0].Text != "hi" {
+		t.Fatalf("flat step = %+v", flatStep)
+	}
+
+	// Flat final result with numeric conversation_id and string duration_seconds.
+	flatRes := ParseLine([]byte(`{"event":"final","conversation_id":123,"status":"OK","response":"done","duration_seconds":"1.5"}`))
+	if len(flatRes) != 1 || flatRes[0].Kind != KindResult || flatRes[0].ConversationID != "123" || flatRes[0].Duration != 1.5 {
+		t.Fatalf("flat result = %+v", flatRes)
+	}
+
+	// Tool info with object output and bool error.
+	toolDrift := ParseLine([]byte(`{"type":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"check","tool_info":{"output":{"ok":true},"error":true}}}`))
+	if len(toolDrift) != 1 || toolDrift[0].Kind != KindToolEnd || !toolDrift[0].Tool.Failed || toolDrift[0].Tool.Output != `{"ok":true}` {
+		t.Fatalf("tool drift = %+v", toolDrift)
+	}
+
+	// Non-object type-drift on nested fields must never regress to KindNonJSON.
+	driftCases := []struct {
+		name  string
+		input string
+		check func(t *testing.T, evs []Event)
+	}{
+		{
+			name:  "non-object usage in result",
+			input: `{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"ok","usage":"n/a"}}`,
+			check: func(t *testing.T, evs []Event) {
+				if len(evs) != 1 || evs[0].Kind != KindResult || evs[0].Response != "ok" || evs[0].Usage != nil {
+					t.Fatalf("got %+v", evs)
+				}
+			},
+		},
+		{
+			name:  "non-object result falls back to flat root",
+			input: `{"event":"result","result":"ok","conversation_id":"c2","status":"SUCCESS","response":"flat"}`,
+			check: func(t *testing.T, evs []Event) {
+				if len(evs) != 1 || evs[0].Kind != KindResult || evs[0].ConversationID != "c2" || evs[0].Response != "flat" {
+					t.Fatalf("got %+v", evs)
+				}
+			},
+		},
+		{
+			name:  "non-object parameters in tool_info",
+			input: `{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":"ls"}}}`,
+			check: func(t *testing.T, evs []Event) {
+				if len(evs) != 1 || evs[0].Kind != KindToolStart || evs[0].Tool == nil || evs[0].Tool.Name != "run_command" || evs[0].Tool.Params != nil {
+					t.Fatalf("got %+v", evs)
+				}
+			},
+		},
+		{
+			name:  "non-object tool_info and usage in step",
+			input: `{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"read_file","tool_info":"bad","usage":42}}`,
+			check: func(t *testing.T, evs []Event) {
+				if len(evs) != 1 || evs[0].Kind != KindToolEnd || evs[0].Tool == nil || evs[0].Tool.Name != "read_file" || evs[0].Usage != nil {
+					t.Fatalf("got %+v", evs)
+				}
+			},
+		},
+		{
+			name:  "non-object init",
+			input: `{"event":"init","conversation_id":"c3","init":123}`,
+			check: func(t *testing.T, evs []Event) {
+				if len(evs) != 1 || evs[0].Kind != KindInit || evs[0].ConversationID != "c3" {
+					t.Fatalf("got %+v", evs)
+				}
+			},
+		},
+		{
+			name:  "non-object step_update falls back to flat root",
+			input: `{"event":"step_update","step_update":["bad"],"step_type":"agent_response","state":"ACTIVE","text_delta":"hey"}`,
+			check: func(t *testing.T, evs []Event) {
+				if len(evs) != 1 || evs[0].Kind != KindText || evs[0].Text != "hey" {
+					t.Fatalf("got %+v", evs)
+				}
+			},
+		},
+	}
+	for _, tc := range driftCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.check(t, ParseLine([]byte(tc.input)))
+		})
+	}
+}
+
+func TestReadLinesLargeAndStderrCap(t *testing.T) {
+	// >256 KiB single line without trailing newline.
+	big := strings.Repeat("a", 300*1024)
+	var got []string
+	readLines(strings.NewReader(big+"\nshort"), func(b []byte) {
+		got = append(got, string(b))
+	})
+	if len(got) != 2 || strings.TrimSuffix(got[0], "\n") != big || got[1] != "short" {
+		t.Fatalf("readLines got %d lines (first len=%d)", len(got), len(got[0]))
+	}
+
+	acc := &runAccumulator{onEvent: func(Event) {}}
+	for i := range 310 {
+		acc.emit(Event{Kind: KindStderr, Text: "line-" + strconv.Itoa(i)})
+	}
+	res := acc.finish("m", time.Now(), false, nil)
+	if len(res.Stderr) != 200 {
+		t.Fatalf("stderr len = %d, want 200", len(res.Stderr))
+	}
+	if res.Stderr[0] != "line-110" || res.Stderr[199] != "line-309" {
+		t.Fatalf("stderr tail = %q .. %q", res.Stderr[0], res.Stderr[199])
+	}
+}

@@ -1941,3 +1941,125 @@ func TestDirectQuickAndAskGitPolicy(t *testing.T) {
 		t.Fatalf("ASK prompt missing read-only / git write ban:\n%s", askPrompt)
 	}
 }
+
+func TestSnapshotPlanCacheInvalidation(t *testing.T) {
+	t.Setenv("ORBIT_HOME", t.TempDir())
+	t.Setenv("ORBIT_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	dir := t.TempDir()
+	cfg := DefaultConfig()
+	e := New(dir, cfg)
+	t.Cleanup(e.Shutdown)
+
+	s, err := NewSession(RepoInfo{Root: dir, Cwd: dir, Name: "cache-test"}, "task", cfg.MaxIter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WriteDoc("PLAN.md", "## Implementation Steps\n1. First\n2. Second\n3. Third\n"); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	e.sess = s
+	e.mu.Unlock()
+
+	snap := e.Snapshot()
+	if snap.PlanDone != 0 || snap.PlanTotal != 3 || snap.PlanCurrent != "First" {
+		t.Fatalf("initial snap = %+v", snap)
+	}
+	// Repeated call uses cache cleanly.
+	snap2 := e.Snapshot()
+	if snap2.PlanDone != 0 || snap2.PlanTotal != 3 || snap2.PlanCurrent != "First" {
+		t.Fatalf("cached snap = %+v", snap2)
+	}
+
+	// Changing CompletedIter invalidates cache.
+	e.mu.Lock()
+	e.sess.CompletedIter = 1
+	e.mu.Unlock()
+	snap3 := e.Snapshot()
+	if snap3.PlanDone != 1 || snap3.PlanCurrent != "Second" {
+		t.Fatalf("after CompletedIter=1 snap = %+v", snap3)
+	}
+
+	// Updating PLAN.md with same-size checkbox toggle within identical mtime tick
+	// must still invalidate cache via Session.WriteDoc write generation counter.
+	if err := s.WriteDoc("PLAN.md", "- [ ] Done A\n- [ ] Next B\n"); err != nil {
+		t.Fatal(err)
+	}
+	planPath := filepath.Join(s.dir, "PLAN.md")
+	fixedTime := time.Now().Add(2 * time.Second).Truncate(time.Second)
+	_ = os.Chtimes(planPath, fixedTime, fixedTime)
+	snap4a := e.Snapshot()
+	if snap4a.PlanDone != 0 || snap4a.PlanTotal != 2 || snap4a.PlanCurrent != "Done A" {
+		t.Fatalf("after first checkbox PLAN.md snap = %+v", snap4a)
+	}
+	if err := s.WriteDoc("PLAN.md", "- [x] Done A\n- [ ] Next B\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(planPath, fixedTime, fixedTime) // force identical mtime and identical size
+	snap4 := e.Snapshot()
+	if snap4.PlanDone != 1 || snap4.PlanTotal != 2 || snap4.PlanCurrent != "Next B" {
+		t.Fatalf("after same-mtime/same-size WriteDoc snap = %+v", snap4)
+	}
+
+	// External same-mtime/same-size edit + ReloadPlanFromDisk also invalidates cache.
+	if err := os.WriteFile(planPath, []byte("- [x] Done A\n- [x] Next B\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(planPath, fixedTime, fixedTime)
+	if !e.ReloadPlanFromDisk() {
+		t.Fatal("expected ReloadPlanFromDisk=true")
+	}
+	snap4b := e.Snapshot()
+	if snap4b.PlanDone != 2 || snap4b.PlanTotal != 2 || snap4b.PlanCurrent != "" {
+		t.Fatalf("after ReloadPlanFromDisk snap = %+v", snap4b)
+	}
+
+	// Removing PLAN.md invalidates cache.
+	if err := os.Remove(planPath); err != nil {
+		t.Fatal(err)
+	}
+	snap5 := e.Snapshot()
+	if snap5.PlanDone != 0 || snap5.PlanTotal != 0 || snap5.PlanCurrent != "" {
+		t.Fatalf("after PLAN.md remove snap = %+v", snap5)
+	}
+}
+
+func TestCompressOutputAndDiffParity(t *testing.T) {
+	// CompressOutput: ANSI + CRLF + passing noise + duplicate lines + failure kept.
+	rawOut := "\x1b[32m=== RUN   TestA\x1b[0m\r\n--- PASS: TestA (0.00s)\r\nok  \tpkg/a\t0.01s\r\nerror line\r\nerror line\r\nFAIL: TestB\r\n"
+	comp, saved := CompressOutput("go test ./...", rawOut)
+	if saved <= 0 {
+		t.Fatalf("expected positive savedBytes, got %d", saved)
+	}
+	if !strings.Contains(comp, "[rtk-compress: 3 passing/boilerplate lines collapsed]") {
+		t.Fatalf("missing collapse header:\n%s", comp)
+	}
+	if !strings.Contains(comp, "[repeated ×2]") || !strings.Contains(comp, "FAIL: TestB") {
+		t.Fatalf("unexpected compressed output:\n%s", comp)
+	}
+
+	// CompressOutput: no ANSI fast-path.
+	plainOut := "duplicated long output line\r\nduplicated long output line\r\nduplicated long output line\r\nline2\r\n"
+	comp2, saved2 := CompressOutput("echo hi", plainOut)
+	if !strings.Contains(comp2, "duplicated long output line\n  [repeated ×3]\nline2") || saved2 <= 0 {
+		t.Fatalf("plain CompressOutput = %q (saved=%d)", comp2, saved2)
+	}
+
+	// CompressDiff: lockfile + binary + source hunk.
+	rawDiff := "diff --git a/go.sum b/go.sum\r\n+foo h1:abc\r\n-bar h1:def\r\n" +
+		"diff --git a/img.png b/img.png\r\nBinary files a/img.png and b/img.png differ\r\n" +
+		"diff --git a/main.go b/main.go\r\n@@ -1 +1 @@\r\n-old\r\n+new\r\n"
+	cdiff, dsaved := CompressDiff(rawDiff)
+	if dsaved <= 0 {
+		t.Fatalf("expected positive diff savedBytes, got %d", dsaved)
+	}
+	if !strings.Contains(cdiff, "[diff-compressed: go.sum (+1/-1 lines, lockfile/generated omitted)]") {
+		t.Fatalf("missing lockfile stub:\n%s", cdiff)
+	}
+	if !strings.Contains(cdiff, "[diff-compressed: img.png (binary file omitted)]") {
+		t.Fatalf("missing binary stub:\n%s", cdiff)
+	}
+	if !strings.Contains(cdiff, "+new") {
+		t.Fatalf("source hunk missing:\n%s", cdiff)
+	}
+}

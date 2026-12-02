@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,16 @@ import (
 type bashAttachment struct {
 	Command string
 	Output  string
+}
+
+type planProgressCache struct {
+	sessionID     string
+	modTimeNano   int64
+	size          int64
+	completedIter int
+	writeGen      uint64
+	prog          PlanProgress
+	valid         bool
 }
 
 // Engine drives the 5-phase state machine. All public methods are
@@ -72,6 +83,7 @@ type Engine struct {
 	savedBytes       int
 	telemetry        SessionTelemetry
 	lastVerifyOut    string
+	planCache        planProgressCache
 	sleepFunc        func(ctx context.Context, d time.Duration) error
 	runFunc          func(ctx context.Context, o runner.Options, onEvent func(runner.Event)) (runner.Result, error)
 }
@@ -263,11 +275,33 @@ func (e *Engine) snapshotLocked() Snapshot {
 		if e.sess.LastInputTokens > s.ContextTokens {
 			s.ContextTokens = e.sess.LastInputTokens
 		}
-		if plan := e.sess.ReadDoc("PLAN.md"); plan != "" {
-			prog := ParsePlanProgress(plan, e.sess.CompletedIter)
-			s.PlanDone = prog.Done
-			s.PlanTotal = prog.Total
-			s.PlanCurrent = prog.CurrentStep
+		planPath := filepath.Join(e.sess.dir, "PLAN.md")
+		if st, err := os.Stat(planPath); err == nil {
+			mt := st.ModTime().UnixNano()
+			sz := st.Size()
+			gen := planDocWriteGen.Load()
+			if !e.planCache.valid ||
+				e.planCache.sessionID != e.sess.ID ||
+				e.planCache.modTimeNano != mt ||
+				e.planCache.size != sz ||
+				e.planCache.completedIter != e.sess.CompletedIter ||
+				e.planCache.writeGen != gen {
+				plan := e.sess.ReadDoc("PLAN.md")
+				e.planCache = planProgressCache{
+					sessionID:     e.sess.ID,
+					modTimeNano:   mt,
+					size:          sz,
+					completedIter: e.sess.CompletedIter,
+					writeGen:      gen,
+					prog:          ParsePlanProgress(plan, e.sess.CompletedIter),
+					valid:         true,
+				}
+			}
+			s.PlanDone = e.planCache.prog.Done
+			s.PlanTotal = e.planCache.prog.Total
+			s.PlanCurrent = e.planCache.prog.CurrentStep
+		} else {
+			e.planCache = planProgressCache{}
 		}
 	}
 	if s.ContextTokens > 0 {

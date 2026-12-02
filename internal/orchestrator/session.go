@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -113,6 +114,8 @@ type Session struct {
 	dir string
 }
 
+var planDocWriteGen atomic.Uint64
+
 // NewSession creates and persists a fresh session for repo.
 func NewSession(repo RepoInfo, task string, maxIter int) (*Session, error) {
 	s := &Session{
@@ -174,7 +177,11 @@ func (s *Session) ReadDoc(name string) string {
 
 // WriteDoc writes SPEC.md / PLAN.md / other docs in the session dir.
 func (s *Session) WriteDoc(name, content string) error {
-	return writeFileAtomic(filepath.Join(s.dir, name), []byte(strings.TrimSpace(content)+"\n"))
+	err := writeFileAtomic(filepath.Join(s.dir, name), []byte(strings.TrimSpace(content)+"\n"))
+	if err == nil && name == "PLAN.md" {
+		planDocWriteGen.Add(1)
+	}
+	return err
 }
 
 // AppendTimeline appends a human-readable line to logs/timeline.log.

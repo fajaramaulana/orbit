@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-02
+
+### Changed
+- **Memory & Allocation Optimizations:**
+  - `internal/runner`: Replaced `map[string]any` per-line JSON unmarshaling with tolerant envelope structs (`rawEnvelope`, `rawStep`, `rawResult`, `flexString`, `flexFloat`), `bytes.TrimSpace`, `bufio.Reader.ReadSlice` with `bytes.Buffer` fallback for long lines, and in-place shift + `clear` tail on `stderrQ` cap.
+  - `internal/ui`: Replaced $O(N^2)$ string concatenation during streaming with `strings.Builder` (`block.textBuf`, `Model.lastAgentBuf`), single-pass `refreshStream`/`refreshPlan`, no-op event skip in `handleEngine`, zero-alloc height helpers in `layout()`/`viewportTopY()`, and in-place shift + `clear` tail on `verify.lines`.
+  - `internal/orchestrator`: Added `PLAN.md` progress caching (`planProgressCache` + `planDocWriteGen`) in `Engine.snapshotLocked()`, `strings.SplitSeq` in `ParsePlanProgress`, and fast-paths in `CompressOutput`/`CompressDiff`.
+  - Added `-benchmem` benchmark suites (`runner_bench_test.go`, `ui_bench_test.go`, `orchestrator_bench_test.go`) and edge-case unit tests.
+- **Auto-Update on Background Check:** Automatically trigger `/update` apply when a background startup update check detects a newer release.
+
 ## [0.9.0] - 2026-12-02
 
 ### Added
