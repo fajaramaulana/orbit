@@ -1177,6 +1177,25 @@ func TestSplashscreenLifecycleAndKeySkip(t *testing.T) {
 	if !strings.Contains(v, "v"+m.version) || !strings.Contains(v, "press any key to skip") {
 		t.Fatalf("splash view missing version or skip hint:\n%s", v)
 	}
+	if !strings.Contains(v, "●") || !strings.Contains(v, "◉") {
+		t.Fatalf("splash view missing orbiting planet/star:\n%s", v)
+	}
+
+	// Splash and banner orbit grids keep constant width across all animation frames.
+	for f := 0; f < len(splashOrbitPath); f++ {
+		for r, ln := range renderSplashOrbitLines(f) {
+			if got := lipgloss.Width(ln); got != 25 {
+				t.Fatalf("splash orbit frame %d row %d: width=%d, want 25", f, r, got)
+			}
+		}
+	}
+	for f := 0; f < len(bannerOrbitPath); f++ {
+		for r, ln := range renderOrbitLogoLines(f) {
+			if got := lipgloss.Width(ln); got != 38 {
+				t.Fatalf("banner orbit frame %d row %d: width=%d, want 38", f, r, got)
+			}
+		}
+	}
 
 	// animTickMsg advances animFrame while splash is active.
 	_, cmd := m.Update(animTickMsg(time.Now()))
@@ -1221,7 +1240,7 @@ func TestWaveLogoAnimationAndTopBarWidth(t *testing.T) {
 	for _, w := range []int{80, 120} {
 		_, _ = m.Update(tea.WindowSizeMsg{Width: w, Height: 30})
 		for f := 0; f < 16; f++ {
-			if got := lipgloss.Width(renderWaveText("◆ orbit", f)); got != 7 {
+			if got := lipgloss.Width(renderWaveText(orbitBrandMark, f)); got != 7 {
 				t.Fatalf("frame %d: lipgloss.Width(renderWaveText) = %d, want 7", f, got)
 			}
 			_, cmd := m.Update(animTickMsg(time.Now()))
@@ -1519,9 +1538,10 @@ func TestBannerLogoAnimation(t *testing.T) {
 		t.Fatalf("expected initial bkBanner block")
 	}
 
-	// Wide and narrow banners both render expected header text.
-	if wide := m.renderBanner(110); !strings.Contains(wide, "autonomous loop") {
-		t.Fatalf("wide banner missing subtitle:\n%s", wide)
+	// Wide and narrow banners both render expected header text and orbiting planet.
+	wide := m.renderBanner(110)
+	if !strings.Contains(wide, "autonomous loop") || !strings.Contains(wide, "●") || !strings.Contains(wide, "✦") {
+		t.Fatalf("wide banner missing subtitle or orbiting planet:\n%s", wide)
 	}
 	if narrow := m.renderBanner(60); !strings.Contains(narrow, "orbit") || !strings.Contains(narrow, "v"+m.version) {
 		t.Fatalf("narrow banner missing orbit/version:\n%s", narrow)

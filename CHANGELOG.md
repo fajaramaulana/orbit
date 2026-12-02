@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-02
+
+### Changed
+- **Orbiting Planet Splashscreen & Logo (`internal/ui`):**
+  - Replaced static `◆ orbit` brand mark with `◎ orbit` (`orbitBrandMark`) across top bar, narrow banner, and compact splashscreen.
+  - Added animated 7x25 orbital system (`renderSplashOrbitLines`) in `renderSplash()` with a central star `( ◉ )` and orbiting planet `●` + fading trail `◦ ·`, centered via `lipgloss.JoinVertical`.
+  - Added animated 5x11 orbital planet + `orbit` wordmark (`renderOrbitLogoLines`) in the Welcome Card (`renderBanner`) and mid-size splashscreen, keeping constant line widths across all animation frames.
+  - Updated `README.md` title and Terminal UI Preview with the orbiting planet ASCII art.
+
 ## [0.9.1] - 2026-12-02
 
 ### Changed

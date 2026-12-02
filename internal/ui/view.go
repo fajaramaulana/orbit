@@ -127,20 +127,40 @@ func (m *Model) inputHeight() int {
 func (m *Model) renderSplash() string {
 	w := max(1, m.width)
 	h := max(1, m.height)
-	var b strings.Builder
-	if w >= 32 && h >= 10 {
+	var parts []string
+	switch {
+	case w >= 48 && h >= 18:
+		parts = append(parts, strings.Join(renderSplashOrbitLines(m.animFrame), "\n"))
+		var wordmark strings.Builder
 		for i, ln := range orbitLogoLines {
-			b.WriteString(renderWaveASCIILine(ln, i, m.animFrame))
-			b.WriteByte('\n')
+			if i > 0 {
+				wordmark.WriteByte('\n')
+			}
+			wordmark.WriteString(renderWaveASCIILine(ln, i, m.animFrame))
 		}
-		b.WriteByte('\n')
-		b.WriteString(renderWaveText("◆ orbit", m.animFrame) + "  " + sBold.Render("v"+m.version))
-		b.WriteByte('\n')
-		b.WriteString(sDim.Render("autonomous coding loop · press any key to skip"))
-	} else {
-		b.WriteString(renderWaveText("◆ orbit", m.animFrame) + " " + sDim.Render("v"+m.version))
+		parts = append(parts, wordmark.String(), "",
+			renderWaveText(orbitBrandMark, m.animFrame)+"  "+sBold.Render("v"+m.version),
+			sDim.Render("autonomous coding loop · press any key to skip"),
+		)
+	case w >= 40 && h >= 10:
+		parts = append(parts,
+			strings.Join(renderOrbitLogoLines(m.animFrame), "\n"),
+			"",
+			renderWaveText(orbitBrandMark, m.animFrame)+"  "+sBold.Render("v"+m.version),
+			sDim.Render("autonomous coding loop · press any key to skip"),
+		)
+	case w >= 32 && h >= 10:
+		parts = append(parts,
+			strings.Join(renderOrbitGrid(bannerOrbitGrid, bannerOrbitPath, m.animFrame), "\n"),
+			"",
+			renderWaveText(orbitBrandMark, m.animFrame)+"  "+sBold.Render("v"+m.version),
+			sDim.Render("press any key to skip"),
+		)
+	default:
+		parts = append(parts, renderWaveText(orbitBrandMark, m.animFrame)+" "+sDim.Render("v"+m.version))
 	}
-	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, b.String())
+	content := lipgloss.JoinVertical(lipgloss.Center, parts...)
+	return lipgloss.Place(w, h, lipgloss.Center, lipgloss.Center, content)
 }
 
 func (m *Model) renderTopBar() string {
@@ -153,7 +173,7 @@ func (m *Model) renderTopBar() string {
 			ph = append(ph, sPhaseOff.Render(string(p)))
 		}
 	}
-	left := " " + renderWaveText("◆ orbit", m.animFrame) + sFaint.Render(" │ ") + strings.Join(ph, sFaint.Render(" · "))
+	left := " " + renderWaveText(orbitBrandMark, m.animFrame) + sFaint.Render(" │ ") + strings.Join(ph, sFaint.Render(" · "))
 	if m.snap.SessionName != "" {
 		left += sFaint.Render(" · ") + sWarn.Render(truncStr(m.snap.SessionName, 20))
 	}
@@ -577,13 +597,13 @@ func (m *Model) renderBanner(w int) string {
 	// Left column: gradient brand logo + runtime environment + resumable sessions.
 	var left strings.Builder
 	if w >= 86 {
-		for i, ll := range orbitLogoLines {
-			left.WriteString(renderWaveASCIILine(ll, i, m.animFrame))
+		for _, ll := range renderOrbitLogoLines(m.animFrame) {
+			left.WriteString(ll)
 			left.WriteByte('\n')
 		}
 		fmt.Fprintf(&left, "  %s  %s\n\n", sBold.Render("orbit v"+m.version), sDim.Render("autonomous loop · agy"))
 	} else {
-		fmt.Fprintf(&left, "%s %s\n\n", renderWaveText("◆ orbit", m.animFrame), sDim.Render("v"+m.version))
+		fmt.Fprintf(&left, "%s %s\n\n", renderWaveText(orbitBrandMark, m.animFrame), sDim.Render("v"+m.version))
 	}
 
 	kv := func(b *strings.Builder, k, v string) {

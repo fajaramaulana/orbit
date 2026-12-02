@@ -1,4 +1,4 @@
-# ◆ orbit
+# ◎ orbit
 
 **Interactive Go TUI & 5-phase autonomous engineering loop wrapping the official Antigravity CLI (`agy`) — with zero repo clutter.**
 
@@ -50,7 +50,20 @@ flowchart LR
 ### Terminal UI Preview
 
 ```text
- ◆ orbit │ IDLE · DISCOVERY · PLAN · CODE · VERIFY · REVIEW    Stream Plan ● Diff
+      · · ───●─ · ·
+   ╱                 ╲
+ ╱                     ╲
+│         ( ◉ )         │
+ ╲                     ╱
+   ╲                 ╱
+      · · ───── · ·
+               _     _ _
+    ___  _ __ | |__ (_) |_
+   / _ \| '__|| '_ \| | __|
+  | (_) | |   | |_) | | |_
+   \___/|_|   |_.__/|_|\__|
+
+ ◎ orbit │ IDLE · DISCOVERY · PLAN · CODE · VERIFY · REVIEW    Stream Plan ● Diff
 ──────────────────────────────────────────────────────────────────────────────────
   ◆ Plan: 2/4 • Add rate-limit middleware
 
