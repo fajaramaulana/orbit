@@ -319,9 +319,13 @@ func containsAnyToken(s string, needles ...string) bool {
 func (e *Engine) ExpandContextMentions(prompt string) string {
 	var extra []string
 	repo := e.Repo()
+	totalRedacted := 0
 
 	if mentionDiffRe.MatchString(prompt) {
 		if d := strings.TrimSpace(GitDiff(repo.Cwd)); d != "" {
+			var n int
+			d, n = RedactSecrets(d)
+			totalRedacted += n
 			d = e.compressIfEnabled("git diff", d)
 			extra = append(extra, "# CONTEXT @diff (working tree)\n```diff\n"+runner.TruncateMiddle(d, 24*1024)+"\n```")
 		} else {
@@ -330,6 +334,9 @@ func (e *Engine) ExpandContextMentions(prompt string) string {
 	}
 	if mentionStagedRe.MatchString(prompt) {
 		if out, err := gitOut(repo.Cwd, "diff", "--cached"); err == nil && strings.TrimSpace(out) != "" {
+			var n int
+			out, n = RedactSecrets(out)
+			totalRedacted += n
 			out = e.compressIfEnabled("git diff --cached", out)
 			extra = append(extra, "# CONTEXT @staged (git diff --cached)\n```diff\n"+runner.TruncateMiddle(out, 24*1024)+"\n```")
 		} else {
@@ -341,11 +348,17 @@ func (e *Engine) ExpandContextMentions(prompt string) string {
 		vout := strings.TrimSpace(e.lastVerifyOut)
 		e.mu.Unlock()
 		if vout != "" {
+			var n int
+			vout, n = RedactSecrets(vout)
+			totalRedacted += n
 			vout = e.compressIfEnabled("verify", vout)
 			extra = append(extra, "# CONTEXT @verify (last verification output)\n```\n"+runner.TruncateMiddle(vout, 12*1024)+"\n```")
 		} else {
 			extra = append(extra, "# CONTEXT @verify\n(no verification result in this session yet)")
 		}
+	}
+	if totalRedacted > 0 {
+		e.info(LWarn, "🔒 Redacted %d potential secret(s) from context mentions.", totalRedacted)
 	}
 	if len(extra) == 0 {
 		return prompt
