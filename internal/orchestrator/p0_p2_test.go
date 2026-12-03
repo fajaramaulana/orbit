@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fajaramaulana/orbit/internal/prompts"
 	"github.com/fajaramaulana/orbit/internal/runner"
 	"github.com/fajaramaulana/orbit/internal/verifier"
 )
@@ -563,5 +564,325 @@ func TestListAllSessionsCrossRepoAndFilter(t *testing.T) {
 	filtered := ListAllSessions("billing")
 	if len(filtered) != 1 || filtered[0].SessionID != s2.ID {
 		t.Fatalf("expected filter 'billing' to match only s2, got %+v", filtered)
+	}
+}
+
+func TestRedactSecrets(t *testing.T) {
+	awsKey := "AKIA" + "IOSFODNN7EXAMPLE"
+	ghClassic := "ghp_" + "1234567890abcdefghijklmnop"
+	ghPat := "github_pat_" + "12345678901234567890_ABCDEF"
+	anthropicKey := "sk-ant-" + "api03-1234567890abcdefghijkl"
+	openAIKey := "sk-proj-" + "1234567890abcdefghijklmnop"
+	slackTok := "xoxb-" + "1234567890-1234567890123"
+	bearerTok := "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.signature123"
+	pemBlock := "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAtestkeymaterial1234567890\n-----END RSA PRIVATE KEY-----"
+
+	tests := []struct {
+		name      string
+		in        string
+		wantCount int
+		wantHas   []string
+		wantNo    []string
+	}{
+		{
+			name:      "pem private key",
+			in:        "key:\n" + pemBlock + "\nend",
+			wantCount: 1,
+			wantHas:   []string{"[REDACTED:private_key]", "key:\n", "\nend"},
+			wantNo:    []string{"MIIEowIBAAKCAQEAtestkeymaterial1234567890"},
+		},
+		{
+			name:      "anthropic key",
+			in:        "ANTHROPIC_API_KEY=" + anthropicKey,
+			wantCount: 1,
+			wantHas:   []string{"ANTHROPIC_API_KEY=[REDACTED:anthropic_key]"},
+			wantNo:    []string{anthropicKey},
+		},
+		{
+			name:      "openai key",
+			in:        "key := \"" + openAIKey + "\"",
+			wantCount: 1,
+			wantHas:   []string{`"[REDACTED:openai_key]"`},
+			wantNo:    []string{openAIKey},
+		},
+		{
+			name:      "aws access key",
+			in:        "aws_access_key_id = " + awsKey,
+			wantCount: 1,
+			wantHas:   []string{"aws_access_key_id = [REDACTED:aws_key]"},
+			wantNo:    []string{awsKey},
+		},
+		{
+			name:      "github tokens",
+			in:        "a=" + ghClassic + " b=" + ghPat,
+			wantCount: 2,
+			wantHas:   []string{"a=[REDACTED:github_token] b=[REDACTED:github_token]"},
+			wantNo:    []string{ghClassic, ghPat},
+		},
+		{
+			name:      "slack token",
+			in:        "SLACK_BOT_TOKEN=" + slackTok,
+			wantCount: 1,
+			wantHas:   []string{"SLACK_BOT_TOKEN=[REDACTED:slack_token]"},
+			wantNo:    []string{slackTok},
+		},
+		{
+			name:      "bearer token",
+			in:        "Authorization: Bearer " + bearerTok,
+			wantCount: 1,
+			wantHas:   []string{"Authorization: Bearer [REDACTED:bearer_token]"},
+			wantNo:    []string{bearerTok},
+		},
+		{
+			name:      "generic assignments",
+			in:        "DB_PASSWORD=\"supersecret99\"\nAPI_KEY: 'my_api_key_value'\nAUTH_SECRET := rawsecret123",
+			wantCount: 3,
+			wantHas: []string{
+				`DB_PASSWORD="[REDACTED:secret]"`,
+				`API_KEY: '[REDACTED:secret]'`,
+				`AUTH_SECRET := [REDACTED:secret]`,
+			},
+			wantNo: []string{"supersecret99", "my_api_key_value", "rawsecret123"},
+		},
+		{
+			name:      "combined github token in env and bearer",
+			in:        "GITHUB_TOKEN=\"" + ghClassic + "\"\nAuthorization: Bearer " + ghPat,
+			wantCount: 2,
+			wantHas: []string{
+				`GITHUB_TOKEN="[REDACTED:github_token]"`,
+				`Authorization: Bearer [REDACTED:github_token]`,
+			},
+			wantNo: []string{ghClassic, ghPat},
+		},
+		{
+			name: "clean go source and placeholders",
+			in: `package auth
+import "os"
+// internal/orchestrator/guardrails.go
+var TotalTokens = 42
+func read(req Request) string {
+	token := req.Token
+	defaultToken := getToken(ctx)
+	env := os.Getenv("API_KEY")
+	_ = defaultToken
+	// API_KEY="${API_KEY}" TOKEN=<your-token> SECRET={{SECRET}} PASSWORD=changeme
+	// FAIL pkg/auth: invalid token
+	return token + env
+}`,
+			wantCount: 0,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, count := RedactSecrets(tc.in)
+			if count != tc.wantCount {
+				t.Fatalf("count = %d, want %d; got:\n%s", count, tc.wantCount, got)
+			}
+			if tc.wantCount == 0 && got != tc.in {
+				t.Fatalf("expected unchanged clean input, got:\n%s", got)
+			}
+			for _, sub := range tc.wantHas {
+				if !strings.Contains(got, sub) {
+					t.Fatalf("expected %q in redacted output:\n%s", sub, got)
+				}
+			}
+			for _, bad := range tc.wantNo {
+				if strings.Contains(got, bad) {
+					t.Fatalf("secret %q leaked in redacted output:\n%s", bad, got)
+				}
+			}
+			// Idempotency: second pass must perform 0 replacements.
+			again, count2 := RedactSecrets(got)
+			if count2 != 0 || again != got {
+				t.Fatalf("expected idempotent second pass (count=0), got count=%d", count2)
+			}
+		})
+	}
+}
+
+func TestRunAgentRedactsPromptAndWarns(t *testing.T) {
+	h := newHarness(t)
+	var capturedPrompts []string
+	h.e.runFunc = func(_ context.Context, opts runner.Options, _ func(runner.Event)) (runner.Result, error) {
+		capturedPrompts = append(capturedPrompts, opts.Prompt)
+		return runner.Result{Response: "ok", GotResult: true}, nil
+	}
+
+	awsKey := "AKIA" + "IOSFODNN7EXAMPLE"
+	rawSecret := "my_super_secret_key_99"
+	promptWithSecrets := "Fix auth.go\nAWS=" + awsKey + "\nAPI_KEY=\"" + rawSecret + "\"\nvar TotalTokens = 1"
+
+	if _, err := h.e.runAgent(context.Background(), agentRun{
+		role:   prompts.Coder,
+		model:  "heavy-m",
+		prompt: promptWithSecrets,
+	}); err != nil {
+		t.Fatalf("runAgent failed: %v", err)
+	}
+
+	var warnCount int
+	var warnText string
+	timeout := time.After(5 * time.Second)
+drain1:
+	for {
+		select {
+		case m := <-h.msgs:
+			if im, ok := m.(InfoMsg); ok && im.Level == LWarn && strings.Contains(im.Text, "Redacted") {
+				warnCount++
+				warnText = im.Text
+			}
+			if _, ok := m.(AgentEndMsg); ok {
+				break drain1
+			}
+		case <-timeout:
+			t.Fatal("timeout waiting for AgentEndMsg on secret prompt")
+		}
+	}
+
+	if len(capturedPrompts) != 1 {
+		t.Fatalf("expected 1 captured prompt, got %d", len(capturedPrompts))
+	}
+	gotPrompt := capturedPrompts[0]
+	if strings.Contains(gotPrompt, awsKey) || strings.Contains(gotPrompt, rawSecret) {
+		t.Fatalf("raw secret leaked to runFunc:\n%s", gotPrompt)
+	}
+	if !strings.Contains(gotPrompt, "[REDACTED:aws_key]") || !strings.Contains(gotPrompt, `API_KEY="[REDACTED:secret]"`) {
+		t.Fatalf("expected redacted markers in prompt:\n%s", gotPrompt)
+	}
+	if !strings.Contains(gotPrompt, "var TotalTokens = 1") {
+		t.Fatalf("expected Go snippet preserved in prompt:\n%s", gotPrompt)
+	}
+	if warnCount != 1 || !strings.Contains(warnText, "2") {
+		t.Fatalf("expected 1 LWarn with count 2, got count=%d text=%q", warnCount, warnText)
+	}
+
+	// Clean prompt should emit 0 redaction warnings.
+	if _, err := h.e.runAgent(context.Background(), agentRun{
+		role:   prompts.Coder,
+		model:  "heavy-m",
+		prompt: "Inspect TotalTokens in internal/orchestrator/guardrails.go",
+	}); err != nil {
+		t.Fatalf("clean runAgent failed: %v", err)
+	}
+	cleanWarnCount := 0
+drain2:
+	for {
+		select {
+		case m := <-h.msgs:
+			if im, ok := m.(InfoMsg); ok && im.Level == LWarn && strings.Contains(im.Text, "Redacted") {
+				cleanWarnCount++
+			}
+			if _, ok := m.(AgentEndMsg); ok {
+				break drain2
+			}
+		case <-timeout:
+			t.Fatal("timeout waiting for AgentEndMsg on clean prompt")
+		}
+	}
+	if cleanWarnCount != 0 {
+		t.Fatalf("expected 0 redaction warnings for clean prompt, got %d", cleanWarnCount)
+	}
+}
+
+func TestExpandContextMentionsRedactsSecrets(t *testing.T) {
+	h := newHarness(t)
+	repo := initTestRepoP0(t)
+
+	mainGo := filepath.Join(repo, "main.go")
+	if err := os.WriteFile(mainGo, []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "add", "main.go")
+	mustGit(t, repo, "commit", "-m", "add main.go")
+
+	h.e.mu.Lock()
+	h.e.repo = DetectRepo(repo)
+	h.e.mu.Unlock()
+
+	ghTok := "ghp_" + "1234567890abcdefghijklmnop"
+	stagedFile := filepath.Join(repo, "staged.txt")
+	if err := os.WriteFile(stagedFile, []byte("token="+ghTok+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, repo, "add", "staged.txt")
+
+	openAITok := "sk-" + "1234567890abcdefghijklmnop"
+	pemKey := "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n-----END PRIVATE KEY-----"
+	if err := os.WriteFile(mainGo, []byte("package main\n// "+openAITok+"\n/*\n"+pemKey+"\n*/\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	bearerTok := "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.sig123456"
+	h.e.mu.Lock()
+	h.e.lastVerifyOut = "FAIL: Authorization: Bearer " + bearerTok
+	h.e.mu.Unlock()
+
+	var capturedPrompt string
+	h.e.runFunc = func(_ context.Context, opts runner.Options, _ func(runner.Event)) (runner.Result, error) {
+		capturedPrompt = opts.Prompt
+		return runner.Result{Response: "ok", GotResult: true}, nil
+	}
+
+	expanded := h.e.ExpandContextMentions("inspect @diff @staged @verify")
+	for _, secret := range []string{ghTok, openAITok, "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw", bearerTok} {
+		if strings.Contains(expanded, secret) {
+			t.Fatalf("secret %q leaked in ExpandContextMentions:\n%s", secret, expanded)
+		}
+	}
+	for _, want := range []string{
+		"diff --git a/main.go b/main.go",
+		"diff --git a/staged.txt b/staged.txt",
+		"[REDACTED:github_token]",
+		"[REDACTED:openai_key]",
+		"[REDACTED:private_key]",
+		"Bearer [REDACTED:bearer_token]",
+	} {
+		if !strings.Contains(expanded, want) {
+			t.Fatalf("expected %q in expanded context:\n%s", want, expanded)
+		}
+	}
+
+	// Passing expanded output to runAgent must not emit duplicate redaction warnings.
+	if _, err := h.e.runAgent(context.Background(), agentRun{
+		role:   prompts.Coder,
+		model:  "heavy-m",
+		prompt: expanded,
+	}); err != nil {
+		t.Fatalf("runAgent failed: %v", err)
+	}
+
+	var mentionWarns, promptWarns int
+	timeout := time.After(5 * time.Second)
+drain:
+	for {
+		select {
+		case m := <-h.msgs:
+			if im, ok := m.(InfoMsg); ok && im.Level == LWarn && strings.Contains(im.Text, "Redacted") {
+				if strings.Contains(im.Text, "context mentions") {
+					mentionWarns++
+					// GitDiff uses `diff HEAD`, so staged.txt appears in both @diff and @staged (3 + 1 + 1 = 5).
+					if !strings.Contains(im.Text, "5") {
+						t.Fatalf("expected count 5 in mention warning, got %q", im.Text)
+					}
+				} else {
+					promptWarns++
+				}
+			}
+			if _, ok := m.(AgentEndMsg); ok {
+				break drain
+			}
+		case <-timeout:
+			t.Fatal("timeout waiting for AgentEndMsg")
+		}
+	}
+	if mentionWarns != 1 {
+		t.Fatalf("expected 1 context-mention redaction warning, got %d", mentionWarns)
+	}
+	if promptWarns != 0 {
+		t.Fatalf("expected 0 duplicate prompt redaction warnings, got %d", promptWarns)
+	}
+	if strings.Contains(capturedPrompt, ghTok) || strings.Contains(capturedPrompt, openAITok) || strings.Contains(capturedPrompt, bearerTok) {
+		t.Fatalf("raw secret leaked to runFunc")
 	}
 }

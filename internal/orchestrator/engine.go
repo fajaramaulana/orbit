@@ -811,6 +811,10 @@ func (e *Engine) runAgentOnce(ctx context.Context, a agentRun) (runner.Result, e
 			promptText += "\n\n---\n\n" + cp
 		}
 	}
+	if redacted, n := RedactSecrets(promptText); n > 0 {
+		promptText = redacted
+		e.info(LWarn, "🔒 Redacted %d potential secret(s) from prompt before sending to agy.", n)
+	}
 	eff := a.effort
 	if eff == "" {
 		eff = EffectiveEffort(cfg, a.role, false, 0, false)
