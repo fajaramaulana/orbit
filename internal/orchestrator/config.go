@@ -94,9 +94,16 @@ func DefaultConfig() Config {
 	}
 }
 
-// PrintTimeoutDuration parses PrintTimeout (default 20m).
+// MaxSafePrintTimeout caps per-turn agy duration below 30m (25m + 2m guard < 30m)
+// so agy 1.5.22-1.5.24 cannot trigger its forced 30m idle wake-up loop.
+const MaxSafePrintTimeout = 25 * time.Minute
+
+// PrintTimeoutDuration parses PrintTimeout (default 20m, capped at MaxSafePrintTimeout).
 func (c Config) PrintTimeoutDuration() time.Duration {
 	if d, err := time.ParseDuration(c.PrintTimeout); err == nil && d > 0 {
+		if d > MaxSafePrintTimeout {
+			return MaxSafePrintTimeout
+		}
 		return d
 	}
 	return 20 * time.Minute
