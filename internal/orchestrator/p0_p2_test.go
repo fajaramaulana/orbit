@@ -886,3 +886,15 @@ drain:
 		t.Fatalf("raw secret leaked to runFunc")
 	}
 }
+
+func TestPrintTimeoutDurationClampsAbove25m(t *testing.T) {
+	if got := (Config{}).PrintTimeoutDuration(); got != 20*time.Minute {
+		t.Fatalf("empty PrintTimeout = %v, want 20m", got)
+	}
+	if got := (Config{PrintTimeout: "15m"}).PrintTimeoutDuration(); got != 15*time.Minute {
+		t.Fatalf("15m PrintTimeout = %v, want 15m", got)
+	}
+	if got := (Config{PrintTimeout: "45m"}).PrintTimeoutDuration(); got != MaxSafePrintTimeout {
+		t.Fatalf("45m PrintTimeout = %v, want %v", got, MaxSafePrintTimeout)
+	}
+}
