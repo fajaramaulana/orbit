@@ -15,7 +15,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-var version = "0.9.2"
+var version = "0.9.5"
 
 func main() {
 	if len(os.Args) > 1 {
@@ -40,6 +40,7 @@ func main() {
 		fastFlag       = flag.String("fast", "", "alias for --model-fast")
 		maxIterFlag    = flag.Int("max-iter", 0, "override MAX_ITER (default: 5)")
 		resumeFlag     = flag.String("resume", "", "resume a specific session ID on startup")
+		noMouseFlag    = flag.Bool("no-mouse", false, "disable TUI mouse capture (use native terminal selection/copy)")
 		showVersion    = flag.Bool("version", false, "print orbit version")
 	)
 	flag.Usage = func() {
@@ -84,6 +85,9 @@ func main() {
 	if *maxIterFlag > 0 {
 		cfg.MaxIter = *maxIterFlag
 	}
+	if *noMouseFlag {
+		cfg.MouseCapture = false
+	}
 
 	eng := orchestrator.New(cwd, cfg)
 	defer eng.Shutdown()
@@ -99,11 +103,11 @@ func main() {
 	if *resumeFlag == "" && initialPrompt == "" {
 		m.EnableSplash()
 	}
-	p := tea.NewProgram(
-		m,
-		tea.WithAltScreen(),
-		tea.WithMouseCellMotion(),
-	)
+	opts := []tea.ProgramOption{tea.WithAltScreen()}
+	if cfg.MouseCapture {
+		opts = append(opts, tea.WithMouseCellMotion())
+	}
+	p := tea.NewProgram(m, opts...)
 
 	// Tangkap SIGHUP/SIGTERM agar subprocess process-group `agy` & terminal bersih.
 	sigCh := make(chan os.Signal, 1)

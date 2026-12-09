@@ -61,6 +61,7 @@ type Config struct {
 	TokenCompress   bool                  `toml:"token_compress" json:"token_compress"`       // RTK-style CLI output compression
 	Effort          string                `toml:"effort,omitempty" json:"effort,omitempty"`   // "" | low | medium | high | xhigh | max
 	EconomyMode     bool                  `toml:"economy_mode" json:"economy_mode"`           // prefer fast model for interview/spec/ask/iter-1
+	MouseCapture    bool                  `toml:"mouse_capture" json:"mouse_capture"`         // enable TUI mouse drag-select & wheel scroll
 	ProtectedPaths  []string              `toml:"protected_paths,omitempty" json:"protected_paths,omitempty"`
 	BlockedCommands []string              `toml:"blocked_commands,omitempty" json:"blocked_commands,omitempty"`
 	Hooks           HooksConfig           `toml:"hooks,omitempty" json:"hooks,omitempty"`
@@ -88,6 +89,7 @@ func DefaultConfig() Config {
 		TokenCompress:   true,
 		Effort:          "",
 		EconomyMode:     false,
+		MouseCapture:    true,
 		ProtectedPaths:  []string{".env", ".env.*", "secrets/**"},
 		BlockedCommands: []string{"rm -rf /", "DROP TABLE", "terraform apply", "kubectl delete"},
 		Repos:           map[string]RepoConfig{},
