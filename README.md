@@ -85,6 +85,7 @@ flowchart LR
 ### Prerequisites
 
 - **Antigravity CLI (`agy`)** installed and signed in (`agy --help` and `agy models` must succeed in your shell)
+- **Modern Terminal (Recommended for Copy/Paste)** — use a terminal with OSC 52 & bracketed-paste support (e.g., **Ghostty**, **Kitty**, **WezTerm**, **Alacritty**, **iTerm2**, **Windows Terminal**, **foot**, or **VS Code** integrated terminal) so mouse drag-select, `/copy`, `Alt+C`, and `Ctrl+V` work seamlessly (especially over SSH). On Linux, install `wl-clipboard` (Wayland) or `xclip`/`xsel` (X11) for local clipboard & image paste; in `tmux`, enable `set -g set-clipboard on` (and `allow-passthrough on` for tmux 3.3+). If your terminal ignores OSC 52 (e.g., macOS Terminal.app), press `Alt+M` or hold `Shift+drag` for native selection.
 - **Git** (recommended for `/diff`, `/rewind`, `/revert`, Post-Turn Git Guard, monorepo change detection, and `/worktree`; outside a git repository, `orbit` runs gracefully with git-dependent features skipped)
 - *(No Go toolchain required for prebuilt binaries, `install.sh`, or `.deb`/`.rpm` packages — Go 1.24+ is only needed if building from source.)*
 

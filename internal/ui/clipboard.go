@@ -19,12 +19,18 @@ import (
 	"github.com/fajaramaulana/orbit/internal/orchestrator"
 )
 
-const clipboardTimeout = 2 * time.Second
+const (
+	clipboardTimeout = 2 * time.Second
+	pngDataURIPrefix = "data:image/png;base64,"
+	pngBase64Prefix  = "iVBORw0KGgo"
+)
 
 var (
-	fencedCodeRe = regexp.MustCompile("(?s)```[a-zA-Z0-9_+-]*\\n(.*?)\\n```")
-	ansiStripRe  = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
-	boxTopBotRe  = regexp.MustCompile(`^[╭╰][─\s]*[╮╯]?$`)
+	fencedCodeRe      = regexp.MustCompile("(?s)```[a-zA-Z0-9_+-]*\\n(.*?)\\n```")
+	ansiStripRe       = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+	boxTopBotRe       = regexp.MustCompile(`^[╭╰][─\s]*[╮╯]?$`)
+	pngMagic          = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	maxPastedPNGBytes = 20 << 20
 )
 
 type textSelection struct {
@@ -330,22 +336,107 @@ func readClipboardText() (string, bool) {
 	return "", false
 }
 
+func decodePastedPNG(raw string) (data []byte, detected bool, err error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, false, nil
+	}
+
+	hasDataURI := false
+	payload := s
+	if len(s) >= len(pngDataURIPrefix) && strings.EqualFold(s[:len(pngDataURIPrefix)], pngDataURIPrefix) {
+		hasDataURI = true
+		payload = s[len(pngDataURIPrefix):]
+	}
+
+	i := 0
+	for i < len(payload) {
+		b := payload[i]
+		if b == '\r' || b == '\n' || (hasDataURI && (b == ' ' || b == '\t')) {
+			i++
+			continue
+		}
+		break
+	}
+	if len(payload)-i < len(pngBase64Prefix) || payload[i:i+len(pngBase64Prefix)] != pngBase64Prefix {
+		return nil, false, nil
+	}
+	if !hasDataURI && strings.ContainsAny(payload[i:], " \t") {
+		return nil, false, nil
+	}
+
+	var b strings.Builder
+	b.Grow(len(payload) - i)
+	for j := i; j < len(payload); j++ {
+		c := payload[j]
+		if c == '\r' || c == '\n' || (hasDataURI && (c == ' ' || c == '\t')) {
+			continue
+		}
+		b.WriteByte(c)
+	}
+	cleaned := b.String()
+
+	if len(cleaned) > base64.StdEncoding.EncodedLen(maxPastedPNGBytes) {
+		return nil, true, fmt.Errorf("pasted PNG exceeds %d bytes limit", maxPastedPNGBytes)
+	}
+
+	enc := base64.RawStdEncoding
+	if strings.ContainsRune(cleaned, '=') || len(cleaned)%4 == 0 {
+		enc = base64.StdEncoding
+	}
+	data, err = enc.DecodeString(cleaned)
+	if err != nil {
+		return nil, true, fmt.Errorf("invalid base64 PNG: %w", err)
+	}
+	if len(data) > maxPastedPNGBytes {
+		return nil, true, fmt.Errorf("pasted PNG exceeds %d bytes limit", maxPastedPNGBytes)
+	}
+	if len(data) <= len(pngMagic) || !bytes.HasPrefix(data, pngMagic) {
+		return nil, true, errors.New("invalid PNG header")
+	}
+	return data, true, nil
+}
+
+func (m *Model) savePastedImage(img []byte) {
+	path, err := m.eng.SaveAttachment(".png", img)
+	if err != nil {
+		m.addInfo(orchestrator.LError, "✗ Failed to save clipboard image: "+err.Error())
+		return
+	}
+	m.ta.InsertString("@" + path + " ")
+	if m.mode == modePrompt {
+		m.histIdx = -1
+		m.updateAtPopup()
+		m.updateSlashPopup()
+		m.updateRevertPopup()
+	}
+	m.addInfo(orchestrator.LInfo, "🖼  Clipboard image saved → "+path)
+	m.layout()
+}
+
+func (m *Model) handlePastedText(txt string) {
+	img, detected, err := decodePastedPNG(txt)
+	if detected && err != nil {
+		m.addInfo(orchestrator.LError, "✗ Failed to paste PNG image: "+err.Error())
+		return
+	}
+	if detected {
+		m.savePastedImage(img)
+		return
+	}
+	m.insertPastedText(txt)
+}
+
 func (m *Model) pasteClipboard() {
 	if m.mode != modePrompt && m.mode != modeRevise && !m.goalWizardWantsText() {
 		return
 	}
 	if img, ok := readClipboardImage(); ok {
-		path, err := m.eng.SaveAttachment(".png", img)
-		if err != nil {
-			m.addInfo(orchestrator.LError, "✗ Failed to save clipboard image: "+err.Error())
-			return
-		}
-		m.ta.InsertString("@" + path + " ")
-		m.addInfo(orchestrator.LInfo, "🖼  Clipboard image saved → "+path)
+		m.savePastedImage(img)
 		return
 	}
 	if txt, ok := readClipboardText(); ok {
-		m.insertPastedText(txt)
+		m.handlePastedText(txt)
 		return
 	}
 	m.addInfo(orchestrator.LDim, "Clipboard is empty or pbpaste/wl-paste/xclip is unavailable.")
