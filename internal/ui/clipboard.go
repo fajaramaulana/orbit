@@ -246,13 +246,25 @@ func copyToSystemClipboard(text string) (string, error) {
 	return "", errors.New("pbcopy/wl-copy/xclip/xsel unavailable")
 }
 
+func isRemoteSSH() bool {
+	return os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != "" || os.Getenv("SSH_CLIENT") != ""
+}
+
 func (m *Model) copyTextToClipboard(text string) {
 	if text == "" {
 		return
 	}
 	inTmux := os.Getenv("TMUX") != ""
 	emitTerminalSeq(m.termOut, BuildOSC52(text, inTmux))
-	_, _ = copyToSystemClipboard(text)
+	var err error
+	remote := isRemoteSSH()
+	if !remote {
+		_, err = copyToSystemClipboard(text)
+	}
+	if remote || err != nil {
+		m.setToast("Sent OSC 52 (use Alt+M or Shift+drag if paste fails)")
+		return
+	}
 	m.setToast("Copied to clipboard")
 }
 
@@ -264,12 +276,18 @@ func (m *Model) copyLastResponse(arg string) {
 	}
 	inTmux := os.Getenv("TMUX") != ""
 	emitTerminalSeq(m.termOut, BuildOSC52(text, inTmux))
+	if isRemoteSSH() {
+		m.setToast("Sent OSC 52 (use Alt+M or Shift+drag if paste fails)")
+		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Sent %s (%d bytes) via OSC 52 (SSH session — use Alt+M or Shift+drag if terminal ignores OSC 52).", kind, len(text)))
+		return
+	}
 	tool, err := copyToSystemClipboard(text)
-	m.setToast("Copied to clipboard")
 	if err == nil {
+		m.setToast("Copied to clipboard")
 		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Copied %s (%d bytes) via %s + OSC 52.", kind, len(text), tool))
 		return
 	}
+	m.setToast("Sent OSC 52 (use Alt+M or Shift+drag if paste fails)")
 	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Sent %s (%d bytes) via OSC 52 (local clipboard: %v).", kind, len(text), err))
 }
 

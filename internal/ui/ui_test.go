@@ -964,8 +964,8 @@ func TestMouseSelectionCopyPasteMultilineAndF5Retry(t *testing.T) {
 	if !strings.Contains(buf.String(), "\x1b]52;c;") {
 		t.Fatalf("expected OSC 52 clipboard sequence on mouse release, got %q", buf.String())
 	}
-	if m.toastText != "Copied to clipboard" {
-		t.Fatalf("expected toast %q, got %q", "Copied to clipboard", m.toastText)
+	if m.toastText != "Copied to clipboard" && m.toastText != "Sent OSC 52 (use Alt+M or Shift+drag if paste fails)" {
+		t.Fatalf("unexpected clipboard toast %q", m.toastText)
 	}
 	if got := extractViewportSelection("\x1b[32m│ hello orbit world\x1b[0m\n", textSelection{hasRange: true, startLine: 0, startCol: 0, endLine: 0, endCol: 19}); got != "hello orbit world" {
 		t.Fatalf("expected clean extracted text without ANSI/border, got %q", got)
@@ -1073,8 +1073,8 @@ func TestMouseDragAutoScrollAndWheelWhileSelectingCopiesFullRange(t *testing.T) 
 	if m.sel.active || m.sel.scrollDir != 0 {
 		t.Fatalf("expected selection finalized on release, got %+v", m.sel)
 	}
-	if m.toastText != "Copied to clipboard" {
-		t.Fatalf("expected Copied to clipboard toast, got %q", m.toastText)
+	if m.toastText != "Copied to clipboard" && m.toastText != "Sent OSC 52 (use Alt+M or Shift+drag if paste fails)" {
+		t.Fatalf("unexpected clipboard toast: %q", m.toastText)
 	}
 	if m.vps[tabStream].YOffset != offsetBeforeRelease {
 		t.Fatalf("viewport jumped on selection release/toast: before=%d after=%d", offsetBeforeRelease, m.vps[tabStream].YOffset)
@@ -1690,5 +1690,28 @@ func TestVerifyLinesCap(t *testing.T) {
 	}
 	if got := v.lines[len(v.lines)-1]; got != string(rune('a'+2599%26))+"-"+humanInt(2599) {
 		t.Fatalf("last verify line = %q", got)
+	}
+}
+
+func TestClipboardSSHAndMouseCaptureConfig(t *testing.T) {
+	t.Setenv("SSH_CONNECTION", "10.0.0.1 51234 10.0.0.2 22")
+	cfg := orchestrator.DefaultConfig()
+	cfg.MouseCapture = false
+	eng := orchestrator.New(t.TempDir(), cfg)
+	defer eng.Shutdown()
+
+	m := New(eng, "test", "dark")
+	if !m.mouseDisabled {
+		t.Fatalf("expected mouseDisabled=true when MouseCapture=false")
+	}
+	var buf strings.Builder
+	m.termOut = &buf
+	m.copyTextToClipboard("hello ssh")
+	if !strings.Contains(buf.String(), "\x1b]52;c;") {
+		t.Fatalf("expected OSC 52 sequence over SSH, got %q", buf.String())
+	}
+	wantToast := "Sent OSC 52 (use Alt+M or Shift+drag if paste fails)"
+	if m.toastText != wantToast {
+		t.Fatalf("expected toast %q, got %q", wantToast, m.toastText)
 	}
 }

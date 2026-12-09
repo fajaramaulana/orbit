@@ -173,20 +173,21 @@ func New(eng *orchestrator.Engine, version, mdStyle string) *Model {
 	snap := eng.Snapshot()
 
 	m := &Model{
-		eng:         eng,
-		version:     version,
-		snap:        snap,
-		repo:        eng.Repo(),
-		ta:          ta,
-		spin:        sp,
-		tools:       map[int]*block{},
-		discCursor:  -1,
-		mdStyle:     mdStyle,
-		history:     loadHistory(hPath),
-		histIdx:     -1,
-		historyPath: hPath,
-		lastState:   orchestrator.RuntimeState(snap),
-		termOut:     defaultTermOut(),
+		eng:           eng,
+		version:       version,
+		snap:          snap,
+		repo:          eng.Repo(),
+		ta:            ta,
+		spin:          sp,
+		tools:         map[int]*block{},
+		discCursor:    -1,
+		mdStyle:       mdStyle,
+		history:       loadHistory(hPath),
+		histIdx:       -1,
+		historyPath:   hPath,
+		lastState:     orchestrator.RuntimeState(snap),
+		termOut:       defaultTermOut(),
+		mouseDisabled: !eng.Config().MouseCapture,
 	}
 	for i := range m.vps {
 		m.vps[i] = viewport.New(80, 20)
