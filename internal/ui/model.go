@@ -277,7 +277,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		if msg.Paste && (m.mode == modePrompt || m.mode == modeRevise || m.goalWizardWantsText()) {
-			m.insertPastedText(string(msg.Runes))
+			m.handlePastedText(string(msg.Runes))
 		} else if c, handled := m.handleKey(msg); handled {
 			cmds = append(cmds, c)
 		} else if m.mode == modePrompt || m.mode == modeRevise || m.goalWizardWantsText() {

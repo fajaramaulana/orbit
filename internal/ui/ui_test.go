@@ -6,8 +6,12 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"os"
 	"path/filepath"
@@ -1714,4 +1718,222 @@ func TestClipboardSSHAndMouseCaptureConfig(t *testing.T) {
 	if m.toastText != wantToast {
 		t.Fatalf("expected toast %q, got %q", wantToast, m.toastText)
 	}
+}
+
+func testPNGBytes(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.Set(0, 0, color.RGBA{R: 255, G: 0, B: 0, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestDecodePastedPNG(t *testing.T) {
+	if maxPastedPNGBytes != 20<<20 {
+		t.Fatalf("default maxPastedPNGBytes = %d, want %d", maxPastedPNGBytes, 20<<20)
+	}
+	rawPNG := testPNGBytes(t)
+	b64 := base64.StdEncoding.EncodeToString(rawPNG)
+	rawB64 := base64.RawStdEncoding.EncodeToString(rawPNG)
+	wrapped := b64[:16] + "\r\n" + b64[16:32] + "\n" + b64[32:]
+
+	t.Run("valid payloads", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			input string
+		}{
+			{"data URI lowercase", "data:image/png;base64," + b64},
+			{"data URI uppercase", "  DATA:IMAGE/PNG;BASE64," + b64 + "\n"},
+			{"raw wrapped base64", wrapped},
+			{"unpadded raw base64", rawB64},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, detected, err := decodePastedPNG(tc.input)
+				if err != nil || !detected {
+					t.Fatalf("decodePastedPNG(%s) = (detected=%v, err=%v), want (true, nil)", tc.name, detected, err)
+				}
+				if !bytes.Equal(got, rawPNG) {
+					t.Fatalf("decoded bytes mismatch: got %d bytes, want %d bytes", len(got), len(rawPNG))
+				}
+			})
+		}
+	})
+
+	t.Run("non-PNG fallback", func(t *testing.T) {
+		cases := []string{
+			"",
+			"   \n\t",
+			"hello world",
+			"aGVsbG8=",
+			"iVBORw0KGgo is magic",
+			"data:image/png;base64,...",
+		}
+		for _, in := range cases {
+			got, detected, err := decodePastedPNG(in)
+			if detected || err != nil || got != nil {
+				t.Fatalf("decodePastedPNG(%q) = (len=%d, detected=%v, err=%v), want (nil, false, nil)", in, len(got), detected, err)
+			}
+		}
+	})
+
+	t.Run("corrupt base64", func(t *testing.T) {
+		got, detected, err := decodePastedPNG("iVBORw0KGgo!!!bad!!!")
+		if !detected || err == nil || got != nil {
+			t.Fatalf("decodePastedPNG(corrupt) = (len=%d, detected=%v, err=%v), want (nil, true, err)", len(got), detected, err)
+		}
+	})
+
+	t.Run("oversize", func(t *testing.T) {
+		orig := maxPastedPNGBytes
+		maxPastedPNGBytes = 32
+		defer func() { maxPastedPNGBytes = orig }()
+
+		got, detected, err := decodePastedPNG("data:image/png;base64," + b64)
+		if !detected || err == nil || got != nil {
+			t.Fatalf("decodePastedPNG(oversize) = (len=%d, detected=%v, err=%v), want (nil, true, err)", len(got), detected, err)
+		}
+	})
+}
+
+func TestBracketedPasteBase64PNGValid(t *testing.T) {
+	rawPNG := testPNGBytes(t)
+	b64 := base64.StdEncoding.EncodeToString(rawPNG)
+	wrapped := b64[:16] + "\r\n" + b64[16:]
+
+	for _, tc := range []struct {
+		name    string
+		payload string
+	}{
+		{"data URI", "data:image/png;base64," + b64},
+		{"raw wrapped", wrapped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newTestModel(t)
+			m.mode = modePrompt
+
+			_, _ = m.Update(tea.KeyMsg{
+				Type:  tea.KeyRunes,
+				Runes: []rune(tc.payload),
+				Paste: true,
+			})
+
+			val := m.ta.Value()
+			if !strings.HasPrefix(val, "@") || !strings.HasSuffix(val, " ") {
+				t.Fatalf("textarea = %q, want @<path> ", val)
+			}
+			savedPath := strings.TrimSuffix(strings.TrimPrefix(val, "@"), " ")
+			gotBytes, err := os.ReadFile(savedPath)
+			if err != nil {
+				t.Fatalf("ReadFile(%q): %v", savedPath, err)
+			}
+			if !bytes.Equal(gotBytes, rawPNG) {
+				t.Fatalf("saved file bytes mismatch: got %d, want %d", len(gotBytes), len(rawPNG))
+			}
+			if len(m.blocks) == 0 {
+				t.Fatalf("expected info block after paste")
+			}
+			last := m.blocks[len(m.blocks)-1]
+			if last.kind != bkInfo || last.level != orchestrator.LInfo {
+				t.Fatalf("last block = (%v, %v), want (bkInfo, LInfo)", last.kind, last.level)
+			}
+		})
+	}
+}
+
+func TestBracketedPasteNonPNGFallback(t *testing.T) {
+	for _, payload := range []string{
+		"aGVsbG8gd29ybGQ=",
+		"data:image/png;base64,...",
+	} {
+		t.Run(payload, func(t *testing.T) {
+			m := newTestModel(t)
+			m.mode = modePrompt
+
+			_, _ = m.Update(tea.KeyMsg{
+				Type:  tea.KeyRunes,
+				Runes: []rune(payload),
+				Paste: true,
+			})
+
+			if got := m.ta.Value(); got != payload {
+				t.Fatalf("textarea = %q, want %q", got, payload)
+			}
+			for _, b := range m.blocks {
+				if b.kind == bkInfo && b.level == orchestrator.LError {
+					t.Fatalf("unexpected error block: %q", b.text)
+				}
+			}
+			attDir := filepath.Join(orchestrator.SessionsRoot(m.eng.Repo()), "attachments")
+			if _, err := os.Stat(attDir); !os.IsNotExist(err) {
+				t.Fatalf("expected no attachments dir created, stat err = %v", err)
+			}
+		})
+	}
+}
+
+func TestBracketedPastePNGInvalidAndOversizeError(t *testing.T) {
+	rawPNG := testPNGBytes(t)
+	b64 := base64.StdEncoding.EncodeToString(rawPNG)
+
+	assertErrorNoInsert := func(t *testing.T, m *Model) {
+		t.Helper()
+		if got := m.ta.Value(); got != "" {
+			t.Fatalf("textarea = %q, want empty", got)
+		}
+		if len(m.blocks) == 0 {
+			t.Fatalf("expected error block")
+		}
+		last := m.blocks[len(m.blocks)-1]
+		if last.kind != bkInfo || last.level != orchestrator.LError {
+			t.Fatalf("last block = (%v, %v), want (bkInfo, LError)", last.kind, last.level)
+		}
+	}
+
+	t.Run("corrupt base64", func(t *testing.T) {
+		m := newTestModel(t)
+		m.mode = modePrompt
+		_, _ = m.Update(tea.KeyMsg{
+			Type:  tea.KeyRunes,
+			Runes: []rune("data:image/png;base64,iVBORw0KGgo!!!bad!!!"),
+			Paste: true,
+		})
+		assertErrorNoInsert(t, m)
+	})
+
+	t.Run("oversize PNG", func(t *testing.T) {
+		orig := maxPastedPNGBytes
+		maxPastedPNGBytes = 32
+		defer func() { maxPastedPNGBytes = orig }()
+
+		m := newTestModel(t)
+		m.mode = modePrompt
+		_, _ = m.Update(tea.KeyMsg{
+			Type:  tea.KeyRunes,
+			Runes: []rune("data:image/png;base64," + b64),
+			Paste: true,
+		})
+		assertErrorNoInsert(t, m)
+	})
+
+	t.Run("SaveAttachment failure", func(t *testing.T) {
+		m := newTestModel(t)
+		m.mode = modePrompt
+		sessionsRoot := orchestrator.SessionsRoot(m.eng.Repo())
+		if err := os.MkdirAll(sessionsRoot, 0o755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(sessionsRoot, "attachments"), []byte("blocker"), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		_, _ = m.Update(tea.KeyMsg{
+			Type:  tea.KeyRunes,
+			Runes: []rune("data:image/png;base64," + b64),
+			Paste: true,
+		})
+		assertErrorNoInsert(t, m)
+	})
 }
