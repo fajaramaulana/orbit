@@ -43,15 +43,16 @@ type Bridge struct {
 	client *Client
 	cfg    orchestrator.TelegramConfig
 
-	mu           sync.Mutex
-	allowed      map[int64]bool
-	pairCode     string
-	pairExpiry   time.Time
-	lastState    string
-	lastAwait    orchestrator.InputMode
-	lastMarkdown string
-	lastVerify   string
-	warnedAPI    bool
+	mu             sync.Mutex
+	allowed        map[int64]bool
+	pairCode       string
+	pairExpiry     time.Time
+	lastState      string
+	lastAwait      orchestrator.InputMode
+	lastMarkdown   string
+	hasNewMarkdown bool
+	lastVerify     string
+	warnedAPI      bool
 
 	sendCh chan outMsg
 	cancel context.CancelFunc
@@ -180,8 +181,12 @@ func (b *Bridge) SendTestMessage(ctx context.Context) error {
 func (b *Bridge) OnEngineMsg(m orchestrator.Msg) {
 	switch ev := m.(type) {
 	case orchestrator.MarkdownMsg:
+		body := strings.TrimSpace(ev.Body)
 		b.mu.Lock()
-		b.lastMarkdown = strings.TrimSpace(ev.Body)
+		b.lastMarkdown = body
+		if body != "" {
+			b.hasNewMarkdown = true
+		}
 		b.mu.Unlock()
 	case orchestrator.VerifyEndMsg:
 		status := "PASS"
@@ -195,6 +200,7 @@ func (b *Bridge) OnEngineMsg(m orchestrator.Msg) {
 		if ev.Level == orchestrator.LSuccess && (strings.HasPrefix(ev.Text, "✓ Swarm complete:") || strings.HasPrefix(ev.Text, "✓ Parallel complete:")) {
 			b.mu.Lock()
 			lastMD := b.lastMarkdown
+			b.hasNewMarkdown = false
 			b.mu.Unlock()
 			repo := b.eng.Repo()
 			body := fmt.Sprintf("✅ orbit [%s] — %s", repoLabel(repo), strings.TrimPrefix(ev.Text, "✓ "))
@@ -214,15 +220,23 @@ func (b *Bridge) handleStatusTransition(snap orchestrator.Snapshot) {
 	prevState := b.lastState
 	prevAwait := b.lastAwait
 	lastMD := b.lastMarkdown
+	hasNewMD := b.hasNewMarkdown
 	lastVer := b.lastVerify
 	b.lastState = nextState
 	b.lastAwait = snap.Await
+	replyFinished := prevState == "working" && (nextState == "idle" || nextState == "waiting") && hasNewMD
+	if nextState == "done" || nextState == "error" || replyFinished {
+		b.hasNewMarkdown = false
+	}
 	b.mu.Unlock()
 
 	if prevState == nextState && prevAwait == snap.Await {
 		return
 	}
-	if nextState == "working" || nextState == "idle" || nextState == "waiting" {
+	if nextState == "working" {
+		return
+	}
+	if (nextState == "idle" || nextState == "waiting") && !replyFinished {
 		return
 	}
 
@@ -231,6 +245,19 @@ func (b *Bridge) handleStatusTransition(snap orchestrator.Snapshot) {
 	var msg outMsg
 
 	switch nextState {
+	case "idle", "waiting":
+		modeLabel := string(snap.ExecMode)
+		if modeLabel == "" {
+			modeLabel = string(snap.Phase)
+		}
+		body := fmt.Sprintf("✅ orbit [%s] (%s) — Balasan selesai.", repoLabel(repo), modeLabel)
+		if snap.Tokens > 0 {
+			body += fmt.Sprintf("\nTokens: %d", snap.Tokens)
+		}
+		if sum := summarizeForTelegram(lastMD, 900); sum != "" {
+			body += "\n\nRingkasan:\n" + sum
+		}
+		msg = outMsg{text: body}
 	case "done":
 		body := fmt.Sprintf("✅ %s — Selesai!\nIter: %d/%d · Tokens: %d", header, snap.Iter, snap.MaxIter, snap.Tokens)
 		if lastVer != "" {
@@ -274,7 +301,16 @@ func (b *Bridge) senderLoop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			return
+			drainCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			for {
+				select {
+				case msg := <-b.sendCh:
+					b.deliver(drainCtx, msg)
+				default:
+					cancel()
+					return
+				}
+			}
 		case msg := <-b.sendCh:
 			b.deliver(ctx, msg)
 		}

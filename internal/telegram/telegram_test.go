@@ -382,3 +382,59 @@ func TestNonBlockingAPIError(t *testing.T) {
 		t.Fatalf("expected non-blocking LWarn logged on Telegram API failure, got %+v", eng.infos)
 	}
 }
+
+func TestNotifyOnDirectReplyFinishedAndDrainOnStop(t *testing.T) {
+	eng := &mockEngine{
+		repo: orchestrator.RepoInfo{Name: "orbit", Branch: "main"},
+	}
+	post, calls, mu := newMockBot(nil, false)
+	b := NewBridge(eng, orchestrator.TelegramConfig{
+		Enabled:        true,
+		Token:          "123:ABC",
+		AllowedChatIDs: []int64{42},
+	}, post)
+
+	// 1. working -> idle with no MarkdownMsg should NOT notify.
+	b.OnEngineMsg(orchestrator.StatusMsg{Snap: orchestrator.Snapshot{Busy: true, ExecMode: orchestrator.ModeAsk}})
+	b.OnEngineMsg(orchestrator.StatusMsg{Snap: orchestrator.Snapshot{Busy: false, ExecMode: orchestrator.ModeAsk}})
+	select {
+	case msg := <-b.sendCh:
+		t.Fatalf("expected no notification when no reply markdown was emitted, got %+v", msg)
+	default:
+	}
+
+	// 2. working -> idle after MarkdownMsg sends notify-only summary with no reply_markup.
+	b.Start(context.Background())
+	b.OnEngineMsg(orchestrator.StatusMsg{Snap: orchestrator.Snapshot{Busy: true, ExecMode: orchestrator.ModeAsk}})
+	b.OnEngineMsg(orchestrator.MarkdownMsg{Body: "## Ringkasan\nBug sudah diperbaiki.\nTest lolos."})
+	b.OnEngineMsg(orchestrator.StatusMsg{Snap: orchestrator.Snapshot{Busy: false, ExecMode: orchestrator.ModeAsk, Tokens: 550}})
+
+	// 3. working -> waiting (e.g. discovery/plan reply finished) also sends notify-only summary.
+	b.OnEngineMsg(orchestrator.StatusMsg{Snap: orchestrator.Snapshot{Busy: true, ExecMode: orchestrator.ModeLoop, Phase: orchestrator.PhasePlan}})
+	b.OnEngineMsg(orchestrator.MarkdownMsg{Body: "Rencana implementasi siap."})
+	b.OnEngineMsg(orchestrator.StatusMsg{Snap: orchestrator.Snapshot{
+		Busy:     false,
+		ExecMode: orchestrator.ModeLoop,
+		Status:   orchestrator.StatusAwaitApprov,
+		Phase:    orchestrator.PhasePlan,
+		Await:    orchestrator.AwaitApproval,
+	}})
+
+	// Stop() must drain queued notifications before returning.
+	b.Stop()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(*calls) != 2 {
+		t.Fatalf("expected 2 drained sendMessage calls, got %d", len(*calls))
+	}
+	for i, c := range *calls {
+		if _, hasMarkup := c.Payload["reply_markup"]; hasMarkup {
+			t.Fatalf("call %d unexpectedly included reply_markup in notify-only mode", i)
+		}
+		txt, _ := c.Payload["text"].(string)
+		if !strings.Contains(txt, "Balasan selesai.") || !strings.Contains(txt, "Ringkasan:") {
+			t.Fatalf("call %d unexpected summary text: %q", i, txt)
+		}
+	}
+}
