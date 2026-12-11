@@ -267,6 +267,43 @@ Check cross-session savings from the terminal anytime:
 orbit stats --json | jq '.global'
 ```
 
+### 5. Telegram Bridge (Remote Control & Approvals)
+
+Monitor `orbit` state transitions, reply to Discovery questions, approve `PLAN.md` via inline buttons, and send prompts from Telegram — using `curl` long-polling (`getUpdates`, no webhook/public IP required, zero `net/http` imports).
+
+1. **Create a Telegram Bot:** Message `@BotFather` on Telegram, run `/newbot`, and copy the bot token.
+2. **Configure `orbit`:** Add `[telegram]` to `~/.config/orbit/config.toml` (or export `ORBIT_TELEGRAM_TOKEN`):
+
+```toml
+[telegram]
+enabled = true
+token = "123456789:AAH..."
+allowed_chat_ids = [] # leave empty to pair once via /pair <code>
+poll_timeout_sec = 25
+```
+
+> Or use the environment variable without editing `config.toml`:
+> ```bash
+> export ORBIT_TELEGRAM_TOKEN="123456789:AAH..."
+> ```
+
+3. **Launch & Pair (`allowed_chat_ids`):**
+   - Start `orbit` (or `orbit run ...`). When `allowed_chat_ids` is empty, `orbit` prints a one-time pairing code (valid for 5 minutes), e.g.:
+     ```text
+     📱 Telegram bridge aktif (allowed_chat_ids kosong) — kirim /pair A1B2C3 ke bot Anda.
+     ```
+   - Send `/pair A1B2C3` to your bot in Telegram. `orbit` saves your `chat_id` into `~/.config/orbit/config.toml` and ignores all other chats.
+   - In the TUI, you can inspect or test the bridge anytime:
+     ```text
+     /telegram status    # show active status, allowed_chat_ids, or active pair code
+     /telegram test      # send a test ping to all allowed_chat_ids
+     /telegram pair      # generate a new one-time /pair code (5-minute TTL)
+     ```
+4. **Control `orbit` from Telegram:**
+   - **Send prompts / replies:** Send plain text when `orbit` is idle (starts a task/prompt) or during `DISCOVERY` (answers the interviewer).
+   - **Approve / Cancel `PLAN.md`:** When `orbit` reaches `PLAN` approval, Telegram receives inline buttons (`✅ Approve` / `❌ Cancel`), or you can reply with revision feedback.
+   - **Bot commands:** `/status` (state, phase, iter, model, tokens), `/stop` (interrupt active run), `/done` (finish `DISCOVERY` → `SPEC` + `PLAN`), `/help`.
+
 ---
 
 ## Reference
@@ -365,6 +402,7 @@ Scans `~/.local/share/orbit/sessions/*/*` across all repositories, filters by re
 | `protected_paths` | `[".env", ".env.*", "secrets/**"]` | Glob patterns protected from coder edits (auto-reverted by Git Guard) |
 | `blocked_commands` | `["rm -rf /", "DROP TABLE", "terraform apply", "kubectl delete"]` | Shell commands forbidden in prompts and flagged in `PLAN.md` |
 | `[hooks]` | `{}` | Global shell hooks: `pre_verify`, `post_code`, `on_done`, `on_fail` |
+| `[telegram]` | `{enabled = false}` | Telegram Bot API bridge (`enabled`, `token`, `allowed_chat_ids`, `poll_timeout_sec`) |
 | `[repos."<path>"]` | `{}` | Per-repo overrides: `verify_cmd`, `protected_paths`, `blocked_commands`, `[repos."<path>".hooks]` |
 
 ### Environment Variables
@@ -382,6 +420,7 @@ Scans `~/.local/share/orbit/sessions/*/*` across all repositories, filters by re
 | `ORBIT_VERIFY` | Override local verifier command(s), separated by `;;` or newlines |
 | `ORBIT_SKIP_PERMISSIONS` | Set to `1` to force `skip_permissions = true` |
 | `ORBIT_NO_GLOBAL_RULES` | Set to `1` to disable auto-loading local user rules |
+| `ORBIT_TELEGRAM_TOKEN` | Set Telegram Bot token and auto-enable the Telegram bridge |
 | `VISUAL` / `EDITOR` | External editor used by `Ctrl+G` and `/remember edit` (fallback `vi`/`nano`) |
 | `TMUX` | Auto-detected to wrap OSC 52 clipboard and OSC 9 notifications in tmux passthrough |
 
@@ -429,6 +468,7 @@ Scans `~/.local/share/orbit/sessions/*/*` across all repositories, filters by re
 | **Optimization** | `/effort [auto\|low\|medium\|high\|xhigh\|max]` | — | Set reasoning effort (`agy --effort`; auto-omitted for models with built-in effort suffix) |
 | **Optimization** | `/economy [on\|off]` | — | Toggle economy mode (fast model for interview, ask, iter-1, and small verified diffs) |
 | **Extensions** | `/mcp [list\|add\|remove\|enable\|disable]` | — | Manage MCP servers via `agy mcp` |
+| **Extensions** | `/telegram [status\|test\|pair]` | — | Inspect Telegram bridge, send test ping, or generate one-time `/pair` code |
 | **Extensions** | `/remember [rule\|edit\|clear]` | `/rule` | Manage persistent per-repo correction rules (stored outside repo) |
 | **Extensions** | `/worktree [list\|add\|remove]` | `/wt` | List, create, or remove git worktrees |
 | **System** | `/stats` | — | Show session & global token/call/duration telemetry + RTK/Caveman savings |
