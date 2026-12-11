@@ -231,13 +231,13 @@ func TestWhitelistAndPairing(t *testing.T) {
 		t.Fatalf("expected one-time code to expire after first use")
 	}
 
-	// Now paired chat 999 can start a task.
+	// Paired chat 999 cannot trigger StartTask in notify-only mode.
 	b.HandleUpdate(context.Background(), Update{
 		UpdateID: 5,
 		Message:  &Message{Chat: Chat{ID: 999}, Text: "add unit tests"},
 	})
-	if eng.startedTask != "add unit tests" {
-		t.Fatalf("expected StartTask called, got %q", eng.startedTask)
+	if eng.startedTask != "" {
+		t.Fatalf("expected StartTask NOT called in notify-only mode, got %q", eng.startedTask)
 	}
 
 	// Drain sender once via deliver directly to verify sendMessage works.
@@ -249,7 +249,7 @@ func TestWhitelistAndPairing(t *testing.T) {
 	mu.Unlock()
 }
 
-func TestGetUpdatesAndCommands(t *testing.T) {
+func TestNotifyOnlyIgnoresInteractiveCommands(t *testing.T) {
 	eng := &mockEngine{
 		repo: orchestrator.RepoInfo{Name: "orbit", Branch: "main"},
 		snap: orchestrator.Snapshot{
@@ -260,12 +260,7 @@ func TestGetUpdatesAndCommands(t *testing.T) {
 			Busy:     true,
 		},
 	}
-	updates := []Update{
-		{UpdateID: 10, Message: &Message{Chat: Chat{ID: 111}, Text: "/status"}},
-		{UpdateID: 11, Message: &Message{Chat: Chat{ID: 111}, Text: "/stop"}},
-		{UpdateID: 12, Message: &Message{Chat: Chat{ID: 222}, Text: "/stop"}}, // unauthorized
-	}
-	post, calls, mu := newMockBot(updates, false)
+	post, calls, mu := newMockBot(nil, false)
 	b := NewBridge(eng, orchestrator.TelegramConfig{
 		Enabled:        true,
 		Token:          "123:ABC",
@@ -273,42 +268,42 @@ func TestGetUpdatesAndCommands(t *testing.T) {
 		PollTimeoutSec: 1,
 	}, post)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	b.Start(ctx)
-	time.Sleep(120 * time.Millisecond)
-	cancel()
-	b.Stop()
-
-	if !eng.interrupted {
-		t.Fatalf("expected /stop from allowed chat 111 to call Interrupt")
+	// Allowed chat sending /stop or /done or callback must NOT mutate engine.
+	b.HandleUpdate(context.Background(), Update{UpdateID: 10, Message: &Message{Chat: Chat{ID: 111}, Text: "/stop"}})
+	b.HandleUpdate(context.Background(), Update{UpdateID: 11, Message: &Message{Chat: Chat{ID: 111}, Text: "/done"}})
+	b.HandleUpdate(context.Background(), Update{UpdateID: 12, Message: &Message{Chat: Chat{ID: 222}, Text: "/stop"}}) // unauthorized
+	b.HandleUpdate(context.Background(), Update{
+		UpdateID:      13,
+		CallbackQuery: &CallbackQuery{ID: "cq-1", Data: "approve", Message: &Message{Chat: Chat{ID: 111}}},
+	})
+	if eng.interrupted || eng.finished || eng.approved {
+		t.Fatalf("expected no engine mutations in notify-only mode, got interrupted=%v finished=%v approved=%v", eng.interrupted, eng.finished, eng.approved)
 	}
+
+	// Drain outbound queue and verify unauthorized chat 222 gets nothing.
+	for {
+		select {
+		case msg := <-b.sendCh:
+			b.deliver(context.Background(), msg)
+		default:
+			goto doneDrain
+		}
+	}
+doneDrain:
 	mu.Lock()
 	defer mu.Unlock()
-	var sent int
 	for _, c := range *calls {
 		if c.Method == "sendMessage" {
-			sent++
 			if cid, ok := c.Payload["chat_id"].(float64); ok && int64(cid) == 222 {
 				t.Fatalf("unexpected message sent to unauthorized chat 222")
 			}
 		}
 	}
-	if sent < 2 {
-		t.Fatalf("expected at least 2 sendMessage replies (/status and /stop), got %d", sent)
-	}
 }
 
-func TestCallbackApprovalAndNotifications(t *testing.T) {
+func TestNotifyOnlyDoneSummaryAndNoWaitingPrompts(t *testing.T) {
 	eng := &mockEngine{
 		repo: orchestrator.RepoInfo{Name: "orbit", Branch: "main"},
-		snap: orchestrator.Snapshot{
-			Status:   orchestrator.StatusAwaitApprov,
-			ExecMode: orchestrator.ModeLoop,
-			Phase:    orchestrator.PhasePlan,
-			Await:    orchestrator.AwaitApproval,
-			Iter:     1,
-			MaxIter:  5,
-		},
 	}
 	post, calls, mu := newMockBot(nil, false)
 	b := NewBridge(eng, orchestrator.TelegramConfig{
@@ -317,47 +312,57 @@ func TestCallbackApprovalAndNotifications(t *testing.T) {
 		AllowedChatIDs: []int64{42},
 	}, post)
 
-	// Simulate state transition to AwaitApproval.
-	b.OnEngineMsg(orchestrator.MarkdownMsg{Body: "# PLAN\n1. Step one"})
-	b.OnEngineMsg(orchestrator.StatusMsg{Snap: eng.snap})
+	// Waiting/approval transitions must NOT send interactive prompts.
+	b.OnEngineMsg(orchestrator.StatusMsg{Snap: orchestrator.Snapshot{
+		Status: orchestrator.StatusAwaitApprov,
+		Phase:  orchestrator.PhasePlan,
+		Await:  orchestrator.AwaitApproval,
+	}})
+	select {
+	case msg := <-b.sendCh:
+		t.Fatalf("expected no waiting/approval notification in notify-only mode, got %+v", msg)
+	default:
+	}
 
-	// Deliver queued notification synchronously.
+	// Done transition must send a concise summarized notification.
+	b.OnEngineMsg(orchestrator.MarkdownMsg{Body: "## VERDICT: APPROVE\n\nAll tests pass.\n```go\nfunc ignoredCodeBlock() {}\n```\nClean diff."})
+	b.OnEngineMsg(orchestrator.StatusMsg{Snap: orchestrator.Snapshot{
+		Status:  orchestrator.StatusSuccess,
+		Phase:   orchestrator.PhaseReview,
+		Iter:    2,
+		MaxIter: 5,
+		Tokens:  1234,
+	}})
+
 	select {
 	case msg := <-b.sendCh:
 		b.deliver(context.Background(), msg)
 	default:
-		t.Fatalf("expected approval notification queued")
+		t.Fatalf("expected completion summary notification queued")
 	}
 
-	// Press inline Approve button.
-	b.HandleUpdate(context.Background(), Update{
-		UpdateID: 20,
-		CallbackQuery: &CallbackQuery{
-			ID:      "cq-1",
-			Data:    "approve",
-			Message: &Message{Chat: Chat{ID: 42}},
-		},
-	})
-	if !eng.approved {
-		t.Fatalf("expected Approve() called on inline approve callback")
+	// Swarm completion info also triggers a summarized notification.
+	b.OnEngineMsg(orchestrator.MarkdownMsg{Body: "## Swarm Result\nWorker 1 done\nWorker 2 done"})
+	b.OnEngineMsg(orchestrator.InfoMsg{Level: orchestrator.LSuccess, Text: "✓ Swarm complete: 2/2 workers succeeded."})
+	select {
+	case msg := <-b.sendCh:
+		b.deliver(context.Background(), msg)
+	default:
+		t.Fatalf("expected swarm completion summary notification queued")
 	}
 
 	mu.Lock()
 	defer mu.Unlock()
-	var sawInlineKeyboard, sawAnswerCallback bool
-	for _, c := range *calls {
-		if c.Method == "sendMessage" && c.Payload["reply_markup"] != nil {
-			sawInlineKeyboard = true
-		}
-		if c.Method == "answerCallbackQuery" {
-			sawAnswerCallback = true
-		}
+	if len(*calls) < 2 {
+		t.Fatalf("expected 2 sendMessage calls, got %d", len(*calls))
 	}
-	if !sawInlineKeyboard {
-		t.Fatalf("expected inline_keyboard markup in approval notification")
+	firstText, _ := (*calls)[0].Payload["text"].(string)
+	if !strings.Contains(firstText, "Selesai!") || !strings.Contains(firstText, "Ringkasan:") || strings.Contains(firstText, "ignoredCodeBlock") {
+		t.Fatalf("unexpected done summary text: %q", firstText)
 	}
-	if !sawAnswerCallback {
-		t.Fatalf("expected answerCallbackQuery call")
+	secondText, _ := (*calls)[1].Payload["text"].(string)
+	if !strings.Contains(secondText, "Swarm complete: 2/2") || !strings.Contains(secondText, "Ringkasan:") {
+		t.Fatalf("unexpected swarm summary text: %q", secondText)
 	}
 }
 
@@ -375,37 +380,5 @@ func TestNonBlockingAPIError(t *testing.T) {
 	b.deliver(context.Background(), outMsg{chatID: 42, text: "hello"})
 	if len(eng.infos) == 0 || eng.infos[0].Level != orchestrator.LWarn {
 		t.Fatalf("expected non-blocking LWarn logged on Telegram API failure, got %+v", eng.infos)
-	}
-}
-
-func TestDiscoveryReplyAndDone(t *testing.T) {
-	eng := &mockEngine{
-		repo: orchestrator.RepoInfo{Name: "orbit", Branch: "main"},
-		snap: orchestrator.Snapshot{
-			Phase: orchestrator.PhaseDiscovery,
-			Await: orchestrator.AwaitDiscovery,
-		},
-	}
-	post, _, _ := newMockBot(nil, false)
-	b := NewBridge(eng, orchestrator.TelegramConfig{
-		Enabled:        true,
-		Token:          "123:ABC",
-		AllowedChatIDs: []int64{7},
-	}, post)
-
-	b.HandleUpdate(context.Background(), Update{
-		UpdateID: 1,
-		Message:  &Message{Chat: Chat{ID: 7}, Text: "use postgres"},
-	})
-	if eng.repliedText != "use postgres" {
-		t.Fatalf("expected Reply('use postgres'), got %q", eng.repliedText)
-	}
-
-	b.HandleUpdate(context.Background(), Update{
-		UpdateID: 2,
-		Message:  &Message{Chat: Chat{ID: 7}, Text: "/done"},
-	})
-	if !eng.finished {
-		t.Fatalf("expected FinishDiscovery() called on /done")
 	}
 }

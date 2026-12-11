@@ -190,6 +190,18 @@ func (e *Engine) RunParallelSubagents(tasks []string) error {
 		}
 		results := make([]workerResult, len(clean))
 		var wg sync.WaitGroup
+		pctx, pcancel := context.WithCancel(ctx)
+		defer pcancel()
+		var failMu sync.Mutex
+		var firstFailErr error
+		setFailErr := func(err error) {
+			failMu.Lock()
+			if firstFailErr == nil {
+				firstFailErr = err
+			}
+			failMu.Unlock()
+			pcancel()
+		}
 		repoCtx := e.repoContext()
 		convCtx := LoadRepoConventions(e.Repo())
 		pinCtx := e.pinnedFilesSection()
@@ -211,7 +223,7 @@ func (e *Engine) RunParallelSubagents(tasks []string) error {
 				full := prompts.Compose(prompts.Quick, repoCtx, convCtx, pinCtx,
 					"# SUBAGENT ROLE: PARALLEL RESEARCH (READ-ONLY)\nFocus strictly on the sub-task below. NEVER modify files. Provide a sharp, actionable summary.",
 					"# SUB-TASK\n"+e.ExpandContextMentions(tsk))
-				res, err := e.runAgentOnce(ctx, agentRun{
+				res, err := e.runAgentOnce(pctx, agentRun{
 					role:       prompts.Quick,
 					agentName:  name,
 					isSubagent: true,
@@ -224,6 +236,9 @@ func (e *Engine) RunParallelSubagents(tasks []string) error {
 					note:       name,
 					quiet:      true,
 				})
+				if err != nil && (IsFailFastError(err) || errors.Is(err, ErrRateLimited)) {
+					setFailErr(err)
+				}
 				results[idx] = workerResult{
 					idx:   idx,
 					task:  tsk,
@@ -235,6 +250,9 @@ func (e *Engine) RunParallelSubagents(tasks []string) error {
 			}(i, task)
 		}
 		wg.Wait()
+		if firstFailErr != nil {
+			return firstFailErr
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

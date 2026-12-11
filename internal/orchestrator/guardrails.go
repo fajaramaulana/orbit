@@ -242,6 +242,10 @@ var (
 			re:   regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`),
 		},
 		{
+			kind: "google_api_key",
+			re:   regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{35}\b`),
+		},
+		{
 			kind: "github_token",
 			re:   regexp.MustCompile(`\b(?:github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,})\b`),
 		},

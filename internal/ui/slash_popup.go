@@ -50,6 +50,7 @@ var builtinCommands = []CommandDef{
 	{Name: "/goal", Args: "[objective|status|edit]", Description: "View/edit active GOAL contract or start a quick Guided Goal", Category: "Execution"},
 	{Name: "/subagent", Aliases: []string{"/sa"}, Args: "[role] [--model m] <task>", Description: "Run a dedicated subagent (research|review|coder) with live telemetry", Category: "Execution", NeedsArgs: true},
 	{Name: "/parallel", Aliases: []string{"/par"}, Args: "<t1> ;; <t2>", Description: "Fan out multiple parallel subagents concurrently", Category: "Execution", NeedsArgs: true},
+	{Name: "/swarm", Args: "<t1> ;; <t2>", Description: "Run isolated git-worktree Coder workers concurrently", Category: "Execution", NeedsArgs: true},
 	{Name: "/agents", Description: "Show active & recent agents/subagents with models and tokens", Category: "Execution"},
 	{Name: "/caveman", Args: "[off|lite|full|ultra]", Description: "Caveman ultra-terse output mode to save tokens", Category: "Optimization"},
 	{Name: "/compress", Aliases: []string{"/rtk"}, Args: "[on|off]", Description: "RTK-style CLI output compression before entering AI context", Category: "Optimization"},

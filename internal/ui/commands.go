@@ -158,6 +158,8 @@ func (m *Model) runCommand(text string) tea.Cmd {
 		return m.cmdSubagent(rest)
 	case "/parallel", "/par":
 		return m.cmdParallel(rest)
+	case "/swarm":
+		return m.cmdSwarm(rest)
 	case "/agents":
 		m.showAgents()
 		return m.switchTab(tabStream)
@@ -502,6 +504,15 @@ func (m *Model) cmdParallel(rest string) tea.Cmd {
 	parts := strings.Split(rest, ";;")
 	m.addUser("⚡ /parallel " + rest)
 	if err := m.eng.RunParallelSubagents(parts); err != nil {
+		m.addInfo(orchestrator.LError, "✗ "+err.Error())
+	}
+	return m.switchTab(tabStream)
+}
+
+func (m *Model) cmdSwarm(rest string) tea.Cmd {
+	parts := strings.Split(rest, ";;")
+	m.addUser("🐝 /swarm " + rest)
+	if err := m.eng.RunSwarm(parts); err != nil {
 		m.addInfo(orchestrator.LError, "✗ "+err.Error())
 	}
 	return m.switchTab(tabStream)

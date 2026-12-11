@@ -168,9 +168,185 @@ func isUTF8Boundary(s string, i int) bool {
 	return i-j == need
 }
 
+// ErrToSGuardrail is returned when options, binary, or environment attempt to
+// bypass official Gemini CLI / API paths, auth, TLS, or quota/rate limits.
+var ErrToSGuardrail = errors.New("tos/official-path guardrail violation")
+
+var disallowedExtraFlags = map[string]bool{
+	"api-url":              true,
+	"base-url":             true,
+	"endpoint":             true,
+	"api-endpoint":         true,
+	"private-endpoint":     true,
+	"custom-endpoint":      true,
+	"gemini-api-base":      true,
+	"google-api-base":      true,
+	"code-assist-endpoint": true,
+	"vertex-endpoint":      true,
+	"scrape":               true,
+	"scraping":             true,
+	"no-auth":              true,
+	"skip-auth":            true,
+	"bypass-auth":          true,
+	"disable-auth":         true,
+	"bypass-quota":         true,
+	"ignore-quota":         true,
+	"skip-quota":           true,
+	"ignore-rate-limit":    true,
+	"no-rate-limit":        true,
+	"rotate-keys":          true,
+	"key-pool":             true,
+	"multi-key":            true,
+	"key-rotation":         true,
+	"spoof-user-agent":     true,
+	"cookie":               true,
+	"session-cookie":       true,
+	"insecure":             true,
+	"tls-skip-verify":      true,
+	"skip-tls-verify":      true,
+	"no-verify-ssl":        true,
+}
+
+// ValidateBinaryName verifies that bin's base name refers to an official
+// Gemini/agy CLI binary (or test fake-agy).
+func ValidateBinaryName(bin string) error {
+	bin = strings.TrimSpace(bin)
+	if bin == "" {
+		return errors.New("empty agy binary path")
+	}
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(bin), ".exe"))
+	if !isOfficialBinaryName(base) {
+		return fmt.Errorf("%w: unofficial binary %q (only official agy/gemini CLI is permitted)", ErrToSGuardrail, filepath.Base(bin))
+	}
+	return nil
+}
+
+// ValidateBinary verifies that bin points to an executable official Gemini/agy
+// CLI binary (or test fake-agy), rejecting scraping or unofficial binaries.
+func ValidateBinary(bin string) error {
+	if err := ValidateBinaryName(bin); err != nil {
+		return err
+	}
+	bin = strings.TrimSpace(bin)
+	if !filepath.IsAbs(bin) && !strings.ContainsRune(bin, filepath.Separator) {
+		resolved, err := exec.LookPath(bin)
+		if err != nil {
+			return fmt.Errorf("agy binary %q: %w", bin, err)
+		}
+		bin = resolved
+	}
+	st, err := os.Stat(bin)
+	if err != nil {
+		return fmt.Errorf("agy binary %q: %w", bin, err)
+	}
+	if st.IsDir() {
+		return fmt.Errorf("agy binary %q is a directory", bin)
+	}
+	if st.Mode()&0o111 == 0 {
+		return fmt.Errorf("agy binary %q is not executable", bin)
+	}
+	return nil
+}
+
+func isOfficialBinaryName(base string) bool {
+	return base == "agy" || base == "gemini" || base == "fake-agy" ||
+		strings.HasPrefix(base, "agy-") || strings.HasPrefix(base, "gemini-")
+}
+
+// ValidateOptions enforces official CLI/API usage, failing fast on private
+// endpoint overrides, scraping flags, TLS-bypass, or auth/quota bypasses.
+func ValidateOptions(o Options) error {
+	if o.Binary != "" {
+		if err := ValidateBinary(o.Binary); err != nil {
+			return err
+		}
+	}
+	if err := validateExtraArgs(o.ExtraArgs); err != nil {
+		return err
+	}
+	if err := validateEnvSlice(os.Environ()); err != nil {
+		return err
+	}
+	return validateEnvSlice(o.Env)
+}
+
+func validateExtraArgs(args []string) error {
+	for _, arg := range args {
+		name := strings.TrimSpace(arg)
+		if !strings.HasPrefix(name, "-") {
+			continue
+		}
+		name = strings.TrimLeft(name, "-")
+		if k, _, ok := strings.Cut(name, "="); ok {
+			name = k
+		}
+		if disallowedExtraFlags[strings.ToLower(name)] {
+			return fmt.Errorf("%w: disallowed flag %q (official Gemini CLI/API paths and auth/quota limits must not be bypassed)", ErrToSGuardrail, arg)
+		}
+	}
+	return nil
+}
+
+// ValidateEnv checks an environment slice for ToS/official-path violations.
+func ValidateEnv(env []string) error {
+	return validateEnvSlice(env)
+}
+
+func validateEnvSlice(env []string) error {
+	for _, entry := range env {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		ku := strings.ToUpper(strings.TrimSpace(k))
+		vu := strings.TrimSpace(v)
+		if vu == "" {
+			continue
+		}
+		if ku == "NODE_TLS_REJECT_UNAUTHORIZED" && (vu == "0" || strings.EqualFold(vu, "false")) {
+			return fmt.Errorf("%w: NODE_TLS_REJECT_UNAUTHORIZED=%s is forbidden", ErrToSGuardrail, vu)
+		}
+		switch ku {
+		case "GEMINI_API_KEYS", "GOOGLE_API_KEYS", "API_KEY_POOL", "ROTATE_API_KEYS", "AGY_API_KEYS":
+			return fmt.Errorf("%w: multi-key rotation/pool env %s is forbidden (use a single official credential)", ErrToSGuardrail, ku)
+		case "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_API_KEY", "AGY_API_KEY":
+			if strings.ContainsAny(vu, ",; \t\r\n") {
+				return fmt.Errorf("%w: multi-key value in %s is forbidden (use a single official credential)", ErrToSGuardrail, ku)
+			}
+		case "GEMINI_AUTH_BYPASS", "AGY_BYPASS_AUTH", "AGY_BYPASS_QUOTA", "GEMINI_BYPASS_QUOTA", "GEMINI_SCRAPE", "AGY_SCRAPE":
+			if vu != "0" && !strings.EqualFold(vu, "false") {
+				return fmt.Errorf("%w: bypass/scraping env %s is forbidden", ErrToSGuardrail, ku)
+			}
+		}
+		if isUnofficialEndpointEnv(ku) {
+			return fmt.Errorf("%w: unofficial endpoint override %s is forbidden", ErrToSGuardrail, ku)
+		}
+	}
+	return nil
+}
+
+func isUnofficialEndpointEnv(ku string) bool {
+	prefixes := []string{"GEMINI_", "GOOGLE_GEMINI_", "AGY_", "ANTIGRAVITY_", "CODE_ASSIST_", "CLOUD_CODE_", "CLOUDCODE_", "GOOGLE_API_"}
+	suffixes := []string{"_BASE_URL", "_API_URL", "_API_BASE", "_ENDPOINT"}
+	for _, p := range prefixes {
+		if !strings.HasPrefix(ku, p) {
+			continue
+		}
+		for _, s := range suffixes {
+			if strings.HasSuffix(ku, s) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // FindBinary locates the official agy binary.
 func FindBinary() (string, error) {
 	if p := os.Getenv("ORBIT_AGY_BIN"); p != "" {
+		if err := ValidateBinary(p); err != nil {
+			return "", err
+		}
 		return p, nil
 	}
 	if p, err := exec.LookPath("agy"); err == nil {
@@ -196,6 +372,9 @@ func Run(ctx context.Context, o Options, onEvent func(Event)) (Result, error) {
 	if onEvent == nil {
 		onEvent = func(Event) {}
 	}
+	if err := ValidateOptions(o); err != nil {
+		return Result{}, err
+	}
 	bin := o.Binary
 	if bin == "" {
 		b, err := FindBinary()
@@ -203,6 +382,9 @@ func Run(ctx context.Context, o Options, onEvent func(Event)) (Result, error) {
 			return Result{}, err
 		}
 		bin = b
+	}
+	if err := ValidateBinary(bin); err != nil {
+		return Result{}, err
 	}
 	grace := o.KillGrace
 	if grace <= 0 {
@@ -473,12 +655,17 @@ func readLines(r io.Reader, fn func([]byte)) {
 
 // ListModels runs `agy models` and returns (id, label) pairs.
 func ListModels(ctx context.Context, bin string) ([][2]string, error) {
+	if err := validateEnvSlice(os.Environ()); err != nil {
+		return nil, err
+	}
 	if bin == "" {
 		b, err := FindBinary()
 		if err != nil {
 			return nil, err
 		}
 		bin = b
+	} else if err := ValidateBinary(bin); err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
@@ -495,6 +682,40 @@ func ListModels(ctx context.Context, bin string) ([][2]string, error) {
 		return nil, err
 	}
 	return models, nil
+}
+
+// UpdateCLI runs `agy update` on the official local agy binary.
+func UpdateCLI(ctx context.Context, bin string) (string, error) {
+	if err := validateEnvSlice(os.Environ()); err != nil {
+		return "", err
+	}
+	if bin == "" {
+		b, err := FindBinary()
+		if err != nil {
+			return "", err
+		}
+		bin = b
+	} else if err := ValidateBinary(bin); err != nil {
+		return "", err
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, bin, "update")
+	cmd.Stdin = nil
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Cancel = func() error { KillGroup(cmd.Process.Pid, syscall.SIGKILL); return nil }
+	out, err := cmd.CombinedOutput()
+	if cmd.Process != nil {
+		KillGroup(cmd.Process.Pid, syscall.SIGKILL)
+	}
+	text := strings.TrimSpace(string(out))
+	if err != nil {
+		if text != "" {
+			return text, fmt.Errorf("agy update: %s (%w)", text, err)
+		}
+		return "", fmt.Errorf("agy update: %w", err)
+	}
+	return text, nil
 }
 
 // ParseModels parses `agy models` output ("id<TAB>Label" per line).

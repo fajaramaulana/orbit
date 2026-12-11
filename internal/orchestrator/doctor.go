@@ -55,6 +55,7 @@ type DoctorDeps struct {
 	FindAgy    func() (string, error)
 	ListModels func(ctx context.Context, bin string) ([][2]string, error)
 	Getenv     func(key string) string
+	Environ    func() []string
 }
 
 func defaultDoctorDeps() DoctorDeps {
@@ -74,6 +75,7 @@ func defaultDoctorDeps() DoctorDeps {
 		FindAgy:    runner.FindBinary,
 		ListModels: runner.ListModels,
 		Getenv:     os.Getenv,
+		Environ:    os.Environ,
 	}
 }
 
@@ -96,6 +98,9 @@ func mergeDoctorDeps(in *DoctorDeps) DoctorDeps {
 	}
 	if in.Getenv != nil {
 		d.Getenv = in.Getenv
+	}
+	if in.Environ != nil {
+		d.Environ = in.Environ
 	}
 	return d
 }
@@ -322,6 +327,22 @@ func RunDoctor(ctx context.Context, cwd string, customDeps *DoctorDeps) DoctorRe
 		rep.add("local_rules", CheckWarn, "no AGENTS.md / CLAUDE.md or global rules detected")
 	} else {
 		rep.add("local_rules", CheckPass, strings.Join(ruleParts, " · "))
+	}
+
+	// 11. Gemini ToS guardrails (official binary name + clean environment)
+	var tosErrs []string
+	if err := runner.ValidateEnv(deps.Environ()); err != nil {
+		tosErrs = append(tosErrs, err.Error())
+	}
+	if agyErr == nil && agyBin != "" {
+		if err := runner.ValidateBinaryName(agyBin); err != nil {
+			tosErrs = append(tosErrs, err.Error())
+		}
+	}
+	if len(tosErrs) > 0 {
+		rep.add("tos_guardrails", CheckFail, strings.Join(tosErrs, "; "))
+	} else {
+		rep.add("tos_guardrails", CheckPass, "official agy/gemini CLI path and clean environment verified")
 	}
 
 	return rep
