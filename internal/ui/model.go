@@ -9,6 +9,7 @@ import (
 
 	"github.com/fajaramaulana/orbit/internal/orchestrator"
 	"github.com/fajaramaulana/orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/telegram"
 	"github.com/fajaramaulana/orbit/internal/updater"
 
 	"github.com/charmbracelet/bubbles/key"
@@ -135,6 +136,12 @@ type Model struct {
 	updateAvailable string
 	updateApplying  bool
 	updateDeps      *updater.Deps
+	tgBridge        *telegram.Bridge
+}
+
+// SetTelegramBridge attaches an active Telegram bridge for /telegram commands.
+func (m *Model) SetTelegramBridge(b *telegram.Bridge) {
+	m.tgBridge = b
 }
 
 func (m *Model) currentLastAgentText() string {

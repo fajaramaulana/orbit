@@ -39,6 +39,19 @@ type RepoConfig struct {
 	Hooks           HooksConfig `toml:"hooks,omitempty" json:"hooks,omitempty"`
 }
 
+// TelegramConfig configures the optional Telegram Bot API bridge ([telegram] in config.toml).
+type TelegramConfig struct {
+	Enabled        bool    `toml:"enabled" json:"enabled"`
+	Token          string  `toml:"token,omitempty" json:"token,omitempty"`
+	AllowedChatIDs []int64 `toml:"allowed_chat_ids,omitempty" json:"allowed_chat_ids,omitempty"`
+	PollTimeoutSec int     `toml:"poll_timeout_sec,omitempty" json:"poll_timeout_sec,omitempty"`
+}
+
+// IsActive reports whether the Telegram bridge is enabled with a non-empty bot token.
+func (t TelegramConfig) IsActive() bool {
+	return t.Enabled && strings.TrimSpace(t.Token) != ""
+}
+
 // Config is user-level configuration stored in ~/.config/orbit/config.toml
 // (never inside the target repository).
 type Config struct {
@@ -65,6 +78,7 @@ type Config struct {
 	ProtectedPaths  []string              `toml:"protected_paths,omitempty" json:"protected_paths,omitempty"`
 	BlockedCommands []string              `toml:"blocked_commands,omitempty" json:"blocked_commands,omitempty"`
 	Hooks           HooksConfig           `toml:"hooks,omitempty" json:"hooks,omitempty"`
+	Telegram        TelegramConfig        `toml:"telegram,omitempty" json:"telegram,omitempty"`
 	Repos           map[string]RepoConfig `toml:"repos,omitempty" json:"repos,omitempty"`
 }
 
@@ -273,6 +287,10 @@ func (c *Config) normalize() {
 	if c.Caveman == "" {
 		c.Caveman = d.Caveman
 	}
+	c.Telegram.Token = strings.TrimSpace(c.Telegram.Token)
+	if c.Telegram.PollTimeoutSec <= 0 {
+		c.Telegram.PollTimeoutSec = 25
+	}
 	if c.Repos == nil {
 		c.Repos = map[string]RepoConfig{}
 	}
@@ -396,6 +414,10 @@ func LoadConfigWithErr(createIfMissing bool) (Config, error) {
 	}
 	if os.Getenv("ORBIT_SKIP_PERMISSIONS") == "1" {
 		c.SkipPermissions = true
+	}
+	if v := strings.TrimSpace(os.Getenv("ORBIT_TELEGRAM_TOKEN")); v != "" {
+		c.Telegram.Token = v
+		c.Telegram.Enabled = true
 	}
 	c.normalize()
 	return c, decodeErr

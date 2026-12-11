@@ -86,6 +86,8 @@ type Engine struct {
 	planCache        planProgressCache
 	sleepFunc        func(ctx context.Context, d time.Duration) error
 	runFunc          func(ctx context.Context, o runner.Options, onEvent func(runner.Event)) (runner.Result, error)
+	listenerMu       sync.RWMutex
+	listeners        []func(Msg)
 }
 
 // New creates an engine bound to cwd.
@@ -320,6 +322,44 @@ func (e *Engine) emit(m Msg) {
 	case e.events <- m:
 	case <-e.root.Done():
 	}
+	e.listenerMu.RLock()
+	ls := append(([]func(Msg))(nil), e.listeners...)
+	e.listenerMu.RUnlock()
+	for _, fn := range ls {
+		if fn != nil {
+			fn(m)
+		}
+	}
+}
+
+// AddEventListener registers a non-blocking observer invoked for every emitted Msg.
+func (e *Engine) AddEventListener(fn func(Msg)) {
+	if fn == nil {
+		return
+	}
+	e.listenerMu.Lock()
+	e.listeners = append(e.listeners, fn)
+	e.listenerMu.Unlock()
+}
+
+// Info emits an informational line to the UI/log stream.
+func (e *Engine) Info(l Level, format string, a ...any) {
+	e.info(l, format, a...)
+}
+
+// AddTelegramAllowedChatID appends chatID to Telegram AllowedChatIDs and persists config.toml.
+func (e *Engine) AddTelegramAllowedChatID(chatID int64) error {
+	e.mu.Lock()
+	for _, id := range e.cfg.Telegram.AllowedChatIDs {
+		if id == chatID {
+			e.mu.Unlock()
+			return nil
+		}
+	}
+	e.cfg.Telegram.AllowedChatIDs = append(e.cfg.Telegram.AllowedChatIDs, chatID)
+	cfgCopy := e.cfg
+	e.mu.Unlock()
+	return SaveConfig(cfgCopy)
 }
 
 func (e *Engine) emitStatus() {

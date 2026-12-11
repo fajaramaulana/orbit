@@ -56,6 +56,7 @@ var builtinCommands = []CommandDef{
 	{Name: "/effort", Args: "[auto|low|medium|high|xhigh|max]", Description: "Set reasoning effort (`agy --effort`)", Category: "Optimization"},
 	{Name: "/economy", Args: "[on|off]", Description: "Toggle economy mode (fast model for interview/spec/ask/iter-1)", Category: "Optimization"},
 	{Name: "/mcp", Args: "[list|add|remove|enable|disable]", Description: "Manage and connect MCP servers via `agy mcp`", Category: "Extensions"},
+	{Name: "/telegram", Args: "[status|test|pair]", Description: "Inspect Telegram bridge, send test ping, or generate /pair code", Category: "Extensions"},
 	{Name: "/remember", Aliases: []string{"/rule"}, Args: "[rule|clear|edit]", Description: "Save persistent per-repo correction rules (zero repo clutter)", Category: "Extensions"},
 	{Name: "/worktree", Aliases: []string{"/wt"}, Args: "[list|add|remove]", Description: "Manage git worktrees (list, add, or remove)", Category: "Extensions"},
 	{Name: "/model", Aliases: []string{"/models"}, Args: "[heavy] [fast]", Description: "Switch heavy/fast model pair", Category: "Execution"},

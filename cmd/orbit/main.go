@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -9,13 +10,14 @@ import (
 	"syscall"
 
 	"github.com/fajaramaulana/orbit/internal/orchestrator"
+	"github.com/fajaramaulana/orbit/internal/telegram"
 	"github.com/fajaramaulana/orbit/internal/ui"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
-var version = "0.9.5"
+var version = "0.9.7"
 
 func main() {
 	if len(os.Args) > 1 {
@@ -92,6 +94,13 @@ func main() {
 	eng := orchestrator.New(cwd, cfg)
 	defer eng.Shutdown()
 
+	var tgBridge *telegram.Bridge
+	if cfg.Telegram.IsActive() {
+		tgBridge = telegram.NewBridge(eng, cfg.Telegram, nil)
+		tgBridge.Start(context.Background())
+		defer tgBridge.Stop()
+	}
+
 	mdStyle := "dark"
 	if !lipgloss.HasDarkBackground() {
 		mdStyle = "light"
@@ -100,6 +109,9 @@ func main() {
 	initialPrompt := strings.TrimSpace(strings.Join(flag.Args(), " "))
 
 	m := ui.New(eng, version, mdStyle)
+	if tgBridge != nil {
+		m.SetTelegramBridge(tgBridge)
+	}
 	if *resumeFlag == "" && initialPrompt == "" {
 		m.EnableSplash()
 	}
