@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/fajaramaulana/orbit/internal/orchestrator"
 	"github.com/fajaramaulana/orbit/internal/runner"
+	"github.com/fajaramaulana/orbit/internal/telegram"
 )
 
 const maxPipedStdinBytes = 512 * 1024
@@ -196,6 +198,11 @@ func runHeadlessWithIO(
 
 	eng := orchestrator.New(cwd, cfg)
 	defer eng.Shutdown()
+	if cfg.Telegram.IsActive() {
+		tgBridge := telegram.NewBridge(eng, cfg.Telegram, nil)
+		tgBridge.Start(context.Background())
+		defer tgBridge.Stop()
+	}
 	if configureEngine != nil {
 		configureEngine(eng)
 	}

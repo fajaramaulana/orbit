@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strconv"
@@ -149,6 +150,8 @@ func (m *Model) runCommand(text string) tea.Cmd {
 		return m.cmdEconomy(rest)
 	case "/mcp":
 		return m.cmdMCP(rest)
+	case "/telegram":
+		return m.cmdTelegram(rest)
 	case "/remember", "/rule":
 		return m.cmdRemember(rest)
 	case "/subagent", "/sa":
@@ -798,6 +801,35 @@ func (m *Model) showHotkeys() {
 | ` + "`!cmd` / `!!cmd`" + ` | Run inline shell (` + "`!`" + ` attaches to context, ` + "`!!`" + ` stays local) |`
 	m.add(&block{kind: bkMarkdown, text: md, final: true})
 	m.refreshStream(true)
+}
+
+func (m *Model) cmdTelegram(rest string) tea.Cmd {
+	if m.tgBridge == nil {
+		m.addInfo(orchestrator.LWarn, "Telegram bridge tidak aktif. Set [telegram] enabled = true & token di ~/.config/orbit/config.toml atau env ORBIT_TELEGRAM_TOKEN.")
+		return nil
+	}
+	sub := strings.ToLower(strings.TrimSpace(rest))
+	switch sub {
+	case "", "status":
+		m.addInfo(orchestrator.LInfo, m.tgBridge.StatusSummary())
+	case "pair":
+		code := m.tgBridge.StartPairing()
+		m.addInfo(orchestrator.LInfo, fmt.Sprintf("📱 Kirim `/pair %s` ke bot Telegram Anda (berlaku 5 menit).", code))
+	case "test":
+		b := m.tgBridge
+		m.addInfo(orchestrator.LDim, "Mengirim test ping ke Telegram…")
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if err := b.SendTestMessage(ctx); err != nil {
+				return engineMsg{m: orchestrator.InfoMsg{Level: orchestrator.LWarn, Text: "Telegram test gagal: " + err.Error()}}
+			}
+			return engineMsg{m: orchestrator.InfoMsg{Level: orchestrator.LSuccess, Text: "✓ Telegram test ping terkirim."}}
+		}
+	default:
+		m.addInfo(orchestrator.LWarn, "usage: /telegram [status|test|pair]")
+	}
+	return nil
 }
 
 func (m *Model) showHelp() {
