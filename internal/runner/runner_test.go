@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -438,5 +439,147 @@ func TestReadLinesLargeAndStderrCap(t *testing.T) {
 	}
 	if res.Stderr[0] != "line-110" || res.Stderr[199] != "line-309" {
 		t.Fatalf("stderr tail = %q .. %q", res.Stderr[0], res.Stderr[199])
+	}
+}
+
+func TestToSGuardrailsHappyPathAndEnforcement(t *testing.T) {
+	okBin := writeFakeAgy(t, `echo '{"event":"result","result":{"status":"SUCCESS","response":"ok"}}'`)
+
+	// Happy path: official/fake-agy binary and standard single API key env.
+	if err := ValidateOptions(Options{
+		Binary: okBin,
+		Env:    []string{"GEMINI_API_KEY=single-official-key"},
+	}); err != nil {
+		t.Fatalf("expected happy path ValidateOptions to pass, got: %v", err)
+	}
+	t.Setenv("ORBIT_AGY_BIN", okBin)
+	gotBin, err := FindBinary()
+	if err != nil || gotBin != okBin {
+		t.Fatalf("FindBinary() = (%q, %v), want (%q, nil)", gotBin, err, okBin)
+	}
+
+	// Unofficial / scraping binary rejected.
+	badBin := filepath.Join(t.TempDir(), "curl")
+	if err := os.WriteFile(badBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Run(context.Background(), Options{Binary: badBin, Prompt: "hi"}, nil); !errors.Is(err, ErrToSGuardrail) {
+		t.Fatalf("expected ErrToSGuardrail for unofficial binary, got: %v", err)
+	}
+	t.Setenv("ORBIT_AGY_BIN", badBin)
+	if _, err := FindBinary(); !errors.Is(err, ErrToSGuardrail) {
+		t.Fatalf("expected ErrToSGuardrail from FindBinary(), got: %v", err)
+	}
+	t.Setenv("ORBIT_AGY_BIN", okBin)
+
+	// Disallowed ExtraArgs rejected.
+	for _, flag := range []string{"--api-url=https://evil.local", "--endpoint", "--scrape", "--bypass-quota", "--rotate-keys", "--no-auth", "--insecure"} {
+		_, err := Run(context.Background(), Options{Binary: okBin, Prompt: "hi", ExtraArgs: []string{flag}}, nil)
+		if !errors.Is(err, ErrToSGuardrail) {
+			t.Fatalf("flag %q: expected ErrToSGuardrail, got: %v", flag, err)
+		}
+	}
+
+	// Disallowed Env overrides (options.Env and process env) rejected.
+	for _, envKV := range []string{
+		"GEMINI_API_BASE=https://proxy.local",
+		"GOOGLE_GEMINI_BASE_URL=https://proxy.local",
+		"CODE_ASSIST_ENDPOINT=https://private.local",
+		"NODE_TLS_REJECT_UNAUTHORIZED=0",
+		"GEMINI_API_KEYS=k1,k2",
+	} {
+		_, err := Run(context.Background(), Options{Binary: okBin, Prompt: "hi", Env: []string{envKV}}, nil)
+		if !errors.Is(err, ErrToSGuardrail) {
+			t.Fatalf("env %q: expected ErrToSGuardrail, got: %v", envKV, err)
+		}
+	}
+
+	// Process environment override also blocks ListModels and RunMCP.
+	t.Setenv("GOOGLE_GEMINI_BASE_URL", "https://unofficial.local")
+	if _, err := ListModels(context.Background(), okBin); !errors.Is(err, ErrToSGuardrail) {
+		t.Fatalf("ListModels: expected ErrToSGuardrail, got: %v", err)
+	}
+	if _, err := RunMCP(context.Background(), okBin, "list"); !errors.Is(err, ErrToSGuardrail) {
+		t.Fatalf("RunMCP: expected ErrToSGuardrail, got: %v", err)
+	}
+}
+
+func TestUpdateCLIHappyPathAndGuardrail(t *testing.T) {
+	okBin := writeFakeAgy(t, `if [ "$1" = "update" ]; then echo "agy is up to date"; exit 0; fi; exit 1`)
+	out, err := UpdateCLI(context.Background(), okBin)
+	if err != nil {
+		t.Fatalf("UpdateCLI happy path failed: %v", err)
+	}
+	if !strings.Contains(out, "up to date") {
+		t.Fatalf("UpdateCLI output = %q, want 'up to date'", out)
+	}
+
+	t.Setenv("GEMINI_API_BASE", "https://unofficial.local")
+	if _, err := UpdateCLI(context.Background(), okBin); !errors.Is(err, ErrToSGuardrail) {
+		t.Fatalf("UpdateCLI with unofficial env: expected ErrToSGuardrail, got: %v", err)
+	}
+}
+
+func TestToSGuardrailsExtendedValidatorsAndMCPFlags(t *testing.T) {
+	// ValidateBinaryName happy & rejected names.
+	for _, good := range []string{"agy", "gemini", "fake-agy", "/usr/local/bin/agy-v2", "gemini-cli.exe"} {
+		if err := ValidateBinaryName(good); err != nil {
+			t.Errorf("ValidateBinaryName(%q) unexpected err: %v", good, err)
+		}
+	}
+	for _, bad := range []string{"", "curl", "/usr/bin/python3", "my-scraper"} {
+		if err := ValidateBinaryName(bad); err == nil {
+			t.Errorf("ValidateBinaryName(%q) expected error, got nil", bad)
+		}
+	}
+
+	// Bare official binary name resolved via exec.LookPath in ValidateBinary.
+	tmpBinDir := t.TempDir()
+	bareBin := filepath.Join(tmpBinDir, "agy-test")
+	if err := os.WriteFile(bareBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", tmpBinDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := ValidateBinary("agy-test"); err != nil {
+		t.Fatalf("ValidateBinary(bare on PATH) unexpected err: %v", err)
+	}
+	if err := ValidateBinary("agy-missing-binary"); err == nil {
+		t.Fatal("ValidateBinary(missing bare) expected error, got nil")
+	}
+
+	// ValidateEnv: clean single key + disabled bypass flags pass; multi-key / bypass / TLS-false fail.
+	if err := ValidateEnv([]string{
+		"GEMINI_API_KEY=single-official-key",
+		"GEMINI_AUTH_BYPASS=false",
+		"AGY_SCRAPE=0",
+		"NODE_TLS_REJECT_UNAUTHORIZED=1",
+	}); err != nil {
+		t.Fatalf("ValidateEnv clean env failed: %v", err)
+	}
+	for _, badEnv := range []string{
+		"NODE_TLS_REJECT_UNAUTHORIZED=false",
+		"NODE_TLS_REJECT_UNAUTHORIZED=FALSE",
+		"GEMINI_API_KEY=k1,k2",
+		"GOOGLE_API_KEY=k1;k2",
+		"GOOGLE_GENAI_API_KEY=k1 k2",
+		"AGY_API_KEY=k1\tk2",
+		"GEMINI_AUTH_BYPASS=1",
+		"AGY_BYPASS_AUTH=true",
+		"AGY_BYPASS_QUOTA=yes",
+		"GEMINI_BYPASS_QUOTA=1",
+		"GEMINI_SCRAPE=true",
+		"AGY_SCRAPE=1",
+	} {
+		if err := ValidateEnv([]string{badEnv}); !errors.Is(err, ErrToSGuardrail) {
+			t.Errorf("ValidateEnv(%q): expected ErrToSGuardrail, got: %v", badEnv, err)
+		}
+	}
+
+	// RunMCP rejects disallowed flags even with clean env and valid binary.
+	okBin := writeFakeAgy(t, "echo ok\n")
+	for _, flag := range []string{"--gemini-api-base=https://evil.local", "--disable-auth", "--skip-quota", "--multi-key", "--cookie=abc"} {
+		if _, err := RunMCP(context.Background(), okBin, "list", flag); !errors.Is(err, ErrToSGuardrail) {
+			t.Errorf("RunMCP(%q): expected ErrToSGuardrail, got: %v", flag, err)
+		}
 	}
 }

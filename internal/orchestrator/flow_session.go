@@ -401,7 +401,7 @@ func (e *Engine) Resume(id string) error {
 		e.telemetry = SessionTelemetry{}
 	}
 	e.mu.Unlock()
-	e.resetRateLimits()
+	e.resetRateLimitsOnResume()
 	e.emit(ClearMsg{})
 	e.info(LInfo, "↻ Resuming session %s (%s, phase %s, iteration %d/%d)", s.ID, s.Status, s.Phase, s.CompletedIter, s.MaxIter)
 	e.emit(MarkdownMsg{Body: "**Task:** " + s.Task})
@@ -506,7 +506,7 @@ func (e *Engine) RetryLast() error {
 		}
 		return e.RunDirectPrompt(mode, prompt, model)
 	}
-	e.resetRateLimits()
+	e.resetRateLimitsOnResume()
 	switch s.Phase {
 	case PhaseDiscovery:
 		e.update(func(s *Session) {

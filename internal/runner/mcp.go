@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -23,12 +24,20 @@ func RunMCP(ctx context.Context, binary string, args ...string) (string, error) 
 	if len(args) == 0 {
 		return "", errors.New("empty mcp subcommand")
 	}
+	if err := validateExtraArgs(args); err != nil {
+		return "", err
+	}
+	if err := validateEnvSlice(os.Environ()); err != nil {
+		return "", err
+	}
 	if binary == "" {
 		var err error
 		binary, err = FindBinary()
 		if err != nil {
 			return "", err
 		}
+	} else if err := ValidateBinary(binary); err != nil {
+		return "", err
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()

@@ -691,7 +691,7 @@ func (e *Engine) codeStep(ctx context.Context, iter int) error {
 }
 
 func (e *Engine) handleCoderFailure(ctx context.Context, iter int, model string, err error) error {
-	if errors.Is(err, ErrRateLimited) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+	if errors.Is(err, ErrRateLimited) || IsFailFastError(err) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
 		return err
 	}
 	if errors.Is(err, ErrToolLoop) {
@@ -855,7 +855,7 @@ func (e *Engine) reviewStep(ctx context.Context, iter int) (string, string, erro
 	var err error
 	for attempt := 1; attempt <= 2; attempt++ {
 		res, err = e.runAgent(ctx, a)
-		if err == nil || errors.Is(err, ErrRateLimited) || ctx.Err() != nil {
+		if err == nil || errors.Is(err, ErrRateLimited) || IsFailFastError(err) || ctx.Err() != nil {
 			break
 		}
 		e.info(LWarn, "reviewer error (attempt %d): %v", attempt, err)

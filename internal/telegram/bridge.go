@@ -89,19 +89,23 @@ func (b *Bridge) Start(ctx context.Context) {
 
 	if emptyAllowed {
 		code := b.StartPairing()
-		b.eng.Info(orchestrator.LInfo, "📱 Telegram bridge aktif (allowed_chat_ids kosong) — kirim /pair %s ke bot Anda.", code)
-	} else {
-		b.eng.Info(orchestrator.LDim, "📱 Telegram bridge aktif (%d allowed chat).", len(b.cfg.AllowedChatIDs))
+		b.eng.Info(orchestrator.LInfo, "📱 Telegram bridge aktif (notify-only, allowed_chat_ids kosong) — kirim /pair %s ke bot Anda.", code)
+		b.wg.Add(2)
+		go func() {
+			defer b.wg.Done()
+			b.senderLoop(runCtx)
+		}()
+		go func() {
+			defer b.wg.Done()
+			b.pollLoop(runCtx)
+		}()
+		return
 	}
-
-	b.wg.Add(2)
+	b.eng.Info(orchestrator.LDim, "📱 Telegram notify-only aktif (%d allowed chat).", len(b.cfg.AllowedChatIDs))
+	b.wg.Add(1)
 	go func() {
 		defer b.wg.Done()
 		b.senderLoop(runCtx)
-	}()
-	go func() {
-		defer b.wg.Done()
-		b.pollLoop(runCtx)
 	}()
 }
 
@@ -187,6 +191,18 @@ func (b *Bridge) OnEngineMsg(m orchestrator.Msg) {
 		b.mu.Lock()
 		b.lastVerify = fmt.Sprintf("%s: %s", ev.Result.Step.Name, status)
 		b.mu.Unlock()
+	case orchestrator.InfoMsg:
+		if ev.Level == orchestrator.LSuccess && (strings.HasPrefix(ev.Text, "✓ Swarm complete:") || strings.HasPrefix(ev.Text, "✓ Parallel complete:")) {
+			b.mu.Lock()
+			lastMD := b.lastMarkdown
+			b.mu.Unlock()
+			repo := b.eng.Repo()
+			body := fmt.Sprintf("✅ orbit [%s] — %s", repoLabel(repo), strings.TrimPrefix(ev.Text, "✓ "))
+			if sum := summarizeForTelegram(lastMD, 900); sum != "" {
+				body += "\n\nRingkasan:\n" + sum
+			}
+			b.enqueue(outMsg{text: body})
+		}
 	case orchestrator.StatusMsg:
 		b.handleStatusTransition(ev.Snap)
 	}
@@ -206,7 +222,7 @@ func (b *Bridge) handleStatusTransition(snap orchestrator.Snapshot) {
 	if prevState == nextState && prevAwait == snap.Await {
 		return
 	}
-	if nextState == "working" || nextState == "idle" {
+	if nextState == "working" || nextState == "idle" || nextState == "waiting" {
 		return
 	}
 
@@ -215,38 +231,13 @@ func (b *Bridge) handleStatusTransition(snap orchestrator.Snapshot) {
 	var msg outMsg
 
 	switch nextState {
-	case "waiting":
-		switch snap.Await {
-		case orchestrator.AwaitApproval:
-			body := fmt.Sprintf("📋 %s\nPLAN siap direview (iter %d/%d).", header, snap.Iter, snap.MaxIter)
-			if lastMD != "" {
-				body += "\n\n" + lastMD
-			}
-			msg = outMsg{
-				text: body,
-				replyMarkup: &InlineKeyboardMarkup{
-					InlineKeyboard: [][]InlineKeyboardButton{{
-						{Text: "✅ Approve", CallbackData: "approve"},
-						{Text: "❌ Cancel", CallbackData: "cancel"},
-					}},
-				},
-			}
-		case orchestrator.AwaitDiscovery:
-			body := fmt.Sprintf("💬 %s\nMenunggu jawaban Discovery (atau kirim /done).", header)
-			if lastMD != "" {
-				body += "\n\n" + lastMD
-			}
-			msg = outMsg{text: body}
-		default:
-			return
-		}
 	case "done":
 		body := fmt.Sprintf("✅ %s — Selesai!\nIter: %d/%d · Tokens: %d", header, snap.Iter, snap.MaxIter, snap.Tokens)
 		if lastVer != "" {
 			body += " · Verify: " + lastVer
 		}
-		if lastMD != "" {
-			body += "\n\n" + lastMD
+		if sum := summarizeForTelegram(lastMD, 900); sum != "" {
+			body += "\n\nRingkasan:\n" + sum
 		}
 		msg = outMsg{text: body}
 	case "paused":
@@ -260,8 +251,8 @@ func (b *Bridge) handleStatusTransition(snap orchestrator.Snapshot) {
 		if snap.PauseReason != "" {
 			body += " " + snap.PauseReason
 		}
-		if lastMD != "" {
-			body += "\n\n" + lastMD
+		if sum := summarizeForTelegram(lastMD, 600); sum != "" {
+			body += "\n\nRingkasan:\n" + sum
 		}
 		msg = outMsg{text: body}
 	default:
@@ -337,10 +328,13 @@ func (b *Bridge) pollLoop(ctx context.Context) {
 	}
 }
 
-// HandleUpdate processes a single Telegram Update (message or callback_query).
+// HandleUpdate processes a single Telegram Update. Only /pair is accepted;
+// interactive control from Telegram is disabled (notify-only mode).
 func (b *Bridge) HandleUpdate(ctx context.Context, u Update) {
 	if u.CallbackQuery != nil {
-		b.handleCallback(ctx, u.CallbackQuery)
+		if u.CallbackQuery.Message != nil && b.isAllowed(u.CallbackQuery.Message.Chat.ID) {
+			_ = b.client.AnswerCallbackQuery(ctx, u.CallbackQuery.ID, "Mode notifikasi saja — kontrol lewat terminal orbit.")
+		}
 		return
 	}
 	if u.Message == nil {
@@ -351,7 +345,6 @@ func (b *Bridge) HandleUpdate(ctx context.Context, u Update) {
 	if text == "" {
 		return
 	}
-
 	if strings.HasPrefix(text, "/pair") {
 		b.handlePair(chatID, text)
 		return
@@ -359,27 +352,7 @@ func (b *Bridge) HandleUpdate(ctx context.Context, u Update) {
 	if !b.isAllowed(chatID) {
 		return
 	}
-
-	switch {
-	case text == "/status" || strings.HasPrefix(text, "/status@"):
-		b.enqueue(outMsg{chatID: chatID, text: b.formatStatus()})
-	case text == "/stop" || strings.HasPrefix(text, "/stop@"):
-		if b.eng.Interrupt() {
-			b.enqueue(outMsg{chatID: chatID, text: "🛑 Menghentikan proses aktif..."})
-		} else {
-			b.enqueue(outMsg{chatID: chatID, text: "ℹ️ Orbit sedang idle."})
-		}
-	case text == "/done" || strings.HasPrefix(text, "/done@"):
-		if err := b.eng.FinishDiscovery(); err != nil {
-			b.enqueue(outMsg{chatID: chatID, text: "⚠️ " + err.Error()})
-		} else {
-			b.enqueue(outMsg{chatID: chatID, text: "✅ Discovery selesai, menyusun SPEC & PLAN..."})
-		}
-	case text == "/help" || text == "/start" || strings.HasPrefix(text, "/help@") || strings.HasPrefix(text, "/start@"):
-		b.enqueue(outMsg{chatID: chatID, text: "Perintah Telegram Orbit:\n• /status — cek status sesi\n• /stop — hentikan proses berjalan\n• /done — akhiri Discovery & buat PLAN\n• /pair <code> — pairing chat_id\n• Kirim teks langsung saat idle/discovery untuk prompt/balasan."})
-	default:
-		b.handlePromptText(chatID, text)
-	}
+	b.enqueue(outMsg{chatID: chatID, text: "ℹ️ Telegram dalam mode notifikasi saja — kontrol dilakukan dari terminal orbit."})
 }
 
 func (b *Bridge) handlePair(chatID int64, text string) {
@@ -517,6 +490,42 @@ func (b *Bridge) warnAPIOnce(err error) {
 	if !already {
 		b.eng.Info(orchestrator.LWarn, "Telegram API warning (non-blocking): %v", err)
 	}
+}
+
+func summarizeForTelegram(md string, maxChars int) string {
+	md = strings.TrimSpace(strings.ReplaceAll(md, "\r", ""))
+	if md == "" || maxChars <= 0 {
+		return ""
+	}
+	var lines []string
+	inFence := false
+	for ln := range strings.SplitSeq(md, "\n") {
+		t := strings.TrimSpace(ln)
+		if strings.HasPrefix(t, "```") {
+			inFence = !inFence
+			continue
+		}
+		if inFence || t == "" || t == "---" {
+			continue
+		}
+		t = strings.TrimLeft(t, "# ")
+		t = strings.TrimSpace(t)
+		if t == "" {
+			continue
+		}
+		lines = append(lines, t)
+		if len(lines) >= 8 {
+			break
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	out := strings.Join(lines, "\n")
+	if len(out) > maxChars {
+		out = strings.TrimSpace(out[:maxChars-1]) + "…"
+	}
+	return out
 }
 
 func repoLabel(r orchestrator.RepoInfo) string {

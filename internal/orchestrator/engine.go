@@ -48,46 +48,48 @@ type Engine struct {
 	root       context.Context
 	rootCancel context.CancelFunc
 
-	mu               sync.Mutex
-	cfg              Config
-	sess             *Session
-	execMode         ExecMode
-	directConv       string
-	askConv          string
-	lastDirectMode   ExecMode
-	lastDirectPrompt string
-	lastDirectModel  string
-	customCmds       []CustomCommand
-	phase            Phase
-	busy             bool
-	job              string
-	cancel           context.CancelFunc
-	jobDone          chan struct{}
-	jobStart         time.Time
-	curModel         string
-	activeRole       string
-	verify           string
-	verdict          string
-	await            InputMode
-	warned           map[string]bool
-	rateLimited      map[string]bool
-	steerQueue       []string
-	immediateSteer   string
-	steerRequested   bool
-	bashCtxs         []bashAttachment
-	pinnedFiles      []string
-	agents           []AgentActivity
-	agentSeq         int
-	tokens           int
-	lastInputTokens  int
-	savedBytes       int
-	telemetry        SessionTelemetry
-	lastVerifyOut    string
-	planCache        planProgressCache
-	sleepFunc        func(ctx context.Context, d time.Duration) error
-	runFunc          func(ctx context.Context, o runner.Options, onEvent func(runner.Event)) (runner.Result, error)
-	listenerMu       sync.RWMutex
-	listeners        []func(Msg)
+	mu                sync.Mutex
+	cfg               Config
+	sess              *Session
+	execMode          ExecMode
+	directConv        string
+	askConv           string
+	lastDirectMode    ExecMode
+	lastDirectPrompt  string
+	lastDirectModel   string
+	customCmds        []CustomCommand
+	phase             Phase
+	busy              bool
+	job               string
+	cancel            context.CancelFunc
+	jobDone           chan struct{}
+	jobStart          time.Time
+	curModel          string
+	activeRole        string
+	verify            string
+	verdict           string
+	await             InputMode
+	warned            map[string]bool
+	rateLimited       map[string]bool
+	rateLimitedUntil  map[string]time.Time
+	rateLimitAttempts map[string]int
+	steerQueue        []string
+	immediateSteer    string
+	steerRequested    bool
+	bashCtxs          []bashAttachment
+	pinnedFiles       []string
+	agents            []AgentActivity
+	agentSeq          int
+	tokens            int
+	lastInputTokens   int
+	savedBytes        int
+	telemetry         SessionTelemetry
+	lastVerifyOut     string
+	planCache         planProgressCache
+	sleepFunc         func(ctx context.Context, d time.Duration) error
+	runFunc           func(ctx context.Context, o runner.Options, onEvent func(runner.Event)) (runner.Result, error)
+	listenerMu        sync.RWMutex
+	listeners         []func(Msg)
 }
 
 // New creates an engine bound to cwd.
@@ -95,19 +97,21 @@ func New(cwd string, cfg Config) *Engine {
 	cfg.normalize()
 	root, cancel := context.WithCancel(context.Background())
 	e := &Engine{
-		repo:        DetectRepo(cwd),
-		events:      make(chan Msg, 8192),
-		root:        root,
-		rootCancel:  cancel,
-		cfg:         cfg,
-		execMode:    ModeLoop,
-		phase:       PhaseIdle,
-		verify:      "-",
-		verdict:     "-",
-		warned:      map[string]bool{},
-		rateLimited: map[string]bool{},
-		sleepFunc:   sleepCtx,
-		runFunc:     runner.Run,
+		repo:              DetectRepo(cwd),
+		events:            make(chan Msg, 8192),
+		root:              root,
+		rootCancel:        cancel,
+		cfg:               cfg,
+		execMode:          ModeLoop,
+		phase:             PhaseIdle,
+		verify:            "-",
+		verdict:           "-",
+		warned:            map[string]bool{},
+		rateLimited:       map[string]bool{},
+		rateLimitedUntil:  map[string]time.Time{},
+		rateLimitAttempts: map[string]int{},
+		sleepFunc:         sleepCtx,
+		runFunc:           runner.Run,
 	}
 	e.vplan = verifier.DetectWithOverride(e.repo.Cwd, cfg.VerifyCmdForRepo(e.repo))
 	e.customCmds, _ = LoadCustomCommands(CommandsDir())
@@ -616,8 +620,20 @@ func (e *Engine) handleJobError(err error) {
 	sess := e.session()
 	switch {
 	case errors.Is(err, ErrRateLimited):
-		e.pause(StatusPaused, "rate limit / quota exhausted")
-		e.info(LWarn, "⏸  Rate limit / quota detected — loop PAUSED and checkpoint saved. Continue later with /resume.")
+		var rlErr *RateLimitError
+		if errors.As(err, &rlErr) && rlErr.RetryAfter > 0 {
+			e.pause(StatusPaused, fmt.Sprintf("rate limit / quota exhausted (retry after %s)", rlErr.RetryAfter))
+			e.info(LWarn, "⏸  Rate limit / quota detected (retry after %s) — loop PAUSED and checkpoint saved. Wait for cooldown before /resume.", rlErr.RetryAfter)
+		} else {
+			e.pause(StatusPaused, "rate limit / quota exhausted")
+			e.info(LWarn, "⏸  Rate limit / quota detected — loop PAUSED and checkpoint saved. Continue later with /resume.")
+		}
+		e.runLifecycleHook(e.root, HookOnFail, StatusPaused)
+		e.awaitMode(AwaitIdle, "")
+	case IsFailFastError(err):
+		e.info(LError, "✗ %v", err)
+		e.pause(StatusPaused, err.Error())
+		e.info(LWarn, "■ Stopped (fail-fast). Fix credentials, prompt, or ToS configuration before /resume.")
 		e.runLifecycleHook(e.root, HookOnFail, StatusPaused)
 		e.awaitMode(AwaitIdle, "")
 	case errors.Is(err, context.Canceled):
@@ -712,6 +728,7 @@ type agentRun struct {
 	chain      []string // ordered fallback candidates; falls back to [model] when empty
 	effort     string   // dynamic or explicit --effort override
 	mode       string
+	dir        string // optional working directory override (e.g. git worktree)
 	prompt     string
 	conv       string
 	fallback   string // prompt used if resuming `conv` fails
@@ -720,42 +737,89 @@ type agentRun struct {
 	note       string
 }
 
-func (e *Engine) modelCandidates(primary string, chain []string) []string {
+func (e *Engine) modelCandidates(primary string, chain []string) ([]string, time.Duration) {
 	ordered := buildModelChain(primary, chain)
+	now := time.Now()
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var avail []string
+	var maxWait time.Duration
 	for _, m := range ordered {
-		if !e.rateLimited[m] {
-			avail = append(avail, m)
+		if e.rateLimited[m] {
+			continue
 		}
+		if until, ok := e.rateLimitedUntil[m]; ok {
+			if now.Before(until) {
+				if rem := until.Sub(now); rem > maxWait {
+					maxWait = rem
+				}
+				continue
+			}
+			delete(e.rateLimitedUntil, m)
+		}
+		avail = append(avail, m)
 	}
-	return avail
+	return avail, maxWait
 }
 
-func (e *Engine) markRateLimited(model string) {
+func (e *Engine) markRateLimited(model string, retryAfter time.Duration) time.Duration {
 	if model == "" {
-		return
+		return 0
 	}
 	e.mu.Lock()
-	e.rateLimited[model] = true
-	if e.sess != nil {
-		e.sess.AppendTimeline("RATE_LIMIT model=%s", model)
+	e.rateLimitAttempts[model]++
+	attempt := e.rateLimitAttempts[model] - 1
+	var cooldown time.Duration
+	if retryAfter > 0 {
+		cooldown = NextBackoff(attempt, retryAfter)
+		e.rateLimitedUntil[model] = time.Now().Add(cooldown)
+		if e.sess != nil {
+			e.sess.AppendTimeline("RATE_LIMIT model=%s retry_after=%s cooldown=%s", model, retryAfter, cooldown)
+		}
+	} else {
+		cooldown = NextBackoff(attempt, 0)
+		e.rateLimited[model] = true
+		if e.sess != nil {
+			e.sess.AppendTimeline("RATE_LIMIT model=%s cooldown=%s", model, cooldown)
+		}
 	}
 	e.mu.Unlock()
+	return cooldown
 }
 
 func (e *Engine) resetRateLimits() {
 	e.mu.Lock()
 	clear(e.rateLimited)
+	clear(e.rateLimitedUntil)
+	clear(e.rateLimitAttempts)
+	e.mu.Unlock()
+}
+
+func (e *Engine) resetRateLimitsOnResume() {
+	now := time.Now()
+	e.mu.Lock()
+	clear(e.rateLimited)
+	for m, until := range e.rateLimitedUntil {
+		if !now.Before(until) {
+			delete(e.rateLimitedUntil, m)
+		}
+	}
+	for m := range e.rateLimitAttempts {
+		if _, ok := e.rateLimitedUntil[m]; !ok {
+			delete(e.rateLimitAttempts, m)
+		}
+	}
 	e.mu.Unlock()
 }
 
 func (e *Engine) runAgent(ctx context.Context, a agentRun) (runner.Result, error) {
-	candidates := e.modelCandidates(a.model, a.chain)
+	candidates, cooldown := e.modelCandidates(a.model, a.chain)
 	if len(candidates) == 0 {
 		e.info(LError, "✗ All models in the fallback chain are rate-limited/exhausted.")
-		return runner.Result{}, ErrRateLimited
+		return runner.Result{}, &RateLimitError{
+			RetryAfter: cooldown.Round(time.Second),
+			Detail:     "all models in fallback chain are rate-limited/exhausted",
+		}
 	}
 	var lastRes runner.Result
 	for i, model := range candidates {
@@ -764,26 +828,45 @@ func (e *Engine) runAgent(ctx context.Context, a agentRun) (runner.Result, error
 		res, err := e.runAgentWithConvFallback(ctx, attempt)
 		lastRes = res
 		if err == nil {
+			e.mu.Lock()
+			delete(e.rateLimitAttempts, model)
+			e.mu.Unlock()
 			return res, nil
 		}
-		if ctx.Err() != nil || !errors.Is(err, ErrRateLimited) {
+		if ctx.Err() != nil || IsFailFastError(err) || !errors.Is(err, ErrRateLimited) {
 			return res, err
 		}
-		e.markRateLimited(model)
+		var retryAfter time.Duration
+		var rlErr *RateLimitError
+		if errors.As(err, &rlErr) {
+			retryAfter = rlErr.RetryAfter
+		}
+		e.mu.Lock()
+		attemptIdx := e.rateLimitAttempts[model]
+		e.mu.Unlock()
+		e.markRateLimited(model, retryAfter)
 		if i+1 < len(candidates) {
 			next := candidates[i+1]
-			e.info(LWarn, "⚠ Model %s hit rate limit/quota — falling back automatically to %s…", model, next)
+			if retryAfter > 0 {
+				e.info(LWarn, "⚠ Model %s hit rate limit/quota (retry after %s) — falling back automatically to %s…", model, retryAfter, next)
+			} else {
+				e.info(LWarn, "⚠ Model %s hit rate limit/quota — falling back automatically to %s…", model, next)
+			}
+			if sleepErr := e.sleepFunc(ctx, NextBackoff(attemptIdx, 0)); sleepErr != nil {
+				return res, sleepErr
+			}
 			continue
 		}
 		e.info(LError, "✗ Entire model fallback chain exhausted (%s).", strings.Join(candidates, " → "))
-		return res, ErrRateLimited
+		return res, err
 	}
 	return lastRes, ErrRateLimited
 }
 
 func (e *Engine) runAgentWithConvFallback(ctx context.Context, a agentRun) (runner.Result, error) {
 	res, err := e.runAgentOnce(ctx, a)
-	if err != nil && a.conv != "" && a.fallback != "" && ctx.Err() == nil && !IsRateLimited(res, err) {
+	if err != nil && a.conv != "" && a.fallback != "" && ctx.Err() == nil &&
+		!IsRateLimited(res, err) && !IsFailFastError(err) && !IsAuthFailed(res, err) && !IsPolicyBlocked(res, err) {
 		e.info(LWarn, "Failed to resume conversation %s — retrying with fresh condensed context…", short(a.conv))
 		a.conv, a.prompt = "", a.fallback
 		res, err = e.runAgentOnce(ctx, a)
@@ -842,6 +925,9 @@ func (e *Engine) runAgentOnce(ctx context.Context, a agentRun) (runner.Result, e
 
 	wd := &streamWatchdog{cancel: cancel}
 	var rateHit atomic.Bool
+	var authHit atomic.Bool
+	var policyHit atomic.Bool
+	var rateRetryNs atomic.Int64
 	subagentTools := map[int]string{}
 	var subMu sync.Mutex
 
@@ -862,9 +948,13 @@ func (e *Engine) runAgentOnce(ctx context.Context, a agentRun) (runner.Result, e
 	if ModelHasEffortSuffix(a.model) {
 		eff = ""
 	}
+	workDir := a.dir
+	if workDir == "" {
+		workDir = e.repo.Cwd
+	}
 	opts := runner.Options{
 		Binary:          bin,
-		Dir:             e.repo.Cwd,
+		Dir:             workDir,
 		Prompt:          promptText,
 		Model:           a.model,
 		Effort:          eff,
@@ -880,12 +970,32 @@ func (e *Engine) runAgentOnce(ctx context.Context, a agentRun) (runner.Result, e
 			if strings.Contains(ev.Text, "--mode") && strings.Contains(ev.Text, "not available") {
 				e.warnOnce("mode", "agy: %s", strings.TrimSpace(ev.Text))
 			}
-			if LooksRateLimited(ev.Text) {
+			switch {
+			case LooksAuthFailed(ev.Text):
+				authHit.Store(true)
+				cancel()
+			case LooksPolicyBlocked(ev.Text):
+				policyHit.Store(true)
+				cancel()
+			case LooksRateLimited(ev.Text):
+				if d, ok := ParseRetryAfter(ev.Text); ok && int64(d) > rateRetryNs.Load() {
+					rateRetryNs.Store(int64(d))
+				}
 				rateHit.Store(true)
 				cancel()
 			}
 		case runner.KindError:
-			if LooksRateLimited(ev.ErrorText) {
+			switch {
+			case LooksAuthFailed(ev.ErrorText):
+				authHit.Store(true)
+				cancel()
+			case LooksPolicyBlocked(ev.ErrorText):
+				policyHit.Store(true)
+				cancel()
+			case LooksRateLimited(ev.ErrorText):
+				if d, ok := ParseRetryAfter(ev.ErrorText); ok && int64(d) > rateRetryNs.Load() {
+					rateRetryNs.Store(int64(d))
+				}
 				rateHit.Store(true)
 				cancel()
 			}
@@ -970,18 +1080,44 @@ func (e *Engine) runAgentOnce(ctx context.Context, a agentRun) (runner.Result, e
 	}
 
 	switch {
+	case errors.Is(err, runner.ErrToSGuardrail):
+		return res, err
+	case authHit.Load():
+		return res, fmt.Errorf("%w: %s (check official agy login/credentials; do not bypass auth or rotate keys)", ErrAuthFailed, shortDiag(res, err))
+	case policyHit.Load():
+		return res, fmt.Errorf("%w: %s", ErrPolicyBlocked, shortDiag(res, err))
 	case rateHit.Load():
-		return res, ErrRateLimited
+		retryAfter := time.Duration(rateRetryNs.Load())
+		if d, ok := ParseRetryAfter(res.Diagnostics()); ok && d > retryAfter {
+			retryAfter = d
+		}
+		return res, &RateLimitError{RetryAfter: retryAfter, Detail: shortDiag(res, err)}
 	case wd.tripped():
 		return res, fmt.Errorf("%w (%s)", ErrToolLoop, wd.signature())
 	case ctx.Err() != nil:
 		return res, ctx.Err()
 	case guardCtx.Err() == context.DeadlineExceeded:
 		return res, fmt.Errorf("agy exceeded timeout %s", timeout)
+	case err != nil && IsAuthFailed(res, err):
+		return res, fmt.Errorf("%w: %s (check official agy login/credentials; do not bypass auth or rotate keys)", ErrAuthFailed, shortDiag(res, err))
+	case err != nil && IsPolicyBlocked(res, err):
+		return res, fmt.Errorf("%w: %s", ErrPolicyBlocked, shortDiag(res, err))
 	case err != nil && IsRateLimited(res, err):
-		return res, fmt.Errorf("%w: %v", ErrRateLimited, err)
+		retryAfter, _ := ParseRetryAfter(res.Diagnostics())
+		return res, &RateLimitError{RetryAfter: retryAfter, Detail: shortDiag(res, err)}
 	}
 	return res, err
+}
+
+func shortDiag(res runner.Result, err error) string {
+	s := strings.TrimSpace(res.Diagnostics())
+	if s == "" && err != nil {
+		s = strings.TrimSpace(err.Error())
+	}
+	if len(s) > 240 {
+		s = s[len(s)-240:]
+	}
+	return s
 }
 
 const (

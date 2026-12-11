@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/fajaramaulana/orbit/internal/orchestrator"
+	"github.com/fajaramaulana/orbit/internal/runner"
 	"github.com/fajaramaulana/orbit/internal/telegram"
 	"github.com/fajaramaulana/orbit/internal/ui"
 
@@ -17,7 +18,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-var version = "0.9.7"
+var version = "0.9.8"
 
 func main() {
 	if len(os.Args) > 1 {
@@ -74,6 +75,11 @@ func main() {
 	}
 
 	cfg := orchestrator.LoadConfig()
+	if out, err := runner.UpdateCLI(context.Background(), cfg.AgyBin); err != nil {
+		fmt.Fprintf(os.Stderr, "orbit: agy update skipped/failed: %v\n", err)
+	} else if out != "" {
+		fmt.Fprintf(os.Stderr, "orbit: %s\n", out)
+	}
 	if *modelHeavyFlag != "" {
 		cfg.HeavyModel = *modelHeavyFlag
 	} else if *heavyFlag != "" {
