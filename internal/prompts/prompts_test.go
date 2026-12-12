@@ -53,3 +53,29 @@ func TestBuildCodeReviewAndCommitPrompts(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildPromptsDynamicBacktickFence(t *testing.T) {
+	diff3 := "diff --git a/README.md b/README.md\n+```go\n+func main() {}\n+```"
+	rev3 := BuildCodeReviewPrompt("", diff3, "", "")
+	if !strings.Contains(rev3, "````diff\n"+diff3+"\n````\n") {
+		t.Fatalf("expected 4-backtick fence for diff containing ```:\n%s", rev3)
+	}
+	cm3 := BuildCommitMessagePrompt(nil, diff3, "")
+	if !strings.Contains(cm3, "````diff\n"+diff3+"\n````\n") {
+		t.Fatalf("expected 4-backtick fence in commit prompt:\n%s", cm3)
+	}
+
+	diff4 := "diff --git a/README.md b/README.md\n+````md\n+hello\n+````"
+	rev4 := BuildCodeReviewPrompt("", diff4, "", "")
+	if !strings.Contains(rev4, "`````diff\n"+diff4+"\n`````\n") {
+		t.Fatalf("expected 5-backtick fence for diff containing ````:\n%s", rev4)
+	}
+	cm4 := BuildCommitMessagePrompt(nil, diff4, "")
+	if !strings.Contains(cm4, "`````diff\n"+diff4+"\n`````\n") {
+		t.Fatalf("expected 5-backtick fence in commit prompt:\n%s", cm4)
+	}
+
+	if !strings.Contains(Get(Reviewer), "VERDICT: APPROVE") || !strings.Contains(Get(Reviewer), "NEVER include `[BLOCKER]` or `[MAJOR]`") {
+		t.Fatal("reviewer.md missing rule forbidding [BLOCKER]/[MAJOR] tags on APPROVE")
+	}
+}

@@ -21,6 +21,7 @@ var moduleManifests = []string{
 	"package.json",
 	"composer.json",
 	"pyproject.toml",
+	"Cargo.toml",
 }
 
 var monorepoSkipDirs = map[string]bool{
@@ -169,6 +170,8 @@ var rootConfigNames = map[string]bool{
 	"composer.json":       true,
 	"composer.lock":       true,
 	"pyproject.toml":      true,
+	"Cargo.toml":          true,
+	"Cargo.lock":          true,
 	"tsconfig.json":       true,
 	".golangci.yml":       true,
 	".golangci.yaml":      true,

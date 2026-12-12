@@ -38,7 +38,7 @@ func (e *Engine) RunSwarm(tasks []string) error {
 
 	return e.startJob(fmt.Sprintf("swarm(%d)", len(clean)), func(ctx context.Context) error {
 		cfg := e.Config()
-		stamp := fmt.Sprintf("swarm-%d", time.Now().Unix()%100000)
+		stamp := "swarm-" + newID()
 		e.emit(PhaseMsg{Phase: PhaseIdle, Title: fmt.Sprintf("🐝 SWARM (%d isolated worktree workers · %s)", len(clean), cfg.HeavyModel)})
 
 		type workerSpec struct {
@@ -100,9 +100,10 @@ func (e *Engine) RunSwarm(tasks []string) error {
 			scancel()
 		}
 
-		repoCtx := e.repoContext()
 		convCtx := LoadRepoConventions(repo)
 		pinCtx := e.pinnedFilesSection()
+		guardrails := cfg.EffectiveGuardrails(repo)
+		guardSec := FormatGuardrailsPrompt(guardrails)
 
 		for i, sp := range specs {
 			wg.Add(1)
@@ -110,7 +111,15 @@ func (e *Engine) RunSwarm(tasks []string) error {
 				defer wg.Done()
 				start := time.Now()
 				name := fmt.Sprintf("swarm-%d", idx+1)
-				full := prompts.Compose(prompts.Coder, repoCtx, convCtx, pinCtx,
+				wRepo := repo
+				wRepo.Cwd = w.dir
+				wRepo.Root = w.dir
+				wRepo.Branch = w.branch
+				wRepo.IsWorktree = true
+				wRepo.WorktreeName = filepath.Base(w.dir)
+				wRepo.MainRepo = repo.Root
+				wRepoCtx := e.repoContextForDir(wRepo)
+				full := prompts.Compose(prompts.Coder, wRepoCtx, convCtx, guardSec, pinCtx,
 					fmt.Sprintf("# SWARM WORKER %d (ISOLATED WORKTREE)\nYou are working in an isolated git worktree (%s on branch %s). Focus strictly on your assigned sub-task. Keep changes clean and minimal.", idx+1, w.dir, w.branch),
 					"# SUB-TASK\n"+e.ExpandContextMentions(w.task))
 				res, err := e.runAgent(sctx, agentRun{
@@ -129,6 +138,9 @@ func (e *Engine) RunSwarm(tasks []string) error {
 				})
 				if err != nil && (IsFailFastError(err) || errors.Is(err, ErrRateLimited)) {
 					setFailErr(err)
+				}
+				if _, violations := EnforcePostTurnGitGuard(w.dir, "", guardrails); len(violations) > 0 {
+					e.info(LError, "🛡 %s Post-Turn Git Guard triggered — auto-reverted protected file(s): %s", name, strings.Join(violations, ", "))
 				}
 				statusOut, _ := gitOut(w.dir, "status", "--porcelain")
 				diffStat, _ := gitOut(w.dir, "diff", "--stat")

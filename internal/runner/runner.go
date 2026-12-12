@@ -67,7 +67,7 @@ func (r Result) Diagnostics() string {
 	if r.ErrorText != "" {
 		parts = append(parts, r.ErrorText)
 	}
-	if r.GotResult && r.Status != "" && !strings.EqualFold(r.Status, "SUCCESS") {
+	if r.GotResult && r.Status != "" && !strings.EqualFold(r.Status, "SUCCESS") && !strings.EqualFold(r.Status, "OK") {
 		parts = append(parts, "status="+r.Status)
 		if r.Response != "" && len(r.Response) < 2000 {
 			parts = append(parts, r.Response)
@@ -123,7 +123,7 @@ func TruncateMiddle(s string, max int) string {
 	marker := "\n\n…[truncated by orbit]…\n\n"
 	keep := max - len(marker)
 	if keep < 2 {
-		return s[:max]
+		return validUTF8Prefix(s[:max])
 	}
 	head := keep * 2 / 3
 	tail := keep - head
@@ -486,7 +486,8 @@ func waitProcessGroup(ctx context.Context, cmd *exec.Cmd, pgid int, grace time.D
 	exited := false
 	termSent := false
 	canceled := false
-	var killTimer <-chan time.Time
+	var killTimer *time.Timer
+	var killCh <-chan time.Time
 	for !exited {
 		select {
 		case <-ctx.Done():
@@ -494,24 +495,33 @@ func waitProcessGroup(ctx context.Context, cmd *exec.Cmd, pgid int, grace time.D
 				termSent = true
 				canceled = true
 				KillGroup(pgid, syscall.SIGTERM)
-				killTimer = time.After(grace)
+				killTimer = time.NewTimer(grace)
+				killCh = killTimer.C
 			}
-		case <-killTimer:
+		case <-killCh:
 			KillGroup(pgid, syscall.SIGKILL)
-			killTimer = nil
+			killTimer.Stop()
+			killCh = nil
 		case waitErr = <-waitCh:
 			exited = true
 		}
 	}
+	if killTimer != nil {
+		killTimer.Stop()
+	}
 	// The leader exited; give readers a moment to drain, then make sure no
 	// descendant keeps the pipes (or the CPU) busy.
+	drainTimer := time.NewTimer(2 * time.Second)
 	select {
 	case <-readersDone:
-	case <-time.After(2 * time.Second):
+		drainTimer.Stop()
+	case <-drainTimer.C:
 		KillGroup(pgid, syscall.SIGKILL)
+		forceTimer := time.NewTimer(time.Second)
 		select {
 		case <-readersDone:
-		case <-time.After(time.Second):
+			forceTimer.Stop()
+		case <-forceTimer.C:
 			_ = closePipe(outR)
 			_ = closePipe(errR)
 			<-readersDone
@@ -627,26 +637,55 @@ func KillGroup(pgid int, sig syscall.Signal) {
 	_ = syscall.Kill(-pgid, sig)
 }
 
+const (
+	// MaxLineBytes bounds a single NDJSON/stderr line buffered in readLines.
+	MaxLineBytes      = 8 << 20
+	maxSpillRetainCap = 512 * 1024
+)
+
 func readLines(r io.Reader, fn func([]byte)) {
 	br := bufio.NewReaderSize(r, 256*1024)
 	var spill bytes.Buffer
+	overflowed := false
 	for {
 		frag, err := br.ReadSlice('\n')
 		if err == bufio.ErrBufferFull {
-			spill.Write(frag)
+			if !overflowed {
+				if spill.Len()+len(frag) > MaxLineBytes {
+					if rem := MaxLineBytes - spill.Len(); rem > 0 {
+						spill.Write(frag[:rem])
+					}
+					overflowed = true
+				} else {
+					spill.Write(frag)
+				}
+			}
 			continue
 		}
 		var line []byte
-		if spill.Len() > 0 {
-			spill.Write(frag)
+		if spill.Len() > 0 || overflowed {
+			if !overflowed {
+				if spill.Len()+len(frag) > MaxLineBytes {
+					if rem := MaxLineBytes - spill.Len(); rem > 0 {
+						spill.Write(frag[:rem])
+					}
+				} else {
+					spill.Write(frag)
+				}
+			}
 			line = spill.Bytes()
-			spill.Reset()
 		} else {
 			line = frag
 		}
 		if len(line) > 0 {
 			fn(line)
 		}
+		if spill.Cap() > maxSpillRetainCap {
+			spill = bytes.Buffer{}
+		} else {
+			spill.Reset()
+		}
+		overflowed = false
 		if err != nil {
 			return
 		}

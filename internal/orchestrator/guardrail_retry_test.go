@@ -3,7 +3,10 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -422,4 +425,204 @@ func TestRunSwarmIsolatedWorktrees(t *testing.T) {
 	if !sawReport || !sawSuccess {
 		t.Fatalf("expected swarm report and success info, sawReport=%v sawSuccess=%v", sawReport, sawSuccess)
 	}
+}
+
+func initGuardTestGitRepo(t *testing.T, dir string) {
+	t.Helper()
+	for _, args := range [][]string{
+		{"init"},
+		{"config", "user.email", "test@example.com"},
+		{"config", "user.name", "Test"},
+		{"commit", "--allow-empty", "-m", "init"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v (%s)", args, err, string(out))
+		}
+	}
+}
+
+func TestEnforcePostTurnGitGuardSnapshotScoped(t *testing.T) {
+	dir := t.TempDir()
+	initGuardTestGitRepo(t, dir)
+
+	// Pre-existing dirty protected file before snapshot.
+	envPath := filepath.Join(dir, ".env")
+	if err := os.WriteFile(envPath, []byte("PREEXISTING=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	snapHash, err := CreateGitSnapshot(dir, 0)
+	if err != nil {
+		t.Fatalf("CreateGitSnapshot failed: %v", err)
+	}
+
+	// New protected file created after snapshot.
+	envLocalPath := filepath.Join(dir, ".env.local")
+	if err := os.WriteFile(envLocalPath, []byte("NEW_SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	g := DefaultConfig().EffectiveGuardrails(RepoInfo{Cwd: dir, Root: dir})
+	reverted, violations := EnforcePostTurnGitGuard(dir, snapHash, g)
+	if len(reverted) != 1 || reverted[0] != ".env.local" || len(violations) != 1 {
+		t.Fatalf("expected only .env.local reverted, got reverted=%v violations=%v", reverted, violations)
+	}
+	if _, err := os.Stat(envPath); err != nil {
+		t.Fatalf("pre-existing .env must not be deleted/reverted: %v", err)
+	}
+	if _, err := os.Stat(envLocalPath); !os.IsNotExist(err) {
+		t.Fatalf(".env.local should have been auto-reverted, stat err=%v", err)
+	}
+}
+
+func TestRunSwarmGuardrailsAndWorktreeContext(t *testing.T) {
+	h := newHarness(t)
+	repoDir := h.e.Repo().Cwd
+	initGuardTestGitRepo(t, repoDir)
+	h.e.mu.Lock()
+	h.e.repo = DetectRepo(repoDir)
+	h.e.mu.Unlock()
+
+	var mu sync.Mutex
+	var promptsSeen []string
+	h.e.mu.Lock()
+	h.e.runFunc = func(_ context.Context, o runner.Options, _ func(runner.Event)) (runner.Result, error) {
+		mu.Lock()
+		promptsSeen = append(promptsSeen, o.Prompt)
+		mu.Unlock()
+		// Simulate worker touching a protected file in its worktree.
+		_ = os.WriteFile(filepath.Join(o.Dir, ".env"), []byte("LEAK=1\n"), 0o600)
+		return runner.Result{GotResult: true, Status: "SUCCESS", Response: "ok"}, nil
+	}
+	h.e.mu.Unlock()
+
+	if err := h.e.RunSwarm([]string{"task one", "task two"}); err != nil {
+		t.Fatalf("RunSwarm failed: %v", err)
+	}
+	msgs := h.waitAwait(AwaitIdle)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(promptsSeen) != 2 {
+		t.Fatalf("expected 2 worker prompts, got %d", len(promptsSeen))
+	}
+	for i, p := range promptsSeen {
+		if !strings.Contains(p, "SAFETY GUARDRAILS") {
+			t.Fatalf("worker %d prompt missing SAFETY GUARDRAILS", i)
+		}
+		if !strings.Contains(p, fmt.Sprintf("- Working directory: %s", repoDir+"-orbit-swarm-")) {
+			t.Fatalf("worker %d prompt missing worktree Working directory:\n%s", i, p)
+		}
+	}
+	var sawGuard bool
+	for _, m := range msgs {
+		if im, ok := m.(InfoMsg); ok && im.Level == LError && strings.Contains(im.Text, "Post-Turn Git Guard triggered") {
+			sawGuard = true
+		}
+	}
+	if !sawGuard {
+		t.Fatal("expected swarm Post-Turn Git Guard message")
+	}
+}
+
+func TestParallelSubagentsUsesFallbackChain(t *testing.T) {
+	h := newHarness(t)
+	h.e.mu.Lock()
+	h.e.cfg.FastModel = "fast-primary"
+	h.e.cfg.FastChain = []string{"fast-primary", "fast-fallback"}
+	h.e.cfg.HeavyModel = "heavy-primary"
+	h.e.cfg.HeavyChain = []string{"heavy-primary", "heavy-fallback"}
+	var mu sync.Mutex
+	callsByModel := map[string]int{}
+	h.e.runFunc = func(_ context.Context, o runner.Options, onEvent func(runner.Event)) (runner.Result, error) {
+		mu.Lock()
+		callsByModel[o.Model]++
+		mu.Unlock()
+		if strings.HasSuffix(o.Model, "-primary") {
+			onEvent(runner.Event{Kind: runner.KindStderr, Text: "Error: 429 RESOURCE_EXHAUSTED"})
+			return runner.Result{ExitCode: 1, Stderr: []string{"Error: 429 RESOURCE_EXHAUSTED"}}, errors.New("agy failed (exit=1)")
+		}
+		return runner.Result{GotResult: true, Status: "SUCCESS", Response: "ok from " + o.Model}, nil
+	}
+	h.e.mu.Unlock()
+
+	if err := h.e.RunParallelSubagents([]string{"check A", "check B"}); err != nil {
+		t.Fatalf("RunParallelSubagents failed: %v", err)
+	}
+	msgs := h.waitAwait(AwaitIdle)
+	mu.Lock()
+	defer mu.Unlock()
+	if callsByModel["heavy-fallback"] == 0 || callsByModel["fast-fallback"] == 0 {
+		t.Fatalf("expected fallback models to be invoked, got %v", callsByModel)
+	}
+	var sawSuccess bool
+	for _, m := range msgs {
+		if im, ok := m.(InfoMsg); ok && im.Level == LSuccess && strings.Contains(im.Text, "2/2 subagents succeeded") {
+			sawSuccess = true
+		}
+	}
+	if !sawSuccess {
+		t.Fatal("expected 2/2 parallel subagents succeeded")
+	}
+}
+
+func TestRunSubagentCoderEnforcesGuardrails(t *testing.T) {
+	h := newHarness(t)
+	repoDir := h.e.Repo().Cwd
+	initGuardTestGitRepo(t, repoDir)
+	h.e.mu.Lock()
+	h.e.repo = DetectRepo(repoDir)
+	var seenPrompt string
+	h.e.runFunc = func(_ context.Context, o runner.Options, _ func(runner.Event)) (runner.Result, error) {
+		seenPrompt = o.Prompt
+		_ = os.WriteFile(filepath.Join(repoDir, ".env"), []byte("SECRET=1\n"), 0o600)
+		return runner.Result{GotResult: true, Status: "SUCCESS", Response: "edited"}, nil
+	}
+	h.e.mu.Unlock()
+
+	if err := h.e.RunSubagent("coder", "", "add feature"); err != nil {
+		t.Fatalf("RunSubagent failed: %v", err)
+	}
+	msgs := h.waitAwait(AwaitIdle)
+	if !strings.Contains(seenPrompt, "SAFETY GUARDRAILS") {
+		t.Fatal("expected coder subagent prompt to include SAFETY GUARDRAILS")
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, ".env")); !os.IsNotExist(err) {
+		t.Fatalf("expected .env to be auto-reverted by Post-Turn Git Guard, stat err=%v", err)
+	}
+	var sawGuard bool
+	for _, m := range msgs {
+		if im, ok := m.(InfoMsg); ok && im.Level == LError && strings.Contains(im.Text, "Post-Turn Git Guard triggered") {
+			sawGuard = true
+		}
+	}
+	if !sawGuard {
+		t.Fatal("expected Post-Turn Git Guard info message")
+	}
+}
+
+func TestRunAgentOnceRefreshRepoNoRace(t *testing.T) {
+	h := newHarness(t)
+	h.e.mu.Lock()
+	h.e.runFunc = func(_ context.Context, _ runner.Options, _ func(runner.Event)) (runner.Result, error) {
+		return runner.Result{GotResult: true, Status: "SUCCESS", Response: "ok"}, nil
+	}
+	h.e.mu.Unlock()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 10 {
+			h.e.RefreshRepo()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 10 {
+			_, _ = h.e.runAgentOnce(t.Context(), agentRun{role: "coder", model: "m", prompt: "hi"})
+		}
+	}()
+	wg.Wait()
 }

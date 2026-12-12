@@ -958,7 +958,7 @@ func (e *Engine) runAgentOnce(ctx context.Context, a agentRun) (runner.Result, e
 	}
 	workDir := a.dir
 	if workDir == "" {
-		workDir = e.repo.Cwd
+		workDir = e.Repo().Cwd
 	}
 	opts := runner.Options{
 		Binary:          bin,

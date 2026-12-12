@@ -180,9 +180,11 @@ func detectStacksOnly(dir string) []string {
 	return s
 }
 
+var overrideSplitRe = regexp.MustCompile(`;;|\n`)
+
 func splitOverride(s string) []string {
 	var out []string
-	for _, part := range regexp.MustCompile(`;;|\n`).Split(s, -1) {
+	for _, part := range overrideSplitRe.Split(s, -1) {
 		if c := strings.TrimSpace(part); c != "" {
 			out = append(out, c)
 		}

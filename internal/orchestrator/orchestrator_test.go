@@ -2063,3 +2063,74 @@ func TestCompressOutputAndDiffParity(t *testing.T) {
 		t.Fatalf("source hunk missing:\n%s", cdiff)
 	}
 }
+
+func TestNeedsFreshConversationUsesCoderConvIter(t *testing.T) {
+	s := &Session{ConvCoder: "c", CoderConvIter: 2}
+	if NeedsFreshConversation(s, 3, 3) {
+		t.Fatal("expected false at iter 3 when CoderConvIter=2, resetEvery=3")
+	}
+	if NeedsFreshConversation(s, 4, 3) {
+		t.Fatal("expected false at iter 4 when CoderConvIter=2, resetEvery=3")
+	}
+	if !NeedsFreshConversation(s, 5, 3) {
+		t.Fatal("expected true at iter 5 when CoderConvIter=2, resetEvery=3")
+	}
+
+	// Zero CoderConvIter preserves legacy modulo behavior.
+	legacy := &Session{ConvCoder: "c"}
+	if NeedsFreshConversation(legacy, 3, 3) {
+		t.Fatal("legacy: expected false at iter 3")
+	}
+	if !NeedsFreshConversation(legacy, 4, 3) {
+		t.Fatal("legacy: expected true at iter 4")
+	}
+}
+
+func TestParseVerdictNegatedSeverityDoesNotDowngrade(t *testing.T) {
+	v1, _ := ParseVerdict("VERDICT: APPROVE\n- none\nNo [BLOCKER] or [MAJOR] issues found.")
+	if v1 != VerdictApprove {
+		t.Fatalf("expected APPROVE for negated severity prose, got %q", v1)
+	}
+	v2, _ := ParseVerdict("VERDICT: APPROVE\n- [a.go:1] [MAJOR] nil deref")
+	if v2 != VerdictRequestChanges {
+		t.Fatalf("expected REQUEST_CHANGES for real [MAJOR] finding, got %q", v2)
+	}
+}
+
+func TestReviewStepRetriesOnceOnUnknownVerdict(t *testing.T) {
+	h := newHarness(t)
+	s, err := NewSession(h.e.Repo(), "review retry test", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WriteDoc("PLAN.md", "# PLAN\n- step 1"); err != nil {
+		t.Fatal(err)
+	}
+	h.e.mu.Lock()
+	h.e.sess = s
+	attempts := 0
+	var secondPrompt string
+	h.e.runFunc = func(_ context.Context, o runner.Options, _ func(runner.Event)) (runner.Result, error) {
+		attempts++
+		if attempts == 1 {
+			return runner.Result{GotResult: true, Status: "SUCCESS", Response: "Looks good overall, nice work."}, nil
+		}
+		secondPrompt = o.Prompt
+		return runner.Result{GotResult: true, Status: "SUCCESS", Response: "VERDICT: APPROVE\n- clean"}, nil
+	}
+	h.e.mu.Unlock()
+
+	verdict, _, err := h.e.reviewStep(t.Context(), 1)
+	if err != nil {
+		t.Fatalf("reviewStep failed: %v", err)
+	}
+	if verdict != VerdictApprove {
+		t.Fatalf("expected VerdictApprove, got %q", verdict)
+	}
+	if attempts != 2 {
+		t.Fatalf("expected 2 attempts, got %d", attempts)
+	}
+	if !strings.Contains(secondPrompt, "FORMAT REMINDER") {
+		t.Fatal("expected format reminder in second attempt prompt")
+	}
+}

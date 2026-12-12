@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func touch(t *testing.T, dir, name, content string) {
@@ -156,5 +157,50 @@ func TestRunGofmtCheck(t *testing.T) {
 	rep = Run(t.Context(), d, Plan{Steps: []Step{{Name: "gofmt", Cmd: gofmtCheck}}}, Hooks{}, nil)
 	if !rep.Passed() {
 		t.Fatalf("expected pass, got %+v", rep.Results[0])
+	}
+}
+
+func TestRunStepPreservesTailPastCap(t *testing.T) {
+	d := t.TempDir()
+	// Emit > maxStepOutputBytes (4 MiB) so early lines are trimmed and tail failure is preserved.
+	plan := Plan{Steps: []Step{{
+		Name: "big-output",
+		Kind: "test",
+		Cmd:  `python3 -c 'import sys; [sys.stdout.write("noise-" + "x"*1000 + "\n") for _ in range(5000)]; sys.stdout.write("FAIL: final_assertion_here\n")' 2>/dev/null || awk 'BEGIN{s=sprintf("%01000d",0); for(i=0;i<5000;i++) print "noise-" s; print "FAIL: final_assertion_here"; exit 1}'`,
+	}}}
+	rep := Run(t.Context(), d, plan, Hooks{}, nil)
+	out := rep.Results[0].Output
+	if !strings.Contains(out, "FAIL: final_assertion_here") {
+		t.Fatalf("expected tail failure preserved, got len=%d tail=%q", len(out), out[max(0, len(out)-200):])
+	}
+	if !strings.Contains(out, "earlier output truncated") {
+		t.Fatalf("expected truncation marker in output")
+	}
+}
+
+func TestReportFailureLogFairMultiStepUTF8(t *testing.T) {
+	rep := Report{
+		Results: []StepResult{
+			{
+				Step:     Step{Name: "step-one", Cmd: "cmd1"},
+				ExitCode: 1,
+				Output:   strings.Repeat("€", 1000) + "\nerr-one\n",
+			},
+			{
+				Step:     Step{Name: "step-two", Cmd: "cmd2"},
+				ExitCode: 2,
+				Output:   strings.Repeat("€", 1000) + "\nerr-two\n",
+			},
+		},
+	}
+	log := rep.FailureLog(500)
+	if !utf8.ValidString(log) {
+		t.Fatalf("FailureLog produced invalid UTF-8: %q", log)
+	}
+	if len(log) > 500 {
+		t.Fatalf("FailureLog exceeded maxBytes 500: len=%d", len(log))
+	}
+	if !strings.Contains(log, "### step-one") || !strings.Contains(log, "### step-two") {
+		t.Fatalf("expected both failing step headers preserved, got:\n%s", log)
 	}
 }

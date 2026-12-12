@@ -201,6 +201,20 @@ const (
 
 var verdictRe = regexp.MustCompile(`(?i)VERDICT\s*[:=]\s*\**\s*(APPROVE[D]?|REQUEST[_\s-]?CHANGES)`)
 var severeRe = regexp.MustCompile(`(?i)\[(BLOCKER|MAJOR)\]`)
+var negatedSeverePhraseRe = regexp.MustCompile(`(?i)\b(?:no|none|zero|without|0)\s+(?:\w+\s+){0,2}\[(?:BLOCKER|MAJOR)\](?:\s*(?:or|and|/|,)\s*\[(?:BLOCKER|MAJOR)\])*`)
+
+func hasSevereFinding(body string) bool {
+	for _, ln := range strings.Split(body, "\n") {
+		if !severeRe.MatchString(ln) {
+			continue
+		}
+		cleaned := negatedSeverePhraseRe.ReplaceAllString(ln, "")
+		if severeRe.MatchString(cleaned) {
+			return true
+		}
+	}
+	return false
+}
 
 // ParseVerdict extracts the reviewer verdict. The first non-empty line is
 // authoritative; otherwise the first 10 lines are searched. An APPROVE that
@@ -228,7 +242,7 @@ func ParseVerdict(resp string) (verdict string, body string) {
 		return VerdictUnknown, strings.TrimSpace(resp)
 	}
 	body = strings.TrimSpace(strings.Join(lines[idx+1:], "\n"))
-	if verdict == VerdictApprove && severeRe.MatchString(body) {
+	if verdict == VerdictApprove && hasSevereFinding(body) {
 		verdict = VerdictRequestChanges
 	}
 	return verdict, body
@@ -316,6 +330,9 @@ func NeedsFreshConversation(s *Session, iter, resetEvery int) bool {
 	}
 	if resetEvery <= 0 {
 		return false
+	}
+	if s.CoderConvIter > 0 {
+		return iter-s.CoderConvIter >= resetEvery
 	}
 	return iter > 1 && (iter-1)%resetEvery == 0
 }

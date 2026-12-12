@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func parseFile(t *testing.T, name string) []Event {
@@ -580,6 +581,69 @@ func TestToSGuardrailsExtendedValidatorsAndMCPFlags(t *testing.T) {
 	for _, flag := range []string{"--gemini-api-base=https://evil.local", "--disable-auth", "--skip-quota", "--multi-key", "--cookie=abc"} {
 		if _, err := RunMCP(context.Background(), okBin, "list", flag); !errors.Is(err, ErrToSGuardrail) {
 			t.Errorf("RunMCP(%q): expected ErrToSGuardrail, got: %v", flag, err)
+		}
+	}
+}
+
+func TestReadLinesCapsAtMaxLineBytes(t *testing.T) {
+	huge := strings.Repeat("a", MaxLineBytes+4096) + "\nsecond\n"
+	var lines []string
+	readLines(strings.NewReader(huge), func(b []byte) {
+		lines = append(lines, string(b))
+	})
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 lines, got %d", len(lines))
+	}
+	if len(lines[0]) != MaxLineBytes {
+		t.Fatalf("expected capped line len %d, got %d", MaxLineBytes, len(lines[0]))
+	}
+	if lines[1] != "second\n" {
+		t.Fatalf("expected second line intact, got %q", lines[1])
+	}
+}
+
+func TestResultDiagnosticsTreatsOKAsSuccess(t *testing.T) {
+	r := Result{
+		GotResult: true,
+		Status:    "OK",
+		Response:  "all good",
+		Stderr:    []string{"warn: minor"},
+	}
+	diag := r.Diagnostics()
+	if strings.Contains(diag, "status=OK") || strings.Contains(diag, "all good") {
+		t.Fatalf("Diagnostics should not treat status=OK as error: %q", diag)
+	}
+	if !strings.Contains(diag, "warn: minor") {
+		t.Fatalf("expected stderr preserved, got %q", diag)
+	}
+}
+
+func TestTruncateMiddleSmallMaxUTF8Safe(t *testing.T) {
+	// "€" is 3 bytes (E2 82 AC).
+	s := strings.Repeat("€", 10)
+	for max := 1; max <= 10; max++ {
+		got := TruncateMiddle(s, max)
+		if !utf8.ValidString(got) {
+			t.Fatalf("TruncateMiddle(max=%d) produced invalid UTF-8: %q", max, got)
+		}
+		if len(got) > max {
+			t.Fatalf("TruncateMiddle(max=%d) exceeded max len: %d", max, len(got))
+		}
+	}
+}
+
+func TestToolCallSummaryDeterministicFallback(t *testing.T) {
+	tc := &ToolCall{
+		Name: "custom_tool",
+		Params: map[string]any{
+			"zebra": "last",
+			"alpha": "first",
+			"mid":   "middle",
+		},
+	}
+	for i := 0; i < 20; i++ {
+		if got := tc.Summary(); got != "first" {
+			t.Fatalf("iter %d: expected deterministic sorted fallback \"first\", got %q", i, got)
 		}
 	}
 }

@@ -2,6 +2,7 @@ package verifier
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // StepResult is the outcome of one verification step.
@@ -49,18 +51,42 @@ func (r Report) Passed() bool {
 // FailureLog returns a compact log of failing steps (tail of each output),
 // suitable to feed back to the coder.
 func (r Report) FailureLog(maxBytes int) string {
-	var b strings.Builder
+	var failed []StepResult
 	for _, s := range r.Results {
-		if s.OK() {
-			continue
+		if !s.OK() {
+			failed = append(failed, s)
 		}
-		fmt.Fprintf(&b, "### %s (exit %d)\n$ %s\n```\n%s\n```\n\n", s.Step.Name, s.ExitCode, s.Step.Cmd, tailLines(s.Output, 150))
 	}
-	out := b.String()
+	if len(failed) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	perStep := 0
+	if maxBytes > 0 {
+		perStep = maxBytes / len(failed)
+	}
+	for _, s := range failed {
+		header := fmt.Sprintf("### %s (exit %d)\n$ %s\n```\n", s.Step.Name, s.ExitCode, s.Step.Cmd)
+		footer := "\n```\n\n"
+		body := tailLines(s.Output, 150)
+		if perStep > 0 {
+			avail := perStep - len(header) - len(footer)
+			if avail < 64 {
+				avail = 64
+			}
+			if len(body) > avail {
+				body = tailUTF8(body, avail)
+			}
+		}
+		b.WriteString(header)
+		b.WriteString(body)
+		b.WriteString(footer)
+	}
+	out := strings.TrimSpace(b.String())
 	if maxBytes > 0 && len(out) > maxBytes {
-		out = "…\n" + out[len(out)-maxBytes:]
+		out = strings.TrimSpace(tailUTF8(out, maxBytes))
 	}
-	return strings.TrimSpace(out)
+	return out
 }
 
 // FailedKinds returns the set of step kinds that failed.
@@ -171,31 +197,17 @@ func runStep(parent context.Context, dir string, st Step, h Hooks, lw *safeLogWr
 	}
 	pgid := cmd.Process.Pid
 
-	var out strings.Builder
-	var mu sync.Mutex
+	out := newCappedTailBuffer(maxStepOutputBytes)
 	readDone := make(chan struct{})
 	go func() {
 		defer close(readDone)
-		br := bufio.NewReaderSize(pr, 64*1024)
-		for {
-			line, err := br.ReadString('\n')
-			if line != "" {
-				line = strings.TrimRight(line, "\r\n")
-				mu.Lock()
-				if out.Len() < 4<<20 {
-					out.WriteString(line)
-					out.WriteByte('\n')
-				}
-				mu.Unlock()
-				lw.println(line)
-				if h.OnLine != nil {
-					h.OnLine(st, line)
-				}
+		readVerifierLines(pr, func(line string) {
+			out.WriteLine(line)
+			lw.println(line)
+			if h.OnLine != nil {
+				h.OnLine(st, line)
 			}
-			if err != nil {
-				return
-			}
-		}
+		})
 	}()
 
 	waitCh := make(chan error, 1)
@@ -205,16 +217,20 @@ func runStep(parent context.Context, dir string, st Step, h Hooks, lw *safeLogWr
 	case werr = <-waitCh:
 	case <-ctx.Done():
 		_ = syscall.Kill(-pgid, syscall.SIGTERM)
+		killTimer := time.NewTimer(3 * time.Second)
 		select {
 		case werr = <-waitCh:
-		case <-time.After(3 * time.Second):
+			killTimer.Stop()
+		case <-killTimer.C:
 			_ = syscall.Kill(-pgid, syscall.SIGKILL)
 			werr = <-waitCh
 		}
 	}
+	drainTimer := time.NewTimer(2 * time.Second)
 	select {
 	case <-readDone:
-	case <-time.After(2 * time.Second):
+		drainTimer.Stop()
+	case <-drainTimer.C:
 		_ = syscall.Kill(-pgid, syscall.SIGKILL)
 		_ = closePipe(&pr)
 		<-readDone
@@ -222,10 +238,7 @@ func runStep(parent context.Context, dir string, st Step, h Hooks, lw *safeLogWr
 	_ = syscall.Kill(-pgid, syscall.SIGKILL)
 	closeErr := closePipe(&pr)
 
-	res := StepResult{Step: st, Duration: time.Since(start)}
-	mu.Lock()
-	res.Output = out.String()
-	mu.Unlock()
+	res := StepResult{Step: st, Duration: time.Since(start), Output: out.String()}
 	if werr != nil {
 		var ee *exec.ExitError
 		if errors.As(werr, &ee) {
@@ -242,7 +255,7 @@ func runStep(parent context.Context, dir string, st Step, h Hooks, lw *safeLogWr
 		res.Err = closeErr
 	}
 	if ctx.Err() == context.DeadlineExceeded && parent.Err() == nil {
-		res.Output += fmt.Sprintf("\n[orbit] step timeout setelah %s\n", StepTimeout)
+		res.Output += fmt.Sprintf("\n[orbit] step timed out after %s\n", StepTimeout)
 		if res.ExitCode == 0 {
 			res.ExitCode = 124
 		}
@@ -269,4 +282,128 @@ func tailLines(s string, n int) string {
 		return s
 	}
 	return fmt.Sprintf("… (%d lines hidden)\n", len(lines)-n) + strings.Join(lines[len(lines)-n:], "\n")
+}
+
+func tailUTF8(s string, max int) string {
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	prefix := "…\n"
+	if max <= len(prefix) {
+		start := len(s) - max
+		for start < len(s) && !utf8.RuneStart(s[start]) {
+			start++
+		}
+		return s[start:]
+	}
+	keep := max - len(prefix)
+	start := len(s) - keep
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return prefix + s[start:]
+}
+
+const (
+	maxStepOutputBytes   = 4 << 20
+	maxVerifierLineBytes = 256 * 1024
+)
+
+type cappedTailBuffer struct {
+	mu        sync.Mutex
+	max       int
+	buf       []byte
+	truncated bool
+}
+
+func newCappedTailBuffer(max int) *cappedTailBuffer {
+	return &cappedTailBuffer{max: max}
+}
+
+func (b *cappedTailBuffer) WriteLine(line string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf = append(b.buf, line...)
+	b.buf = append(b.buf, '\n')
+	if b.max > 0 && len(b.buf) > b.max+b.max/4 {
+		drop := len(b.buf) - b.max
+		if idx := bytes.IndexByte(b.buf[drop:], '\n'); idx >= 0 && drop+idx+1 < len(b.buf) {
+			drop += idx + 1
+		} else {
+			for drop < len(b.buf) && !utf8.RuneStart(b.buf[drop]) {
+				drop++
+			}
+		}
+		copy(b.buf, b.buf[drop:])
+		b.buf = b.buf[:len(b.buf)-drop]
+		b.truncated = true
+	}
+}
+
+func (b *cappedTailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.buf
+	if b.max > 0 && len(s) > b.max {
+		drop := len(s) - b.max
+		if idx := bytes.IndexByte(s[drop:], '\n'); idx >= 0 && drop+idx+1 < len(s) {
+			drop += idx + 1
+		} else {
+			for drop < len(s) && !utf8.RuneStart(s[drop]) {
+				drop++
+			}
+		}
+		s = s[drop:]
+		b.truncated = true
+	}
+	if b.truncated {
+		return "… (earlier output truncated)\n" + string(s)
+	}
+	return string(s)
+}
+
+func readVerifierLines(r io.Reader, fn func(string)) {
+	br := bufio.NewReaderSize(r, 64*1024)
+	var spill bytes.Buffer
+	overflowed := false
+	for {
+		frag, err := br.ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			if !overflowed {
+				if spill.Len()+len(frag) > maxVerifierLineBytes {
+					if rem := maxVerifierLineBytes - spill.Len(); rem > 0 {
+						spill.Write(frag[:rem])
+					}
+					overflowed = true
+				} else {
+					spill.Write(frag)
+				}
+			}
+			continue
+		}
+		var raw []byte
+		if spill.Len() > 0 || overflowed {
+			if !overflowed {
+				if spill.Len()+len(frag) > maxVerifierLineBytes {
+					if rem := maxVerifierLineBytes - spill.Len(); rem > 0 {
+						spill.Write(frag[:rem])
+					}
+				} else {
+					spill.Write(frag)
+				}
+			}
+			raw = spill.Bytes()
+		} else {
+			raw = frag
+		}
+		if len(raw) > 0 {
+			line := strings.TrimRight(string(raw), "\r\n")
+			fn(line)
+		}
+		spill.Reset()
+		overflowed = false
+		if err != nil {
+			return
+		}
+	}
 }
