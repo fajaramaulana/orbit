@@ -201,18 +201,25 @@ func EnforcePostTurnGitGuard(repoRoot, snapshotHash string, g Guardrails) (rever
 	if len(g.ProtectedPaths) == 0 || repoRoot == "" {
 		return nil, nil
 	}
-	changed := GitChangedFiles(repoRoot)
-	for _, cf := range changed {
-		ok, pat := MatchProtectedPath(cf.Path, g.ProtectedPaths)
+	var paths []string
+	if strings.TrimSpace(snapshotHash) != "" {
+		paths = GitChangedFilesSinceSnapshot(repoRoot, snapshotHash)
+	} else {
+		for _, cf := range GitChangedFiles(repoRoot) {
+			paths = append(paths, cf.Path)
+		}
+	}
+	for _, p := range paths {
+		ok, pat := MatchProtectedPath(p, g.ProtectedPaths)
 		if !ok {
 			continue
 		}
-		if err := RevertFile(repoRoot, cf.Path, snapshotHash); err != nil {
-			violations = append(violations, fmt.Sprintf("%s (matched %q; revert failed: %v)", cf.Path, pat, err))
+		if err := RevertFile(repoRoot, p, snapshotHash); err != nil {
+			violations = append(violations, fmt.Sprintf("%s (matched %q; revert failed: %v)", p, pat, err))
 			continue
 		}
-		reverted = append(reverted, cf.Path)
-		violations = append(violations, fmt.Sprintf("%s (matched %q — auto-reverted)", cf.Path, pat))
+		reverted = append(reverted, p)
+		violations = append(violations, fmt.Sprintf("%s (matched %q — auto-reverted)", p, pat))
 	}
 	return reverted, violations
 }

@@ -25,3 +25,4 @@ Then a findings list, one per line:
 - [path/to/file.ext:LINE] [BLOCKER|MAJOR|MINOR|NIT] description — suggested fix
 
 If there are no findings write `- none`. Finish with a one-paragraph summary.
+When outputting `VERDICT: APPROVE`, NEVER include `[BLOCKER]` or `[MAJOR]` tags anywhere in your summary prose.

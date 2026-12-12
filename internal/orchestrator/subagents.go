@@ -133,9 +133,22 @@ func (e *Engine) RunSubagent(roleName, modelOverride, task string) error {
 		}
 
 		e.emit(PhaseMsg{Phase: PhaseIdle, Title: fmt.Sprintf("🤖 SUBAGENT (%s) · %s", roleLow, model)})
+		isWriteRole := roleLow == "coder" || roleLow == "edit"
+		repo := e.Repo()
+		guardrails := cfg.EffectiveGuardrails(repo)
+		var guardSec string
+		var preSnapHash string
+		if isWriteRole {
+			guardSec = FormatGuardrailsPrompt(guardrails)
+			if repo.IsGit {
+				if snap, err := CreateGitSnapshot(repo.Root, 0); err == nil {
+					preSnapHash = snap
+				}
+			}
+		}
 		expanded := e.ExpandContextMentions(task)
-		full := prompts.Compose(prompts.Quick, e.repoContext(), LoadRepoConventions(e.Repo()),
-			e.pinnedFilesSection(), e.consumeBashContexts(), rolePrompt, "# SUBAGENT TASK\n"+expanded)
+		full := prompts.Compose(prompts.Quick, e.repoContext(), LoadRepoConventions(repo),
+			guardSec, e.pinnedFilesSection(), e.consumeBashContexts(), rolePrompt, "# SUBAGENT TASK\n"+expanded)
 
 		res, err := e.runAgent(ctx, agentRun{
 			role:       prompts.Quick,
@@ -151,6 +164,12 @@ func (e *Engine) RunSubagent(roleName, modelOverride, task string) error {
 		})
 		if err != nil {
 			return err
+		}
+		if isWriteRole && repo.IsGit {
+			if _, violations := EnforcePostTurnGitGuard(repo.Root, preSnapHash, guardrails); len(violations) > 0 {
+				e.RefreshRepo()
+				e.info(LError, "🛡 Post-Turn Git Guard triggered — auto-reverted protected file(s): %s", strings.Join(violations, ", "))
+			}
 		}
 		if res.Response != "" {
 			e.info(LSuccess, "✓ Subagent %s (%s) finished.", roleLow, firstNonEmptyStr(res.Model, model))
@@ -223,7 +242,7 @@ func (e *Engine) RunParallelSubagents(tasks []string) error {
 				full := prompts.Compose(prompts.Quick, repoCtx, convCtx, pinCtx,
 					"# SUBAGENT ROLE: PARALLEL RESEARCH (READ-ONLY)\nFocus strictly on the sub-task below. NEVER modify files. Provide a sharp, actionable summary.",
 					"# SUB-TASK\n"+e.ExpandContextMentions(tsk))
-				res, err := e.runAgentOnce(pctx, agentRun{
+				res, err := e.runAgent(pctx, agentRun{
 					role:       prompts.Quick,
 					agentName:  name,
 					isSubagent: true,

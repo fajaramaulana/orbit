@@ -92,3 +92,34 @@ func TestRunRespectsStepDir(t *testing.T) {
 		t.Fatalf("expected output from sub-module marker.txt, got %q", rep.Results[0].Output)
 	}
 }
+
+func TestDetectMonorepoRustSubmoduleAndRootLock(t *testing.T) {
+	noTools(t)
+	root := t.TempDir()
+	touch(t, root, "Cargo.toml", "[workspace]\nmembers = [\"crates/core\"]\n")
+	touch(t, root, "Cargo.lock", "# lock\n")
+	touch(t, root, "crates/core/Cargo.toml", "[package]\nname = \"core\"\n")
+	touch(t, root, "crates/core/src/lib.rs", "pub fn ok() {}\n")
+
+	mods := DetectModules(root)
+	foundCore := false
+	for _, m := range mods {
+		if m.RelDir == "crates/core" {
+			foundCore = true
+		}
+	}
+	if !foundCore {
+		t.Fatalf("expected crates/core Rust module discovered, got %+v", mods)
+	}
+	if !IsRootConfigFile("Cargo.lock") {
+		t.Fatal("expected IsRootConfigFile(Cargo.lock) == true")
+	}
+
+	// Touching root Cargo.lock should fall back to root plan (all modules / root), not empty.
+	// Use a Go module in root or cargo stub so steps are non-empty when LookPath fails.
+	touch(t, root, "Makefile", "test:\n\techo ok\n")
+	pLock := DetectMonorepo(root, "", []string{"Cargo.lock"})
+	if len(pLock.Steps) == 0 {
+		t.Fatalf("expected non-empty plan when Cargo.lock changed")
+	}
+}

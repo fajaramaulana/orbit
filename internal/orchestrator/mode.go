@@ -188,13 +188,22 @@ func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) er
 			}
 		}
 
+		var preSnapHash string
+		if mode == ModeDirect {
+			if repo := e.Repo(); repo.IsGit {
+				if snap, err := CreateGitSnapshot(repo.Root, 0); err == nil {
+					preSnapHash = snap
+				}
+			}
+		}
+
 		res, err := e.runAgent(ctx, run)
 		if err != nil {
 			return err
 		}
 		if mode == ModeDirect {
 			if repo := e.Repo(); repo.IsGit {
-				if _, violations := EnforcePostTurnGitGuard(repo.Root, "", cfg.EffectiveGuardrails(repo)); len(violations) > 0 {
+				if _, violations := EnforcePostTurnGitGuard(repo.Root, preSnapHash, cfg.EffectiveGuardrails(repo)); len(violations) > 0 {
 					e.RefreshRepo()
 					e.info(LError, "🛡 Post-Turn Git Guard triggered — auto-reverted protected file(s): %s", strings.Join(violations, ", "))
 				}

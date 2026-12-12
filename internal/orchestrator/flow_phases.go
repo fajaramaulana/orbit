@@ -58,7 +58,10 @@ var (
 )
 
 func (e *Engine) repoContext() string {
-	r := e.Repo()
+	return e.repoContextForDir(e.Repo())
+}
+
+func (e *Engine) repoContextForDir(r RepoInfo) string {
 	vp := e.VerifyPlan()
 	var b strings.Builder
 	b.WriteString("# REPO CONTEXT (from orbit)\n")
@@ -428,6 +431,11 @@ func (e *Engine) loop(ctx context.Context) error {
 		if verdict == VerdictApprove {
 			e.update(func(s *Session) {
 				s.Verdict = VerdictApprove
+				s.RecordAttempt(IterAttempt{
+					Iter:    iter,
+					Model:   cfg.HeavyModel,
+					Outcome: "approve",
+				})
 				s.CompletedIter = iter
 				s.Status = StatusSuccess
 				s.ResumeAt = ""
@@ -853,17 +861,26 @@ func (e *Engine) reviewStep(ctx context.Context, iter int) (string, string, erro
 	}
 	var res runner.Result
 	var err error
+	var verdict, body string
 	for attempt := 1; attempt <= 2; attempt++ {
 		res, err = e.runAgent(ctx, a)
-		if err == nil || errors.Is(err, ErrRateLimited) || IsFailFastError(err) || ctx.Err() != nil {
+		if err != nil {
+			if errors.Is(err, ErrRateLimited) || IsFailFastError(err) || ctx.Err() != nil {
+				break
+			}
+			e.info(LWarn, "reviewer error (attempt %d): %v", attempt, err)
+			continue
+		}
+		verdict, body = ParseVerdict(res.Response)
+		if verdict != VerdictUnknown || attempt == 2 {
 			break
 		}
-		e.info(LWarn, "reviewer error (attempt %d): %v", attempt, err)
+		e.info(LWarn, "Reviewer did not emit a VERDICT line (attempt 1) — retrying once with format reminder.")
+		a.prompt = prompt + "\n\n# FORMAT REMINDER\nYour previous reply omitted the required first line. Start your reply with exactly `VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES`."
 	}
 	if err != nil {
 		return "", "", err
 	}
-	verdict, body := ParseVerdict(res.Response)
 	_ = os.WriteFile(s.LogPath(fmt.Sprintf("iter-%02d-review.md", iter)), []byte(res.Response), 0o644)
 	if verdict == VerdictUnknown {
 		e.info(LWarn, "Reviewer did not emit a VERDICT line — treating as REQUEST_CHANGES.")

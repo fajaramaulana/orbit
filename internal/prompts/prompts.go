@@ -80,9 +80,11 @@ func BuildCodeReviewPrompt(targetLabel, diffText, repoContext, guardrails string
 		b.WriteString("\n---\n\n")
 		b.WriteString(gr)
 	}
-	b.WriteString("\n---\n\n# DIFF TO REVIEW\n```diff\n")
-	b.WriteString(strings.TrimSpace(diffText))
-	b.WriteString("\n```\n")
+	diff := strings.TrimSpace(diffText)
+	fence := markdownFence(diff)
+	b.WriteString("\n---\n\n# DIFF TO REVIEW\n" + fence + "diff\n")
+	b.WriteString(diff)
+	b.WriteString("\n" + fence + "\n")
 	return b.String()
 }
 
@@ -111,8 +113,26 @@ func BuildCommitMessagePrompt(files []string, diffText, repoContext string) stri
 		b.WriteString(rc)
 		b.WriteString("\n\n")
 	}
-	b.WriteString("# DIFF\n```diff\n")
-	b.WriteString(strings.TrimSpace(diffText))
-	b.WriteString("\n```\n")
+	diff := strings.TrimSpace(diffText)
+	fence := markdownFence(diff)
+	b.WriteString("# DIFF\n" + fence + "diff\n")
+	b.WriteString(diff)
+	b.WriteString("\n" + fence + "\n")
 	return b.String()
+}
+
+func markdownFence(content string) string {
+	maxRun := 2
+	run := 0
+	for i := 0; i < len(content); i++ {
+		if content[i] == '`' {
+			run++
+			if run > maxRun {
+				maxRun = run
+			}
+		} else {
+			run = 0
+		}
+	}
+	return strings.Repeat("`", maxRun+1)
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -110,9 +111,16 @@ func (t *ToolCall) Summary() string {
 			}
 		}
 	}
-	for _, v := range t.Params {
-		if s, ok := v.(string); ok && s != "" {
-			return oneLine(s)
+	if len(t.Params) > 0 {
+		keys := make([]string, 0, len(t.Params))
+		for k := range t.Params {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if s, ok := t.Params[k].(string); ok && s != "" {
+				return oneLine(s)
+			}
 		}
 	}
 	return ""
