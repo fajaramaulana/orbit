@@ -121,6 +121,76 @@ func BuildCommitMessagePrompt(files []string, diffText, repoContext string) stri
 	return b.String()
 }
 
+// BuildPRDescriptionPrompt builds a read-only prompt that generates a conventional
+// PR/MR title and a detailed 4-section description in Indonesian.
+func BuildPRDescriptionPrompt(task, spec, plan, commitMsg, branch, baseBranch, verifySummary, diffStat, diffText string) string {
+	var b strings.Builder
+	b.WriteString("# GENERATE PR / MR TITLE & DESCRIPTION (READ-ONLY)\n")
+	b.WriteString("You are generating a Pull Request / Merge Request title and detailed description.\n")
+	b.WriteString("NEVER create, edit, or delete any file, and NEVER run any git, gh, or glab commands.\n\n")
+	b.WriteString("Output format (STRICT):\n")
+	b.WriteString("- First line MUST be: `TITLE: <type>(<scope>): <specific subject>` (e.g. `feat(orchestrator): ...`, `fix(cli): ...`, `chore(deps): ...`).\n")
+	b.WriteString("- Follow with a blank line, then the exact 4 markdown sections below:\n")
+	b.WriteString("  1. `## Ringkasan Perubahan` — what changed and why.\n")
+	b.WriteString("  2. `## Detail Teknis` — per-file / component breakdown.\n")
+	b.WriteString("  3. `## Catatan Deploy / Environment` — new env vars, config, or ops steps (write `Tidak ada.` if none).\n")
+	b.WriteString("  4. `## Verifikasi` — commands/tests run with exact results, plus any untested scope.\n\n")
+
+	if t := strings.TrimSpace(task); t != "" {
+		b.WriteString("# TASK\n" + t + "\n\n")
+	}
+	if branch != "" || baseBranch != "" {
+		fmt.Fprintf(&b, "# BRANCH\n%s -> %s\n\n", strings.TrimSpace(branch), strings.TrimSpace(baseBranch))
+	}
+	if cm := strings.TrimSpace(commitMsg); cm != "" {
+		b.WriteString("# COMMIT MESSAGE\n" + cm + "\n\n")
+	}
+	if vs := strings.TrimSpace(verifySummary); vs != "" {
+		b.WriteString("# VERIFICATION RESULTS\n" + vs + "\n\n")
+	}
+	if ds := strings.TrimSpace(diffStat); ds != "" {
+		b.WriteString("# DIFF STAT\n" + ds + "\n\n")
+	}
+	if sp := strings.TrimSpace(spec); sp != "" {
+		b.WriteString("# SPEC\n" + sp + "\n\n")
+	}
+	if pl := strings.TrimSpace(plan); pl != "" {
+		b.WriteString("# PLAN\n" + pl + "\n\n")
+	}
+	if diff := strings.TrimSpace(diffText); diff != "" {
+		fence := markdownFence(diff)
+		b.WriteString("# DIFF\n" + fence + "diff\n")
+		b.WriteString(diff)
+		b.WriteString("\n" + fence + "\n")
+	}
+	return b.String()
+}
+
+// BuildPRReviewFixPrompt builds a coder prompt to fix PR/MR review findings or CI failures.
+func BuildPRReviewFixPrompt(prURL, branch, reviewFindings, ciOutput string) string {
+	var b strings.Builder
+	b.WriteString("# PR / MR REVIEW & CI FIX\n")
+	b.WriteString("Fix every issue listed below in the working tree.\n")
+	b.WriteString("Rules:\n")
+	b.WriteString("- **NEVER** run `git commit`, `git push`, `gh pr merge`, `glab mr merge`, `git branch -d`, `git branch -D`, `git push --delete`, or force-push.\n")
+	b.WriteString("- Keep changes minimal, idiomatic, and covered by tests where applicable.\n\n")
+	if prURL != "" {
+		b.WriteString("- **PR/MR:** " + strings.TrimSpace(prURL) + "\n")
+	}
+	if branch != "" {
+		b.WriteString("- **Branch:** " + strings.TrimSpace(branch) + "\n")
+	}
+	b.WriteByte('\n')
+	if rf := strings.TrimSpace(reviewFindings); rf != "" {
+		b.WriteString("## Review Findings\n" + rf + "\n\n")
+	}
+	if ci := strings.TrimSpace(ciOutput); ci != "" {
+		fence := markdownFence(ci)
+		b.WriteString("## CI Status / Output\n" + fence + "\n" + ci + "\n" + fence + "\n")
+	}
+	return b.String()
+}
+
 func markdownFence(content string) string {
 	maxRun := 2
 	run := 0

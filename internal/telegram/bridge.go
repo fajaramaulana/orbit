@@ -52,6 +52,7 @@ type Bridge struct {
 	lastMarkdown string
 	lastVerify   string
 	warnedAPI    bool
+	prNotified   bool
 
 	sendCh chan outMsg
 	cancel context.CancelFunc
@@ -77,8 +78,15 @@ func NewBridge(eng EngineHandle, cfg orchestrator.TelegramConfig, post PostFunc)
 	}
 }
 
+type telegramNotifierSetter interface {
+	SetTelegramNotifier(func(context.Context, string) error)
+}
+
 // Start registers the engine event listener and starts sender & long-polling loops.
 func (b *Bridge) Start(ctx context.Context) {
+	if s, ok := b.eng.(telegramNotifierSetter); ok {
+		s.SetTelegramNotifier(b.SendNotification)
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	b.mu.Lock()
 	b.cancel = cancel
@@ -176,6 +184,34 @@ func (b *Bridge) SendTestMessage(ctx context.Context) error {
 	return firstErr
 }
 
+// SendNotification delivers a high-priority PR/MR notification synchronously
+// to all allowed_chat_ids and marks prNotified so the generic done summary is
+// not duplicated when the session transitions to done.
+func (b *Bridge) SendNotification(ctx context.Context, text string) error {
+	ids := b.allowedIDs()
+	if len(ids) == 0 {
+		return nil
+	}
+	var firstErr error
+	sent := false
+	for _, id := range ids {
+		if err := b.client.SendMessage(ctx, SendMessageRequest{ChatID: id, Text: text}); err != nil {
+			b.warnAPIOnce(err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		sent = true
+	}
+	if sent {
+		b.mu.Lock()
+		b.prNotified = true
+		b.mu.Unlock()
+	}
+	return firstErr
+}
+
 // OnEngineMsg observes orchestrator events without blocking the engine.
 func (b *Bridge) OnEngineMsg(m orchestrator.Msg) {
 	switch ev := m.(type) {
@@ -215,6 +251,10 @@ func (b *Bridge) handleStatusTransition(snap orchestrator.Snapshot) {
 	prevAwait := b.lastAwait
 	lastMD := b.lastMarkdown
 	lastVer := b.lastVerify
+	if nextState == "working" && prevState != "working" {
+		b.prNotified = false
+	}
+	prNotified := b.prNotified
 	b.lastState = nextState
 	b.lastAwait = snap.Await
 	b.mu.Unlock()
@@ -223,6 +263,9 @@ func (b *Bridge) handleStatusTransition(snap orchestrator.Snapshot) {
 		return
 	}
 	if nextState == "working" || nextState == "idle" || nextState == "waiting" {
+		return
+	}
+	if nextState == "done" && prNotified {
 		return
 	}
 

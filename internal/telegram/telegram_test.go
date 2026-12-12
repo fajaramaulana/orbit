@@ -18,21 +18,28 @@ type recordedCall struct {
 }
 
 type mockEngine struct {
-	mu          sync.Mutex
-	repo        orchestrator.RepoInfo
-	snap        orchestrator.Snapshot
-	cfg         orchestrator.Config
-	listeners   []func(orchestrator.Msg)
-	pairedIDs   []int64
-	startedTask string
-	directCalls []string
-	repliedText string
-	finished    bool
-	approved    bool
-	cancelled   bool
-	revised     string
-	interrupted bool
-	infos       []orchestrator.InfoMsg
+	mu             sync.Mutex
+	repo           orchestrator.RepoInfo
+	snap           orchestrator.Snapshot
+	cfg            orchestrator.Config
+	listeners      []func(orchestrator.Msg)
+	pairedIDs      []int64
+	startedTask    string
+	directCalls    []string
+	repliedText    string
+	finished       bool
+	approved       bool
+	cancelled      bool
+	revised        string
+	interrupted    bool
+	infos          []orchestrator.InfoMsg
+	telegramNotify func(context.Context, string) error
+}
+
+func (m *mockEngine) SetTelegramNotifier(fn func(context.Context, string) error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.telegramNotify = fn
 }
 
 func (m *mockEngine) Repo() orchestrator.RepoInfo {
@@ -380,5 +387,102 @@ func TestNonBlockingAPIError(t *testing.T) {
 	b.deliver(context.Background(), outMsg{chatID: 42, text: "hello"})
 	if len(eng.infos) == 0 || eng.infos[0].Level != orchestrator.LWarn {
 		t.Fatalf("expected non-blocking LWarn logged on Telegram API failure, got %+v", eng.infos)
+	}
+}
+
+func TestTelegramBridgeSendNotificationAndDoneDedup(t *testing.T) {
+	eng := &mockEngine{
+		repo: orchestrator.RepoInfo{Name: "orbit", Branch: "feature/pr"},
+	}
+	post, calls, mu := newMockBot(nil, false)
+	b := NewBridge(eng, orchestrator.TelegramConfig{
+		Enabled:        true,
+		Token:          "123:ABC",
+		AllowedChatIDs: []int64{42},
+	}, post)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b.Start(ctx)
+	defer b.Stop()
+
+	eng.mu.Lock()
+	notifyFn := eng.telegramNotify
+	eng.mu.Unlock()
+	if notifyFn == nil {
+		t.Fatal("expected Start() to wire SetTelegramNotifier on engine")
+	}
+
+	// Simulate active job entering working state before PR workflow runs.
+	b.OnEngineMsg(orchestrator.StatusMsg{Snap: orchestrator.Snapshot{
+		Busy:   true,
+		Status: orchestrator.StatusRunning,
+		Phase:  orchestrator.PhaseReview,
+	}})
+
+	if err := notifyFn(ctx, "PR Ready: https://github.com/org/repo/pull/7\nLGTM (Ready for Human Review)"); err != nil {
+		t.Fatalf("SendNotification failed: %v", err)
+	}
+
+	// Intermediate Busy: true status updates (e.update, displayPhase, awaitMode)
+	// emitted between SendNotification and job completion must NOT reset prNotified.
+	b.OnEngineMsg(orchestrator.StatusMsg{Snap: orchestrator.Snapshot{
+		Busy:   true,
+		Status: orchestrator.StatusSuccess,
+		Phase:  orchestrator.PhaseReview,
+	}})
+	b.OnEngineMsg(orchestrator.StatusMsg{Snap: orchestrator.Snapshot{
+		Busy:   true,
+		Status: orchestrator.StatusSuccess,
+		Phase:  orchestrator.PhaseIdle,
+	}})
+
+	// Final StatusSuccess (Busy: false) after PR notification must NOT enqueue duplicate generic "Selesai!" message.
+	b.OnEngineMsg(orchestrator.StatusMsg{Snap: orchestrator.Snapshot{
+		Busy:   false,
+		Status: orchestrator.StatusSuccess,
+		Phase:  orchestrator.PhaseIdle,
+	}})
+	select {
+	case msg := <-b.sendCh:
+		t.Fatalf("expected duplicate done notification suppressed, got %+v", msg)
+	default:
+	}
+
+	// Next working -> done cycle without PR notification should reset prNotified and send "Selesai!".
+	b.OnEngineMsg(orchestrator.StatusMsg{Snap: orchestrator.Snapshot{
+		Busy:   true,
+		Status: orchestrator.StatusRunning,
+		Phase:  orchestrator.PhaseCode,
+	}})
+	b.OnEngineMsg(orchestrator.StatusMsg{Snap: orchestrator.Snapshot{
+		Busy:   false,
+		Status: orchestrator.StatusSuccess,
+		Phase:  orchestrator.PhaseReview,
+	}})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(*calls)
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(*calls) != 2 {
+		t.Fatalf("expected 2 sendMessage calls (1 PR + 1 next-cycle done), got %d", len(*calls))
+	}
+	firstText, _ := (*calls)[0].Payload["text"].(string)
+	if !strings.Contains(firstText, "https://github.com/org/repo/pull/7") {
+		t.Fatalf("unexpected first notification: %q", firstText)
+	}
+	secondText, _ := (*calls)[1].Payload["text"].(string)
+	if !strings.Contains(secondText, "Selesai!") {
+		t.Fatalf("unexpected second notification: %q", secondText)
 	}
 }

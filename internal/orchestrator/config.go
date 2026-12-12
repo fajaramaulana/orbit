@@ -52,6 +52,20 @@ func (t TelegramConfig) IsActive() bool {
 	return t.Enabled && strings.TrimSpace(t.Token) != ""
 }
 
+// PRWorkflowConfig configures the post-verification Git + PR/MR workflow ([pr_workflow] in config.toml).
+type PRWorkflowConfig struct {
+	Enabled           *bool  `toml:"enabled,omitempty" json:"enabled,omitempty"`
+	BaseBranch        string `toml:"base_branch,omitempty" json:"base_branch,omitempty"`
+	MaxReviewRounds   int    `toml:"max_review_rounds,omitempty" json:"max_review_rounds,omitempty"`
+	CIPollTimeoutSec  int    `toml:"ci_poll_timeout_sec,omitempty" json:"ci_poll_timeout_sec,omitempty"`
+	CIPollIntervalSec int    `toml:"ci_poll_interval_sec,omitempty" json:"ci_poll_interval_sec,omitempty"`
+}
+
+// IsEnabled reports whether the post-verification PR/MR workflow is enabled (defaults to true).
+func (p PRWorkflowConfig) IsEnabled() bool {
+	return p.Enabled == nil || *p.Enabled
+}
+
 // Config is user-level configuration stored in ~/.config/orbit/config.toml
 // (never inside the target repository).
 type Config struct {
@@ -79,6 +93,7 @@ type Config struct {
 	BlockedCommands []string              `toml:"blocked_commands,omitempty" json:"blocked_commands,omitempty"`
 	Hooks           HooksConfig           `toml:"hooks,omitempty" json:"hooks,omitempty"`
 	Telegram        TelegramConfig        `toml:"telegram,omitempty" json:"telegram,omitempty"`
+	PRWorkflow      PRWorkflowConfig      `toml:"pr_workflow,omitempty" json:"pr_workflow,omitempty"`
 	Repos           map[string]RepoConfig `toml:"repos,omitempty" json:"repos,omitempty"`
 }
 
@@ -106,7 +121,13 @@ func DefaultConfig() Config {
 		MouseCapture:    true,
 		ProtectedPaths:  []string{".env", ".env.*", "secrets/**"},
 		BlockedCommands: []string{"rm -rf /", "DROP TABLE", "terraform apply", "kubectl delete"},
-		Repos:           map[string]RepoConfig{},
+		PRWorkflow: PRWorkflowConfig{
+			BaseBranch:        "development",
+			MaxReviewRounds:   3,
+			CIPollTimeoutSec:  300,
+			CIPollIntervalSec: 10,
+		},
+		Repos: map[string]RepoConfig{},
 	}
 }
 
@@ -290,6 +311,18 @@ func (c *Config) normalize() {
 	c.Telegram.Token = strings.TrimSpace(c.Telegram.Token)
 	if c.Telegram.PollTimeoutSec <= 0 {
 		c.Telegram.PollTimeoutSec = 25
+	}
+	if strings.TrimSpace(c.PRWorkflow.BaseBranch) == "" {
+		c.PRWorkflow.BaseBranch = d.PRWorkflow.BaseBranch
+	}
+	if c.PRWorkflow.MaxReviewRounds <= 0 {
+		c.PRWorkflow.MaxReviewRounds = d.PRWorkflow.MaxReviewRounds
+	}
+	if c.PRWorkflow.CIPollTimeoutSec <= 0 {
+		c.PRWorkflow.CIPollTimeoutSec = d.PRWorkflow.CIPollTimeoutSec
+	}
+	if c.PRWorkflow.CIPollIntervalSec <= 0 {
+		c.PRWorkflow.CIPollIntervalSec = d.PRWorkflow.CIPollIntervalSec
 	}
 	if c.Repos == nil {
 		c.Repos = map[string]RepoConfig{}
