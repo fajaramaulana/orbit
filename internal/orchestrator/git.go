@@ -33,13 +33,190 @@ func GitDiffFromSnapshot(dir, snapshotHash string) string {
 	if snapshotHash == "" {
 		return ""
 	}
+	out, err := withSnapshotIndex(dir, func(repoRoot string, idxEnv []string) (string, error) {
+		if _, err := gitOutEnv(repoRoot, idxEnv, "add", "-A"); err != nil {
+			return "", err
+		}
+		return gitOutEnv(repoRoot, idxEnv, "-c", "color.ui=never", "diff", "--cached", snapshotHash, "--no-ext-diff")
+	})
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
+// GitChangedFilesSinceSnapshot returns sorted, slash-normalized repo-relative
+// paths of files changed between snapshotHash and the current working tree
+// (tracked + untracked non-ignored files) without modifying `.git/index`.
+func GitChangedFilesSinceSnapshot(dir, snapshotHash string) []string {
+	snapshotHash = strings.TrimSpace(snapshotHash)
+	if snapshotHash == "" {
+		return nil
+	}
+	raw, err := withSnapshotIndex(dir, func(repoRoot string, idxEnv []string) (string, error) {
+		if _, err := gitOutEnv(repoRoot, idxEnv, "add", "-A"); err != nil {
+			return "", err
+		}
+		return gitOutRaw(repoRoot, idxEnv, "diff", "--cached", "--name-only", "-z", snapshotHash)
+	})
+	if err != nil || raw == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, f := range splitNull(raw) {
+		f = filepath.ToSlash(strings.TrimSpace(f))
+		if f == "" || seen[f] {
+			continue
+		}
+		seen[f] = true
+		out = append(out, f)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// GitStagedDiff returns the diff of currently staged changes (`git diff --cached`).
+func GitStagedDiff(dir string) (string, error) {
+	out, err := gitCombined(dir, nil, "-c", "color.ui=never", "diff", "--cached", "--no-ext-diff")
+	if err != nil {
+		return "", fmt.Errorf("git staged diff: %w (%s)", err, out)
+	}
+	return out, nil
+}
+
+// GitBranchDiff returns the diff between base and HEAD (`base...HEAD`, falling
+// back to `base..HEAD`). When base is empty, it auto-resolves origin/HEAD, main,
+// or master.
+func GitBranchDiff(dir, base string) (string, error) {
+	base = strings.TrimSpace(base)
+	if strings.HasPrefix(base, "-") {
+		return "", fmt.Errorf("invalid branch ref %q", base)
+	}
+	if base == "" {
+		base = resolveDefaultBaseBranch(dir)
+		if base == "" {
+			return "", errors.New("could not determine base branch; pass `branch <base>` explicitly")
+		}
+	}
+	out, err := gitCombined(dir, nil, "-c", "color.ui=never", "diff", "--no-ext-diff", base+"...HEAD")
+	if err != nil {
+		out2, err2 := gitCombined(dir, nil, "-c", "color.ui=never", "diff", "--no-ext-diff", base+"..HEAD")
+		if err2 != nil {
+			return "", fmt.Errorf("git branch diff against %s: %w (%s)", base, err2, out2)
+		}
+		return out2, nil
+	}
+	return out, nil
+}
+
+func resolveDefaultBaseBranch(dir string) string {
+	if ref, err := gitOut(dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"); err == nil && ref != "" {
+		if _, verr := gitOut(dir, "rev-parse", "--verify", "--quiet", ref); verr == nil {
+			return ref
+		}
+	}
+	for _, cand := range []string{"main", "master", "origin/main", "origin/master"} {
+		if _, err := gitOut(dir, "rev-parse", "--verify", "--quiet", cand); err == nil {
+			return cand
+		}
+	}
+	return ""
+}
+
+// GitCommitFiles selectively stages only the specified repo-relative files and
+// commits them with message, returning the resulting short commit hash.
+func GitCommitFiles(dir string, files []string, message string) (string, error) {
+	if len(files) == 0 {
+		return "", errors.New("no files specified to commit")
+	}
+	message = strings.TrimSpace(message)
+	if message == "" {
+		return "", errors.New("commit message is empty")
+	}
 	repoRoot, err := gitOut(dir, "rev-parse", "--show-toplevel")
 	if err != nil || repoRoot == "" {
-		return ""
+		return "", fmt.Errorf("not a git repository: %w", err)
+	}
+	absRoot, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return "", err
+	}
+
+	seen := map[string]bool{}
+	gitPaths := make([]string, 0, len(files))
+	for _, f := range files {
+		gp, err := canonicalRepoFilePath(absRoot, f)
+		if err != nil {
+			return "", err
+		}
+		if gp == "." {
+			return "", fmt.Errorf("directory path %q cannot be passed directly to git commit", f)
+		}
+		if st, serr := os.Lstat(filepath.Join(absRoot, filepath.FromSlash(gp))); serr == nil && st.IsDir() {
+			return "", fmt.Errorf("directory path %q cannot be passed directly to git commit", f)
+		}
+		if !seen[gp] {
+			seen[gp] = true
+			gitPaths = append(gitPaths, gp)
+		}
+	}
+
+	addArgs := append([]string{"--literal-pathspecs", "add", "-A", "--"}, gitPaths...)
+	if out, err := gitCombined(absRoot, nil, addArgs...); err != nil {
+		return "", fmt.Errorf("git add failed: %w (%s)", err, out)
+	}
+
+	if _, headErr := gitOut(absRoot, "rev-parse", "--verify", "HEAD"); headErr == nil {
+		commitArgs := append([]string{"--literal-pathspecs", "commit", "--only", "-m", message, "--"}, gitPaths...)
+		if out, err := gitCombined(absRoot, nil, commitArgs...); err != nil {
+			return "", fmt.Errorf("git commit failed: %w (%s)", err, out)
+		}
+	} else {
+		if out, err := gitCombined(absRoot, nil, "commit", "-m", message); err != nil {
+			return "", fmt.Errorf("git commit failed: %w (%s)", err, out)
+		}
+	}
+
+	hash, err := gitOut(absRoot, "rev-parse", "--short", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("read commit hash: %w", err)
+	}
+	return hash, nil
+}
+
+// canonicalRepoFilePath cleans raw against absRoot, rejects git pathspec magic
+// and paths escaping absRoot, and returns a slash-normalized repo-relative path
+// ("." for repo root).
+func canonicalRepoFilePath(absRoot, raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("empty file path")
+	}
+	if strings.HasPrefix(trimmed, ":(") || strings.HasPrefix(trimmed, ":!") || strings.HasPrefix(trimmed, ":^") || strings.HasPrefix(trimmed, ":/") {
+		return "", fmt.Errorf("git pathspec magic %q is not allowed", raw)
+	}
+	var absTarget string
+	if filepath.IsAbs(trimmed) {
+		absTarget = filepath.Clean(trimmed)
+	} else {
+		absTarget = filepath.Clean(filepath.Join(absRoot, filepath.FromSlash(trimmed)))
+	}
+	relCheck, err := filepath.Rel(absRoot, absTarget)
+	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path %q escapes repository root", raw)
+	}
+	return filepath.ToSlash(relCheck), nil
+}
+
+func withSnapshotIndex(dir string, fn func(repoRoot string, idxEnv []string) (string, error)) (string, error) {
+	repoRoot, err := gitOut(dir, "rev-parse", "--show-toplevel")
+	if err != nil || repoRoot == "" {
+		return "", fmt.Errorf("not a git repository: %w", err)
 	}
 	gitDir, err := gitOut(repoRoot, "rev-parse", "--git-dir")
 	if err != nil || gitDir == "" {
-		return ""
+		return "", fmt.Errorf("resolve git-dir: %w", err)
 	}
 	if !filepath.IsAbs(gitDir) {
 		gitDir = filepath.Join(repoRoot, gitDir)
@@ -47,7 +224,7 @@ func GitDiffFromSnapshot(dir, snapshotHash string) string {
 
 	tmpIdx, err := os.CreateTemp("", "orbit-diff-idx-*")
 	if err != nil {
-		return ""
+		return "", err
 	}
 	tmpIdxPath := tmpIdx.Name()
 	defer func() { _ = os.Remove(tmpIdxPath) }()
@@ -58,10 +235,10 @@ func GitDiffFromSnapshot(dir, snapshotHash string) string {
 	if data, rerr := os.ReadFile(realIdx); rerr == nil {
 		if _, werr := tmpIdx.Write(data); werr != nil {
 			_ = tmpIdx.Close()
-			return ""
+			return "", werr
 		}
 		if cerr := tmpIdx.Close(); cerr != nil {
-			return ""
+			return "", cerr
 		}
 	} else {
 		_ = tmpIdx.Close()
@@ -69,14 +246,7 @@ func GitDiffFromSnapshot(dir, snapshotHash string) string {
 	}
 
 	idxEnv := []string{"GIT_INDEX_FILE=" + tmpIdxPath}
-	if _, err := gitOutEnv(repoRoot, idxEnv, "add", "-A"); err != nil {
-		return ""
-	}
-	out, err := gitOutEnv(repoRoot, idxEnv, "-c", "color.ui=never", "diff", "--cached", snapshotHash, "--no-ext-diff")
-	if err != nil {
-		return ""
-	}
-	return out
+	return fn(repoRoot, idxEnv)
 }
 
 // GitDiffStat returns `git diff --stat` plus untracked files.
@@ -307,6 +477,17 @@ func gitOutRaw(dir string, extraEnv []string, args ...string) (string, error) {
 	cmd.Env = env
 	out, err := cmd.Output()
 	return string(out), err
+}
+
+func gitCombined(dir string, extraEnv []string, args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Stdin = nil
+	env := append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+	env = append(env, extraEnv...)
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
 }
 
 // ChangedFile represents a modified, staged, deleted, or untracked file in git.

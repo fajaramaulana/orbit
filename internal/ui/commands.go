@@ -22,6 +22,10 @@ func (m *Model) submit(text string) tea.Cmd {
 	if strings.HasPrefix(text, "/") {
 		return m.runCommand(text)
 	}
+	if m.commitPreparing {
+		m.addInfo(orchestrator.LError, "✗ "+orchestrator.ErrBusy.Error())
+		return nil
+	}
 	if m.eng.Busy() {
 		m.addUser("📌 " + text)
 		m.eng.EnqueueSteering(text)
@@ -88,6 +92,10 @@ func (m *Model) runCommand(text string) tea.Cmd {
 		return m.switchTab(tabStream)
 	case "/revert":
 		return m.cmdRevert(rest)
+	case "/review":
+		return m.cmdReview(rest)
+	case "/commit":
+		return m.cmdCommit(rest)
 	case "/context":
 		m.showContext()
 		return m.switchTab(tabStream)

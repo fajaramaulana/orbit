@@ -112,6 +112,8 @@ func (m *Model) inputHeight() int {
 		m.mode == modeApproval ||
 		(m.mode == modePicker && m.picker != nil) ||
 		(m.mode == modeGoalWizard && m.goalWiz != nil) ||
+		(m.mode == modeCommitConfirm && m.commitPlan != nil) ||
+		m.mode == modeCommitEdit ||
 		m.diffConfirmRevert != "" ||
 		m.vpSearch.active ||
 		m.histSearch.active ||
@@ -474,6 +476,13 @@ func (m *Model) renderInput() string {
 		if m.goalWiz != nil {
 			return m.renderGoalWizard(w)
 		}
+	case modeCommitConfirm:
+		if m.commitPlan != nil {
+			return m.renderCommitConfirmModal(w)
+		}
+	case modeCommitEdit:
+		hdr := sApproval.Width(w).Render(sWarn.Bold(true).Render("✎ Edit Commit Message") + "   " + sKey.Render("Enter") + " Save   " + sKey.Render("Esc") + " Back")
+		return hdr + "\n" + m.renderOMPEditorBox(max(10, m.width))
 	}
 
 	if m.diffConfirmRevert != "" {

@@ -108,7 +108,7 @@ func (m *Model) handleEngine(msg orchestrator.Msg) tea.Cmd {
 		case orchestrator.AwaitApproval:
 			m.setMode(modeApproval)
 		default:
-			if m.mode != modePicker && m.mode != modeGoalWizard {
+			if m.mode != modePicker && m.mode != modeGoalWizard && m.mode != modeCommitConfirm && m.mode != modeCommitEdit {
 				m.setMode(modePrompt)
 			}
 		}

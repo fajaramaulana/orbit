@@ -568,6 +568,14 @@ func (e *Engine) consumeImmediateSteer() (string, bool) {
 	return inst, true
 }
 
+// Context returns the engine's root context, which is cancelled on Shutdown.
+func (e *Engine) Context() context.Context {
+	if e.root == nil {
+		return context.Background()
+	}
+	return e.root
+}
+
 // Shutdown cancels everything and waits (bounded) for the job to exit.
 func (e *Engine) Shutdown() {
 	e.mu.Lock()

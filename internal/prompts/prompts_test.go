@@ -37,3 +37,19 @@ func TestQuickAndCoderGitPolicy(t *testing.T) {
 		t.Fatalf("Coder prompt should still forbid git commit/push:\n%s", coder)
 	}
 }
+
+func TestBuildCodeReviewAndCommitPrompts(t *testing.T) {
+	rev := BuildCodeReviewPrompt("staged", "diff --git a/a.go b/a.go\n+var x = 1", "# REPO\ngo", "# GUARDRAILS")
+	for _, want := range []string{"READ-ONLY", "[CRITICAL]", "[WARN]", "[NIT]", "No issues found.", "Target: staged", "diff --git a/a.go b/a.go"} {
+		if !strings.Contains(rev, want) {
+			t.Fatalf("review prompt missing %q:\n%s", want, rev)
+		}
+	}
+
+	cm := BuildCommitMessagePrompt([]string{"a.go", "b.go"}, "diff --git a/a.go b/a.go\n+func Foo() {}", "# REPO\ngo")
+	for _, want := range []string{"READ-ONLY", "Conventional Commits", "72 characters", "- a.go", "- b.go", "diff --git a/a.go b/a.go"} {
+		if !strings.Contains(cm, want) {
+			t.Fatalf("commit prompt missing %q:\n%s", want, cm)
+		}
+	}
+}

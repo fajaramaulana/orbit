@@ -37,6 +37,8 @@ const (
 	modeRevise
 	modePicker
 	modeGoalWizard
+	modeCommitConfirm
+	modeCommitEdit
 )
 
 type (
@@ -61,6 +63,14 @@ type (
 	}
 	updateApplyMsg struct {
 		res updater.UpdateResult
+		err error
+	}
+	commitPlanReadyMsg struct {
+		plan orchestrator.CommitPlan
+		err  error
+	}
+	commitExecResultMsg struct {
+		res orchestrator.CommitResult
 		err error
 	}
 )
@@ -101,6 +111,9 @@ type Model struct {
 
 	picker           *picker
 	goalWiz          *goalWizard
+	commitPlan       *orchestrator.CommitPlan
+	commitPreparing  bool
+	commitCancel     context.CancelFunc
 	at               atPopup
 	slash            slashPopup
 	revertPop        revertPopup
@@ -283,11 +296,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.showSplash = false
 			break
 		}
-		if msg.Paste && (m.mode == modePrompt || m.mode == modeRevise || m.goalWizardWantsText()) {
+		if msg.Paste && (m.mode == modePrompt || m.mode == modeRevise || m.mode == modeCommitEdit || m.goalWizardWantsText()) {
 			m.handlePastedText(string(msg.Runes))
 		} else if c, handled := m.handleKey(msg); handled {
 			cmds = append(cmds, c)
-		} else if m.mode == modePrompt || m.mode == modeRevise || m.goalWizardWantsText() {
+		} else if m.mode == modePrompt || m.mode == modeRevise || m.mode == modeCommitEdit || m.goalWizardWantsText() {
 			var c tea.Cmd
 			m.ta, c = m.ta.Update(msg)
 			cmds = append(cmds, c)
@@ -371,6 +384,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case updateApplyMsg:
 		m.handleUpdateApply(msg)
+
+	case commitPlanReadyMsg:
+		m.handleCommitPlanReady(msg)
+
+	case commitExecResultMsg:
+		if cmd := m.handleCommitExecResult(msg); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
 	}
 
 	m.layout()
@@ -459,6 +480,17 @@ func (m *Model) handleGlobalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 			m.closeGoalWizard()
 			return nil, true
 		}
+		if m.mode == modeCommitConfirm || m.mode == modeCommitEdit {
+			m.cancelCommitModal()
+			return nil, true
+		}
+		if m.commitPreparing && m.commitCancel != nil {
+			m.commitCancel()
+			m.commitCancel = nil
+			m.commitPreparing = false
+			m.addInfo(orchestrator.LWarn, "■ Cancelling commit preparation…")
+			return nil, true
+		}
 		if m.sel.hasRange {
 			m.sel = textSelection{}
 			return nil, true
@@ -476,7 +508,7 @@ func (m *Model) handleGlobalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 		m.confirmQuit = true
 		return nil, true
 	case "shift+tab":
-		if m.mode == modePicker || m.mode == modeGoalWizard {
+		if m.mode == modePicker || m.mode == modeGoalWizard || m.mode == modeCommitConfirm || m.mode == modeCommitEdit {
 			return nil, true
 		}
 		next := m.eng.CycleExecMode()
@@ -516,7 +548,7 @@ func (m *Model) handleGlobalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 			return m.openExternalEditor(), true
 		}
 	case "ctrl+v", "ctrl+shift+v":
-		if m.mode == modePrompt || m.mode == modeRevise || m.goalWizardWantsText() {
+		if m.mode == modePrompt || m.mode == modeRevise || m.mode == modeCommitEdit || m.goalWizardWantsText() {
 			m.pasteClipboard()
 			return nil, true
 		}
@@ -583,7 +615,7 @@ func (m *Model) handleTabKey() tea.Cmd {
 		m.discCursor = -1
 		return nil
 	}
-	if m.mode == modePicker || m.mode == modeGoalWizard {
+	if m.mode == modePicker || m.mode == modeGoalWizard || m.mode == modeCommitConfirm || m.mode == modeCommitEdit {
 		return nil
 	}
 	return m.switchTab((m.tab + 1) % len(tabNames))
@@ -625,6 +657,10 @@ func (m *Model) handleSubModeKey(k tea.KeyMsg) (tea.Cmd, bool) {
 		return m.picker.handleKey(m, k), true
 	case modeGoalWizard:
 		return m.handleGoalWizardKey(k)
+	case modeCommitConfirm:
+		return m.handleCommitConfirmKey(k)
+	case modeCommitEdit:
+		return m.handleCommitEditKey(k)
 	case modeApproval:
 		switch strings.ToLower(k.String()) {
 		case "y", "enter":
@@ -929,6 +965,11 @@ func (m *Model) handleDragScrollTick() tea.Cmd {
 }
 
 func (m *Model) quit() tea.Cmd {
+	if m.commitCancel != nil {
+		m.commitCancel()
+		m.commitCancel = nil
+		m.commitPreparing = false
+	}
 	emitTerminalSeq(m.termOut, BuildOSC0Title("orbit"))
 	m.eng.Shutdown()
 	return tea.Quit
@@ -937,7 +978,7 @@ func (m *Model) quit() tea.Cmd {
 func (m *Model) setMode(md inputMode) {
 	m.mode = md
 	switch md {
-	case modePrompt, modeRevise:
+	case modePrompt, modeRevise, modeCommitEdit:
 		m.ta.Focus()
 	case modeGoalWizard:
 		if m.goalWizardWantsText() {
@@ -964,6 +1005,8 @@ func (m *Model) updatePlaceholder() {
 		}
 	case m.mode == modeRevise:
 		m.ta.Placeholder = "Write revision feedback for PLAN… (Enter to send · Esc to go back)"
+	case m.mode == modeCommitEdit:
+		m.ta.Placeholder = "Edit commit message… (Enter to save · Esc to cancel)"
 	case m.snap.Busy:
 		m.ta.Placeholder = "Enter: follow-up queue · Alt+S: immediate steer · Ctrl+C: stop"
 	case m.snap.ExecMode == orchestrator.ModeDirect:
