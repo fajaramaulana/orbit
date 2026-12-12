@@ -33,6 +33,10 @@ func main() {
 			os.Exit(runSessionsCLI(os.Args[2:]))
 		case "update":
 			os.Exit(runUpdateCLI(os.Args[2:]))
+		case "review":
+			os.Exit(runReviewCLI(os.Args[2:]))
+		case "commit":
+			os.Exit(runCommitCLI(os.Args[2:]))
 		}
 	}
 	var (
@@ -54,6 +58,8 @@ func main() {
 			"  orbit doctor [--json] [-dir <path>]       environment & config diagnostics\n"+
 			"  orbit stats [--json] [-dir <path>]        token & cost telemetry breakdown\n"+
 			"  orbit sessions [--json] [filter query]    cross-repo saved sessions browser\n"+
+			"  orbit review [--json] [-dir <path>] [staged|branch <base>|pr <num>|mr <num>]  AI code review\n"+
+			"  orbit commit [--all|--agent-only] [-m <msg>] [--yes] [--json] [-dir <path>] [paths...]  selective AI commit\n"+
 			"  orbit update [--check] [--force] [--version <tag>] [--json]  check/install latest orbit release\n\nFlags:\n")
 		flag.PrintDefaults()
 	}

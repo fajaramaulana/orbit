@@ -393,3 +393,146 @@ func TestUpdateCLICheckJSONAndInstall(t *testing.T) {
 		t.Fatalf("binary not updated: %q", string(got))
 	}
 }
+
+func TestReviewAndCommitCLI(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ORBIT_HOME", home)
+	cfgPath := filepath.Join(home, "config.toml")
+	t.Setenv("ORBIT_CONFIG", cfgPath)
+	t.Setenv("ORBIT_NO_GLOBAL_RULES", "1")
+
+	repoDir := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init", "-b", "main")
+	runGit("config", "user.name", "Orbit CLI Test")
+	runGit("config", "user.email", "cli-test@example.com")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("# cli\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "README.md")
+	runGit("commit", "-m", "chore: init")
+
+	// Create dirty file + protected .env file
+	if err := os.WriteFile(filepath.Join(repoDir, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, ".env"), []byte("API_KEY=supersecret12345\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeAgy := filepath.Join(t.TempDir(), "fake-agy")
+	script := "#!/bin/sh\n" +
+		`echo '{"event":"init","conversation_id":"conv-cli-gw"}'` + "\n" +
+		`echo '{"event":"result","result":{"conversation_id":"conv-cli-gw","status":"SUCCESS","response":"- [WARN] main.go:2 — empty main body\\n\\nSummary: 1 warning.","usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}'` + "\n"
+	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgBody := "agy_bin = \"" + fakeAgy + "\"\nheavy_model = \"m-heavy\"\nfast_model = \"m-fast\"\nheavy_chain = [\"m-heavy\"]\nfast_chain = [\"m-fast\"]\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. orbit review --json
+	var stdout, stderr bytes.Buffer
+	code := runReviewWithIO([]string{"--json", "-dir", repoDir}, &stdout, &stderr, nil)
+	if code != 0 {
+		t.Fatalf("orbit review --json failed: code=%d stderr=%s", code, stderr.String())
+	}
+	var rep orchestrator.ReviewReport
+	if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+		t.Fatalf("invalid ReviewReport JSON: %v\n%s", err, stdout.String())
+	}
+	if rep.Target.Kind != orchestrator.ReviewWorking || len(rep.Findings) != 1 || rep.Findings[0].Severity != "WARN" {
+		t.Fatalf("unexpected review report: %+v", rep)
+	}
+
+	// 1b. orbit review --staged with extra positional args fails
+	stdout.Reset()
+	stderr.Reset()
+	if code := runReviewWithIO([]string{"--staged", "-dir", repoDir, "extra"}, &stdout, &stderr, nil); code != 1 {
+		t.Fatalf("expected exit 1 for extra positional arg with --staged, got %d", code)
+	}
+
+	// 2. orbit commit without --yes in non-TTY/JSON mode refuses
+	stdout.Reset()
+	stderr.Reset()
+	code = runCommitWithIO([]string{"--json", "-dir", repoDir, "-m", "feat: add main"}, strings.NewReader(""), &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "--yes") {
+		t.Fatalf("expected confirm gate refusal without --yes, got code=%d stderr=%s", code, stderr.String())
+	}
+
+	// 3. orbit commit with explicit protected path fails
+	stdout.Reset()
+	stderr.Reset()
+	code = runCommitWithIO([]string{"--yes", "--json", "-dir", repoDir, "-m", "bad", ".env"}, strings.NewReader(""), &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "protected") {
+		t.Fatalf("expected protected path rejection, got code=%d stderr=%s", code, stderr.String())
+	}
+
+	// 4. orbit commit --all --yes --json commits main.go and excludes .env
+	stdout.Reset()
+	stderr.Reset()
+	code = runCommitWithIO([]string{"--all", "--yes", "--json", "-dir", repoDir, "-m", "feat: add main"}, strings.NewReader(""), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("orbit commit --all --yes --json failed: code=%d stderr=%s", code, stderr.String())
+	}
+	var cres orchestrator.CommitResult
+	if err := json.Unmarshal(stdout.Bytes(), &cres); err != nil {
+		t.Fatalf("invalid CommitResult JSON: %v\n%s", err, stdout.String())
+	}
+	if cres.Hash == "" || len(cres.Files) != 1 || cres.Files[0] != "main.go" {
+		t.Fatalf("unexpected commit result: %+v", cres)
+	}
+
+	// 5. orbit commit --agent-only loads latest saved session snapshot and isolates agent edits
+	if err := os.WriteFile(filepath.Join(repoDir, "human_wip.txt"), []byte("wip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snapHash, err := orchestrator.CreateGitSnapshot(repoDir, 1)
+	if err != nil {
+		t.Fatalf("CreateGitSnapshot failed: %v", err)
+	}
+	repoInfo := orchestrator.DetectRepo(repoDir)
+	sess, err := orchestrator.NewSession(repoInfo, "agent task", 3)
+	if err != nil {
+		t.Fatalf("NewSession failed: %v", err)
+	}
+	sess.RecordSnapshot(orchestrator.SnapshotMeta{Iter: 1, Hash: snapHash})
+	if err := sess.Save(); err != nil {
+		t.Fatalf("sess.Save failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "agent_only.go"), []byte("package main\nfunc AgentOnly() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = runCommitWithIO([]string{"--agent-only", "--yes", "--json", "-dir", repoDir, "-m", "feat: agent only"}, strings.NewReader(""), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("orbit commit --agent-only --yes --json failed: code=%d stderr=%s", code, stderr.String())
+	}
+	var agentRes orchestrator.CommitResult
+	if err := json.Unmarshal(stdout.Bytes(), &agentRes); err != nil {
+		t.Fatalf("invalid agent CommitResult JSON: %v\n%s", err, stdout.String())
+	}
+	if agentRes.Hash == "" || len(agentRes.Files) != 1 || agentRes.Files[0] != "agent_only.go" {
+		t.Fatalf("expected only [agent_only.go] committed, got %+v", agentRes)
+	}
+	// human_wip.txt must still be dirty
+	foundHuman := false
+	for _, cf := range orchestrator.GitChangedFiles(repoDir) {
+		if cf.Path == "human_wip.txt" {
+			foundHuman = true
+		}
+	}
+	if !foundHuman {
+		t.Fatalf("expected human_wip.txt to remain uncommitted after --agent-only commit")
+	}
+}

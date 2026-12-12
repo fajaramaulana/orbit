@@ -51,3 +51,68 @@ func Compose(r Role, sections ...string) string {
 	}
 	return b.String()
 }
+
+// BuildCodeReviewPrompt builds a read-only code review prompt that emits
+// structured per-file severity findings ([CRITICAL], [WARN], [NIT]).
+func BuildCodeReviewPrompt(targetLabel, diffText, repoContext, guardrails string) string {
+	var b strings.Builder
+	b.WriteString("# CODE REVIEW (READ-ONLY)\n")
+	b.WriteString("You are performing a strict, read-only pre-commit code review.\n")
+	b.WriteString("NEVER create, edit, or delete any file, and NEVER run git write operations.\n\n")
+	if targetLabel != "" {
+		b.WriteString("Target: ")
+		b.WriteString(strings.TrimSpace(targetLabel))
+		b.WriteString("\n\n")
+	}
+	b.WriteString("Output format:\n")
+	b.WriteString("- List each concrete finding on its own bullet line using the exact format:\n")
+	b.WriteString("  - [CRITICAL] path/to/file:line — concise issue and fix\n")
+	b.WriteString("  - [WARN] path/to/file:line — concise issue and fix\n")
+	b.WriteString("  - [NIT] path/to/file:line — concise suggestion\n")
+	b.WriteString("- If there are no issues, output: `No issues found.`\n")
+	b.WriteString("- End with a brief 1-2 sentence summary.\n")
+
+	if rc := strings.TrimSpace(repoContext); rc != "" {
+		b.WriteString("\n---\n\n")
+		b.WriteString(rc)
+	}
+	if gr := strings.TrimSpace(guardrails); gr != "" {
+		b.WriteString("\n---\n\n")
+		b.WriteString(gr)
+	}
+	b.WriteString("\n---\n\n# DIFF TO REVIEW\n```diff\n")
+	b.WriteString(strings.TrimSpace(diffText))
+	b.WriteString("\n```\n")
+	return b.String()
+}
+
+// BuildCommitMessagePrompt builds a read-only prompt that outputs a raw
+// Conventional Commit message with no markdown fences or commentary.
+func BuildCommitMessagePrompt(files []string, diffText, repoContext string) string {
+	var b strings.Builder
+	b.WriteString("# GENERATE CONVENTIONAL COMMIT MESSAGE (READ-ONLY)\n")
+	b.WriteString("You are generating a git commit message for the selected changes below.\n")
+	b.WriteString("NEVER create, edit, or delete any file, and NEVER run any git commands.\n\n")
+	b.WriteString("Rules:\n")
+	b.WriteString("- Follow Conventional Commits: `type(scope): subject` (or `type: subject`).\n")
+	b.WriteString("- Keep the subject line <= 72 characters, imperative mood, lowercase type.\n")
+	b.WriteString("- Optionally include a blank line and a concise bulleted body if multiple distinct changes are present.\n")
+	b.WriteString("- Output ONLY the raw commit message text. Do NOT wrap in markdown code fences or add commentary.\n\n")
+	if len(files) > 0 {
+		b.WriteString("# SELECTED FILES\n")
+		for _, f := range files {
+			b.WriteString("- ")
+			b.WriteString(f)
+			b.WriteByte('\n')
+		}
+		b.WriteByte('\n')
+	}
+	if rc := strings.TrimSpace(repoContext); rc != "" {
+		b.WriteString(rc)
+		b.WriteString("\n\n")
+	}
+	b.WriteString("# DIFF\n```diff\n")
+	b.WriteString(strings.TrimSpace(diffText))
+	b.WriteString("\n```\n")
+	return b.String()
+}

@@ -43,6 +43,8 @@ var builtinCommands = []CommandDef{
 	{Name: "/copy", Args: "[code|all]", Description: "Copy last code block / response (Alt+C, or drag-select + release)", Category: "Context"},
 	{Name: "/plan", Description: "Open GOAL.md / SPEC.md / PLAN.md tab", Category: "Context"},
 	{Name: "/diff", Description: "Open live git diff tab", Category: "Context"},
+	{Name: "/review", Args: "[staged|branch <base>|pr <num>|mr <num>]", Description: "Run read-only AI code review on working, staged, branch, or PR/MR diff", Category: "Context"},
+	{Name: "/commit", Args: "[--all|--agent-only|<paths...>]", Description: "Selective AI commit (agent-touched vs all) with confirmation", Category: "Context"},
 	{Name: "/verify", Description: "Run local formatter, linter & unit tests", Category: "Context"},
 
 	// Mode & Execution
