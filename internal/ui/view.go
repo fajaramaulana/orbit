@@ -376,6 +376,9 @@ func (m *Model) renderStatus() string {
 	if s.EconomyMode {
 		rightSegs = append(rightSegs, sBar.Foreground(cGreen).Bold(true).Render("eco"))
 	}
+	if s.MemoryBackend == orchestrator.MemoryBackendLocal {
+		rightSegs = append(rightSegs, sBar.Foreground(cGreen).Render("🧠 mem"))
+	}
 	if s.SavedTokens > 0 {
 		rightSegs = append(rightSegs, sBar.Foreground(cGreen).Render("rtk -"+humanInt(s.SavedTokens)))
 	}

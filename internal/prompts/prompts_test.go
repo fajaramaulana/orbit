@@ -131,3 +131,29 @@ func TestBuildPRDescriptionAndReviewFixPrompts(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildMemorySummarizePrompt(t *testing.T) {
+	out := BuildMemorySummarizePrompt("orbit", "## Existing\n- Uses Go\n```sh\nmake test\n```", "## Task\nAdd memory", 2048)
+	for _, want := range []string{
+		"READ-ONLY",
+		"NEVER create, edit, or delete any file",
+		"NEVER store secrets",
+		"<= 2048 bytes",
+		"without an outer code fence",
+		"# REPOSITORY\norbit",
+		"# EXISTING MEMORY SUMMARY\n````markdown\n",
+		"# NEW SESSION ROLLOUT\n```markdown\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("memory summarize prompt missing %q:\n%s", want, out)
+		}
+	}
+
+	noPrev := BuildMemorySummarizePrompt("", "", "rollout", 0)
+	if strings.Contains(noPrev, "# EXISTING MEMORY SUMMARY") {
+		t.Fatalf("expected no existing summary section when empty:\n%s", noPrev)
+	}
+	if !strings.Contains(noPrev, "<= 4096 bytes") {
+		t.Fatalf("expected default 4096 byte cap hint:\n%s", noPrev)
+	}
+}

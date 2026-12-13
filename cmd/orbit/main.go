@@ -47,6 +47,7 @@ func main() {
 		fastFlag       = flag.String("fast", "", "alias for --model-fast")
 		maxIterFlag    = flag.Int("max-iter", 0, "override MAX_ITER (default: 5)")
 		resumeFlag     = flag.String("resume", "", "resume a specific session ID on startup")
+		memoryFlag     = flag.String("memory", "", "local session memory backend (off|local)")
 		noMouseFlag    = flag.Bool("no-mouse", false, "disable TUI mouse capture (use native terminal selection/copy)")
 		showVersion    = flag.Bool("version", false, "print orbit version")
 	)
@@ -98,6 +99,14 @@ func main() {
 	}
 	if *maxIterFlag > 0 {
 		cfg.MaxIter = *maxIterFlag
+	}
+	if *memoryFlag != "" {
+		norm, ok := orchestrator.NormalizeMemoryBackend(*memoryFlag)
+		if !ok {
+			fmt.Fprintf(os.Stderr, "orbit: invalid --memory %q (expected off or local)\n", *memoryFlag)
+			os.Exit(1)
+		}
+		cfg.Memory.Backend = norm
 	}
 	if *noMouseFlag {
 		cfg.MouseCapture = false

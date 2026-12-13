@@ -1937,3 +1937,77 @@ func TestBracketedPastePNGInvalidAndOversizeError(t *testing.T) {
 		assertErrorNoInsert(t, m)
 	})
 }
+
+func TestUIMemoryCommandAndContextDisplay(t *testing.T) {
+	m := newTestModel(t)
+
+	// Autocomplete filter "mem" matches /memory.
+	matches := filterCommands(m.AllCommands(), "mem")
+	found := false
+	for _, c := range matches {
+		if c.Name == "/memory" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected /memory match for 'mem', got %+v", matches)
+	}
+
+	// Default memory backend is off; status bar should not show "mem".
+	if m.eng.Config().Memory.IsLocal() {
+		t.Fatal("expected memory backend off by default")
+	}
+	if v := m.View(); strings.Contains(v, "🧠 mem") {
+		t.Fatalf("did not expect mem badge when memory is off:\n%s", v)
+	}
+
+	// /memory local enables local backend and renders status badge.
+	m.runCommand("/memory local")
+	if !m.eng.Config().Memory.IsLocal() || m.snap.MemoryBackend != orchestrator.MemoryBackendLocal {
+		t.Fatalf("expected /memory local to enable local backend, got cfg=%+v snap=%q", m.eng.Config().Memory, m.snap.MemoryBackend)
+	}
+	if v := m.View(); !strings.Contains(v, "mem") {
+		t.Fatalf("expected mem badge in status bar:\n%s", v)
+	}
+
+	// /memory cap 2048 updates max_bytes.
+	m.runCommand("/memory cap 2048")
+	if m.eng.Config().Memory.MaxBytes != 2048 {
+		t.Fatalf("expected memory max_bytes=2048, got %d", m.eng.Config().Memory.MaxBytes)
+	}
+
+	// Seed memory_summary.md and run /memory show, /config, /context.
+	if _, err := orchestrator.WriteRepoMemory(m.repo, "## Facts\n- go test works", 2048); err != nil {
+		t.Fatalf("WriteRepoMemory: %v", err)
+	}
+	m.runCommand("/memory show")
+	m.runCommand("/config")
+	m.runCommand("/context")
+
+	var joined strings.Builder
+	for _, b := range m.blocks {
+		joined.WriteString(b.text)
+	}
+	out := joined.String()
+	for _, want := range []string{"go test works", "Local memory:** `local` (cap: 2048 bytes)", "Local memory (`/memory`) | `local`"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in UI output:\n%s", want, out)
+		}
+	}
+
+	// /memory clear removes memory_summary.md.
+	m.runCommand("/memory clear")
+	if _, err := orchestrator.ReadRepoMemory(m.repo, 2048); !os.IsNotExist(err) && err != orchestrator.ErrMemoryMissing {
+		t.Fatalf("expected ErrMemoryMissing after /memory clear, got %v", err)
+	}
+
+	// /memory off disables local backend and removes badge.
+	m.runCommand("/memory off")
+	if m.eng.Config().Memory.IsLocal() || m.snap.MemoryBackend != orchestrator.MemoryBackendOff {
+		t.Fatalf("expected /memory off to disable local backend")
+	}
+	if v := m.View(); strings.Contains(v, "🧠 mem") {
+		t.Fatalf("did not expect mem badge after /memory off:\n%s", v)
+	}
+}

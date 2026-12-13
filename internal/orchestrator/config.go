@@ -66,6 +66,29 @@ func (p PRWorkflowConfig) IsEnabled() bool {
 	return p.Enabled == nil || *p.Enabled
 }
 
+// MemoryConfig configures opt-in local session memory ([memory] in config.toml).
+type MemoryConfig struct {
+	Backend  string `toml:"backend,omitempty" json:"backend,omitempty"`
+	MaxBytes int    `toml:"max_bytes,omitempty" json:"max_bytes,omitempty"`
+}
+
+// IsLocal reports whether the local session memory backend is enabled.
+func (m MemoryConfig) IsLocal() bool {
+	b, ok := NormalizeMemoryBackend(m.Backend)
+	return ok && b == MemoryBackendLocal
+}
+
+// EffectiveMaxBytes returns the configured byte cap for memory_summary.md.
+func (m MemoryConfig) EffectiveMaxBytes() int {
+	if m.MaxBytes <= 0 {
+		return DefaultMemoryMaxBytes
+	}
+	if m.MaxBytes < MinMemoryMaxBytes {
+		return MinMemoryMaxBytes
+	}
+	return m.MaxBytes
+}
+
 // Config is user-level configuration stored in ~/.config/orbit/config.toml
 // (never inside the target repository).
 type Config struct {
@@ -94,6 +117,7 @@ type Config struct {
 	Hooks           HooksConfig           `toml:"hooks,omitempty" json:"hooks,omitempty"`
 	Telegram        TelegramConfig        `toml:"telegram,omitempty" json:"telegram,omitempty"`
 	PRWorkflow      PRWorkflowConfig      `toml:"pr_workflow,omitempty" json:"pr_workflow,omitempty"`
+	Memory          MemoryConfig          `toml:"memory,omitempty" json:"memory,omitempty"`
 	Repos           map[string]RepoConfig `toml:"repos,omitempty" json:"repos,omitempty"`
 }
 
@@ -127,7 +151,8 @@ func DefaultConfig() Config {
 			CIPollTimeoutSec:  300,
 			CIPollIntervalSec: 10,
 		},
-		Repos: map[string]RepoConfig{},
+		Memory: MemoryConfig{Backend: MemoryBackendOff, MaxBytes: DefaultMemoryMaxBytes},
+		Repos:  map[string]RepoConfig{},
 	}
 }
 
@@ -324,6 +349,14 @@ func (c *Config) normalize() {
 	if c.PRWorkflow.CIPollIntervalSec <= 0 {
 		c.PRWorkflow.CIPollIntervalSec = d.PRWorkflow.CIPollIntervalSec
 	}
+	if b, ok := NormalizeMemoryBackend(c.Memory.Backend); ok {
+		c.Memory.Backend = b
+	} else {
+		c.Memory.Backend = MemoryBackendOff
+	}
+	if c.Memory.MaxBytes <= 0 {
+		c.Memory.MaxBytes = DefaultMemoryMaxBytes
+	}
 	if c.Repos == nil {
 		c.Repos = map[string]RepoConfig{}
 	}
@@ -391,6 +424,11 @@ func StatsPath() string {
 	return filepath.Join(DataDir(), "stats.json")
 }
 
+// MemoryDir returns ~/.local/share/orbit/memory.
+func MemoryDir() string {
+	return filepath.Join(DataDir(), "memory")
+}
+
 func legacyConfigPath() string { return filepath.Join(DataDir(), "config.json") }
 
 // LoadConfig reads ~/.config/orbit/config.toml (creating a default file on
@@ -451,6 +489,11 @@ func LoadConfigWithErr(createIfMissing bool) (Config, error) {
 	if v := strings.TrimSpace(os.Getenv("ORBIT_TELEGRAM_TOKEN")); v != "" {
 		c.Telegram.Token = v
 		c.Telegram.Enabled = true
+	}
+	if v := strings.TrimSpace(os.Getenv("ORBIT_MEMORY")); v != "" {
+		if b, ok := NormalizeMemoryBackend(v); ok {
+			c.Memory.Backend = b
+		}
 	}
 	c.normalize()
 	return c, decodeErr

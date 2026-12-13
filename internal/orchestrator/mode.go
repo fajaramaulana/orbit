@@ -135,7 +135,7 @@ func (e *Engine) RunDirectPrompt(mode ExecMode, prompt, modelOverride string) er
 		}
 
 		var sections []string
-		sections = append(sections, e.repoContext(), LoadRepoConventionsForTask(e.Repo(), prompt), FormatGuardrailsPrompt(cfg.EffectiveGuardrails(e.Repo())), e.pinnedFilesSection(), modeInstr)
+		sections = append(sections, e.repoContext(), LoadRepoConventionsForTask(e.Repo(), prompt), FormatGuardrailsPrompt(cfg.EffectiveGuardrails(e.Repo())), e.memorySection(), e.pinnedFilesSection(), modeInstr)
 		if s != nil {
 			if spec := strings.TrimSpace(s.ReadDoc("SPEC.md")); spec != "" {
 				sections = append(sections, "# SPEC.md\n"+runner.TruncateMiddle(spec, capSpec))

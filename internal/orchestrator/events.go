@@ -81,6 +81,7 @@ type Snapshot struct {
 	TokenCompress bool
 	Effort        string
 	EconomyMode   bool
+	MemoryBackend string
 	SavedTokens   int
 	Agents        []AgentActivity
 	Await         InputMode
