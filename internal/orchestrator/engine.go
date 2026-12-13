@@ -85,6 +85,9 @@ type Engine struct {
 	savedBytes        int
 	telemetry         SessionTelemetry
 	lastVerifyOut     string
+	lastVerifySummary string
+	telegramNotify    func(context.Context, string) error
+	prDeps            *PRWorkflowDeps
 	planCache         planProgressCache
 	memoryTimeout     time.Duration
 	sleepFunc         func(ctx context.Context, d time.Duration) error
@@ -1279,6 +1282,36 @@ func (e *Engine) warnOnce(key, format string, a ...any) {
 	if !seen {
 		e.info(LWarn, format, a...)
 	}
+}
+
+// SetTelegramNotifier registers a synchronous notification callback used by
+// the post-verification PR/MR workflow.
+func (e *Engine) SetTelegramNotifier(fn func(context.Context, string) error) {
+	e.mu.Lock()
+	e.telegramNotify = fn
+	e.mu.Unlock()
+}
+
+// SetPRWorkflowDeps overrides external CLI / sleep dependencies for testing the
+// post-verification PR/MR workflow.
+func (e *Engine) SetPRWorkflowDeps(deps *PRWorkflowDeps) {
+	e.mu.Lock()
+	e.prDeps = deps
+	e.mu.Unlock()
+}
+
+func (e *Engine) notifyTelegram(ctx context.Context, text string) (bool, error) {
+	e.mu.Lock()
+	fn := e.telegramNotify
+	e.mu.Unlock()
+	if fn == nil {
+		return false, nil
+	}
+	if err := fn(ctx, text); err != nil {
+		e.info(LWarn, "Telegram notification warning (non-blocking): %v", err)
+		return false, err
+	}
+	return true, nil
 }
 
 func short(id string) string {

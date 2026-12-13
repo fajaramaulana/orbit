@@ -80,6 +80,58 @@ func TestBuildPromptsDynamicBacktickFence(t *testing.T) {
 	}
 }
 
+func TestBuildPRDescriptionAndReviewFixPrompts(t *testing.T) {
+	diffWithTicks := "diff --git a/README.md b/README.md\n+```go\n+func hello() {}\n+```"
+	prDesc := BuildPRDescriptionPrompt(
+		"add PR workflow",
+		"spec body",
+		"plan body",
+		"feat(orchestrator): add PR workflow",
+		"feature/add-pr-workflow",
+		"development",
+		"- `go test ./...`: PASS",
+		" 1 file changed",
+		diffWithTicks,
+	)
+	for _, want := range []string{
+		"READ-ONLY",
+		"TITLE:",
+		"## Ringkasan Perubahan",
+		"## Detail Teknis",
+		"## Catatan Deploy / Environment",
+		"## Verifikasi",
+		"feature/add-pr-workflow -> development",
+		"- `go test ./...`: PASS",
+		"````diff\n" + diffWithTicks + "\n````\n",
+	} {
+		if !strings.Contains(prDesc, want) {
+			t.Fatalf("BuildPRDescriptionPrompt missing %q:\n%s", want, prDesc)
+		}
+	}
+
+	fixPrompt := BuildPRReviewFixPrompt(
+		"https://github.com/org/repo/pull/12",
+		"feature/add-pr-workflow",
+		"- [CRITICAL] a.go:10 — nil pointer",
+		"FAIL TestFoo",
+	)
+	for _, want := range []string{
+		"NEVER",
+		"git commit",
+		"git push",
+		"gh pr merge",
+		"glab mr merge",
+		"https://github.com/org/repo/pull/12",
+		"feature/add-pr-workflow",
+		"[CRITICAL] a.go:10",
+		"FAIL TestFoo",
+	} {
+		if !strings.Contains(fixPrompt, want) {
+			t.Fatalf("BuildPRReviewFixPrompt missing %q:\n%s", want, fixPrompt)
+		}
+	}
+}
+
 func TestBuildMemorySummarizePrompt(t *testing.T) {
 	out := BuildMemorySummarizePrompt("orbit", "## Existing\n- Uses Go\n```sh\nmake test\n```", "## Task\nAdd memory", 2048)
 	for _, want := range []string{
