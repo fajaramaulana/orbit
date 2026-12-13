@@ -86,6 +86,7 @@ type Engine struct {
 	telemetry         SessionTelemetry
 	lastVerifyOut     string
 	planCache         planProgressCache
+	memoryTimeout     time.Duration
 	sleepFunc         func(ctx context.Context, d time.Duration) error
 	runFunc           func(ctx context.Context, o runner.Options, onEvent func(runner.Event)) (runner.Result, error)
 	listenerMu        sync.RWMutex
@@ -252,6 +253,7 @@ func (e *Engine) snapshotLocked() Snapshot {
 		TokenCompress: e.cfg.TokenCompress,
 		Effort:        e.cfg.Effort,
 		EconomyMode:   e.cfg.EconomyMode,
+		MemoryBackend: e.cfg.Memory.Backend,
 		SavedTokens:   e.savedBytes / 4,
 		Agents:        append([]AgentActivity(nil), e.agents...),
 		Await:         e.await,

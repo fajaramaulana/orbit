@@ -536,3 +536,79 @@ func TestReviewAndCommitCLI(t *testing.T) {
 		t.Fatalf("expected human_wip.txt to remain uncommitted after --agent-only commit")
 	}
 }
+
+func TestHeadlessMemoryFlag(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ORBIT_HOME", home)
+	cfgPath := filepath.Join(home, "config.toml")
+	t.Setenv("ORBIT_CONFIG", cfgPath)
+	t.Setenv("ORBIT_NO_GLOBAL_RULES", "1")
+	t.Setenv("ORBIT_MEMORY", "")
+	if err := os.WriteFile(cfgPath, []byte("heavy_model = \"m-heavy\"\nfast_model = \"m-fast\"\nheavy_chain = [\"m-heavy\"]\nfast_chain = [\"m-fast\"]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	workDir := t.TempDir()
+	repo := orchestrator.DetectRepo(workDir)
+	if _, err := orchestrator.WriteRepoMemory(repo, "## Facts\n- UNIQUE_SEEDED_MEMORY_FACT", orchestrator.DefaultMemoryMaxBytes); err != nil {
+		t.Fatalf("WriteRepoMemory: %v", err)
+	}
+
+	argsCapture := filepath.Join(t.TempDir(), "captured-args.txt")
+	fakeAgy := filepath.Join(t.TempDir(), "fake-agy")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"" + argsCapture + "\"\n" +
+		`echo '{"event":"init","conversation_id":"conv-mem"}'
+echo '{"event":"step_update","step_update":{"step_type":"agent_response","state":"ACTIVE","text_delta":"Done."}}'
+echo '{"event":"result","result":{"conversation_id":"conv-mem","status":"SUCCESS","response":"Done.","usage":{"input_tokens":100,"output_tokens":20,"total_tokens":120}}}'
+`
+	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ORBIT_AGY_BIN", fakeAgy)
+
+	var stdout, stderr bytes.Buffer
+	// 1. Default (off): memory should NOT be injected.
+	code := runHeadlessWithIO(
+		[]string{"-dir", workDir, "-mode", "ask", "--output", "json", "What is this repo?"},
+		nil, true, &stdout, &stderr, nil,
+	)
+	if code != ExitOK {
+		t.Fatalf("default run failed: code=%d stderr=%s", code, stderr.String())
+	}
+	captured, err := os.ReadFile(argsCapture)
+	if err != nil {
+		t.Fatalf("ReadFile(argsCapture): %v", err)
+	}
+	if strings.Contains(string(captured), "UNIQUE_SEEDED_MEMORY_FACT") {
+		t.Fatal("expected seeded memory NOT to be injected when memory=off")
+	}
+
+	// 2. --memory local: memory SHOULD be injected.
+	stdout.Reset()
+	stderr.Reset()
+	code = runHeadlessWithIO(
+		[]string{"-dir", workDir, "-mode", "ask", "--memory", "local", "--output", "json", "What is this repo?"},
+		nil, true, &stdout, &stderr, nil,
+	)
+	if code != ExitOK {
+		t.Fatalf("--memory local run failed: code=%d stderr=%s", code, stderr.String())
+	}
+	captured, err = os.ReadFile(argsCapture)
+	if err != nil {
+		t.Fatalf("ReadFile(argsCapture): %v", err)
+	}
+	if !strings.Contains(string(captured), "UNIQUE_SEEDED_MEMORY_FACT") {
+		t.Fatal("expected seeded memory to be injected when --memory local")
+	}
+
+	// 3. --memory bad: returns ExitError (1).
+	stdout.Reset()
+	stderr.Reset()
+	code = runHeadlessWithIO(
+		[]string{"-dir", workDir, "-mode", "ask", "--memory", "bad", "--output", "json", "What is this repo?"},
+		nil, true, &stdout, &stderr, nil,
+	)
+	if code != ExitError {
+		t.Fatalf("expected ExitError (1) for --memory bad, got %d", code)
+	}
+}
