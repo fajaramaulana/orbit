@@ -120,6 +120,12 @@ func TestDeriveTopicBranch(t *testing.T) {
 	if got := DeriveTopicBranch("Refactor engine loop", "", "refactor"); got != "refactor/refactor-engine-loop" {
 		t.Fatalf("got %q", got)
 	}
+	if got := DeriveTopicBranch("i want you check https://github.com/can1357/oh-my-pi/releases and improve memory", "", ""); got != "feature/check-and-improve-memory" {
+		t.Fatalf("expected URL and filler stripped, got %q", got)
+	}
+	if got := DeriveTopicBranch("i want you check https://github.com/can1357/oh-my-pi/releases", "feat(memory): add local session memory", ""); got != "feature/add-local-session-memory" {
+		t.Fatalf("expected commitMsg subject to take precedence, got %q", got)
+	}
 }
 
 func TestValidateApprovalCommentRejectsBareLGTM(t *testing.T) {

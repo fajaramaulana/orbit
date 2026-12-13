@@ -264,20 +264,44 @@ func HasOriginRemote(ctx context.Context, dir string, deps *PRWorkflowDeps) (str
 	return u, u != ""
 }
 
-// DeriveTopicBranch builds a conventional topic branch name
-// (<type>/<slug>) from the task description and commit message.
+var urlStripRe = regexp.MustCompile(`https?://\S+`)
+
+func sanitizeBranchTask(task string) string {
+	s := urlStripRe.ReplaceAllString(strings.TrimSpace(task), " ")
+	s = strings.Join(strings.Fields(s), " ")
+	low := strings.ToLower(s)
+	for _, prefix := range []string{
+		"i want you to ",
+		"i want you ",
+		"can you please ",
+		"could you please ",
+		"please ",
+		"can you ",
+		"could you ",
+		"tolong ",
+	} {
+		if strings.HasPrefix(low, prefix) && len(s) > len(prefix) {
+			s = strings.TrimSpace(s[len(prefix):])
+			break
+		}
+	}
+	return s
+}
+
+// DeriveTopicBranch builds a clean conventional topic branch name
+// (<type>/<slug>) from the commit message (preferred) or sanitized task description.
 func DeriveTopicBranch(task, commitMsg, overrideType string) string {
 	prefix := normalizeBranchType(overrideType)
 	if prefix == "" {
 		prefix = inferBranchType(commitMsg, task)
 	}
-	source := strings.TrimSpace(task)
+	source := sanitizeBranchTask(task)
 	if cm := firstLine(commitMsg); cm != "" {
 		if idx := strings.Index(cm, ":"); idx > 0 && idx < 24 {
 			if rest := strings.TrimSpace(cm[idx+1:]); rest != "" {
 				source = rest
 			}
-		} else if source == "" {
+		} else {
 			source = cm
 		}
 	}
@@ -596,46 +620,52 @@ func (e *Engine) prepareTopicBranchAndPush(ctx context.Context, dir, baseBranch 
 		task = s.Task
 	}
 
-	// Stage/commit first or branch first: check if dirty.
+	// Stage/commit plan first (read-only) so its conventional message can drive the branch slug.
 	statusOut, _ := deps.runCmd(ctx, dir, "git", "status", "--porcelain")
 	hasChanges := strings.TrimSpace(statusOut) != ""
 
-	topicBranch := curBranch
-	if !isTopicBranchName(curBranch) {
-		topicBranch = DeriveTopicBranch(task, "", "")
-		// Avoid collision if local branch already exists.
-		if _, err := deps.runCmd(ctx, dir, "git", "rev-parse", "--verify", "--quiet", "refs/heads/"+topicBranch); err == nil {
-			topicBranch = fmt.Sprintf("%s-%d", topicBranch, time.Now().Unix()%10000)
-		}
-		headHashOut, _ := deps.runCmd(ctx, dir, "git", "rev-parse", "--verify", "HEAD")
-		baseHashOut, _ := deps.runCmd(ctx, dir, "git", "rev-parse", "--verify", "refs/heads/"+baseBranch)
-		if curBranch == baseBranch || strings.TrimSpace(headHashOut) == strings.TrimSpace(baseHashOut) {
-			if out, err := deps.runCmd(ctx, dir, "git", "checkout", "-b", topicBranch); err != nil {
-				return "", CommitResult{}, fmt.Errorf("checkout topic branch %s: %w (%s)", topicBranch, err, strings.TrimSpace(out))
-			}
-		} else {
-			if out, err := deps.runCmd(ctx, dir, "git", "checkout", "-b", topicBranch, baseBranch); err != nil {
-				if hasChanges {
-					e.info(LWarn, "⚠ Could not branch directly from %s with uncommitted changes (%s); branching from HEAD instead.", baseBranch, strings.TrimSpace(out))
-					if fbOut, fbErr := deps.runCmd(ctx, dir, "git", "checkout", "-b", topicBranch); fbErr != nil {
-						return "", CommitResult{}, fmt.Errorf("checkout topic branch %s: %w (%s)", topicBranch, fbErr, strings.TrimSpace(fbOut))
-					}
-				} else {
-					return "", CommitResult{}, fmt.Errorf("checkout topic branch %s from %s: %w (%s)", topicBranch, baseBranch, err, strings.TrimSpace(out))
-				}
-			}
-		}
-	}
-
-	var commitRes CommitResult
+	var (
+		plan      CommitPlan
+		commitMsg string
+	)
 	if hasChanges {
-		plan, err := e.PrepareCommit(ctx, CommitOptions{AgentOnly: true}, true)
+		var err error
+		plan, err = e.PrepareCommit(ctx, CommitOptions{AgentOnly: true}, true)
 		if errors.Is(err, ErrNoSessionSnapshot) || errors.Is(err, ErrNoCommitFiles) {
 			plan, err = e.PrepareCommit(ctx, CommitOptions{All: true}, true)
 		}
 		if err != nil {
 			return "", CommitResult{}, fmt.Errorf("prepare commit: %w", err)
 		}
+		commitMsg = plan.Message
+	}
+
+	topicBranch := curBranch
+	if !isTopicBranchName(curBranch) {
+		topicBranch = DeriveTopicBranch(task, commitMsg, "")
+		// Avoid collision if local branch already exists.
+		if _, err := deps.runCmd(ctx, dir, "git", "rev-parse", "--verify", "--quiet", "refs/heads/"+topicBranch); err == nil {
+			topicBranch = fmt.Sprintf("%s-%d", topicBranch, time.Now().Unix()%10000)
+		}
+		headHashOut, _ := deps.runCmd(ctx, dir, "git", "rev-parse", "--verify", "HEAD")
+		baseHashOut, _ := deps.runCmd(ctx, dir, "git", "rev-parse", "--verify", "refs/heads/"+baseBranch)
+		aheadOut, _ := deps.runCmd(ctx, dir, "git", "rev-list", "--count", baseBranch+"..HEAD")
+		hasLocalCommits := strings.TrimSpace(aheadOut) != "" && strings.TrimSpace(aheadOut) != "0"
+
+		if curBranch == baseBranch || strings.TrimSpace(headHashOut) == strings.TrimSpace(baseHashOut) || hasChanges || hasLocalCommits {
+			if out, err := deps.runCmd(ctx, dir, "git", "checkout", "-b", topicBranch); err != nil {
+				return "", CommitResult{}, fmt.Errorf("checkout topic branch %s: %w (%s)", topicBranch, err, strings.TrimSpace(out))
+			}
+		} else {
+			if out, err := deps.runCmd(ctx, dir, "git", "checkout", "-b", topicBranch, baseBranch); err != nil {
+				return "", CommitResult{}, fmt.Errorf("checkout topic branch %s from %s: %w (%s)", topicBranch, baseBranch, err, strings.TrimSpace(out))
+			}
+		}
+	}
+
+	var commitRes CommitResult
+	if hasChanges {
+		var err error
 		commitRes, err = e.ExecuteCommit(plan)
 		if err != nil {
 			return "", CommitResult{}, fmt.Errorf("execute commit: %w", err)
