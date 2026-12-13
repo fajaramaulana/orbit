@@ -129,6 +129,7 @@ func (e *Engine) interview(ctx context.Context) error {
 			role = prompts.GoalInterviewer
 		}
 		full := prompts.Compose(role, e.repoContext(),
+			e.memorySection(),
 			goalSection(s),
 			"# USER TASK\n"+s.Task,
 			bashCtx,
@@ -250,10 +251,11 @@ func (e *Engine) planPhase(ctx context.Context, feedback string) error {
 	conventions := LoadRepoConventionsForTask(e.Repo(), s.Task)
 	guardrails := cfg.EffectiveGuardrails(e.Repo())
 	guardSec := FormatGuardrailsPrompt(guardrails)
-	full := prompts.Compose(prompts.Planner, e.repoContext(), conventions, guardSec,
+	memSec := e.memorySection()
+	full := prompts.Compose(prompts.Planner, e.repoContext(), conventions, guardSec, memSec,
 		goalSec, "# SPEC.md\n"+runner.TruncateMiddle(spec, capSpec))
 	if feedback != "" {
-		full = prompts.Compose(prompts.Planner, e.repoContext(), conventions, guardSec,
+		full = prompts.Compose(prompts.Planner, e.repoContext(), conventions, guardSec, memSec,
 			goalSec,
 			"# SPEC.md\n"+runner.TruncateMiddle(spec, capSpec),
 			"# PREVIOUS PLAN\n"+runner.TruncateMiddle(prevPlan, capPlan),
@@ -323,7 +325,7 @@ func (e *Engine) loop(ctx context.Context) error {
 		cfg := e.Config()
 		iter := s.CompletedIter + 1
 		if iter > s.MaxIter {
-			e.finishMaxIter(s.MaxIter, cfg.MaxIter)
+			e.finishMaxIter(ctx, s.MaxIter, cfg.MaxIter)
 			return nil
 		}
 		if !first {
@@ -441,7 +443,7 @@ func (e *Engine) loop(ctx context.Context) error {
 				s.ResumeAt = ""
 				s.PauseReason = ""
 			})
-			e.success(iter)
+			e.success(ctx, iter)
 			return nil
 		}
 		e.update(func(s *Session) {
@@ -461,7 +463,7 @@ func (e *Engine) loop(ctx context.Context) error {
 	}
 }
 
-func (e *Engine) finishMaxIter(maxIter, nextExtra int) {
+func (e *Engine) finishMaxIter(ctx context.Context, maxIter, nextExtra int) {
 	e.update(func(s *Session) { s.Status = StatusMaxIter; s.PauseReason = "MAX_ITER reached" })
 	e.displayPhase(PhaseIdle)
 	e.info(LError, "✗ MAX_ITER (%d) reached without APPROVE. Check /diff. /resume adds %d more iterations.", maxIter, nextExtra)
@@ -471,6 +473,7 @@ func (e *Engine) finishMaxIter(maxIter, nextExtra int) {
 		maxIter, stat, effMD)
 	if s := e.session(); s != nil {
 		_ = s.WriteDoc("SUMMARY.md", summary)
+		e.updateSessionMemory(ctx, s)
 	}
 	e.emit(MarkdownMsg{Body: summary})
 	e.runLifecycleHook(e.root, HookOnFail, StatusMaxIter)
@@ -643,6 +646,7 @@ func (e *Engine) codeStep(ctx context.Context, iter int) error {
 			extra = "\n\n" + s.LastFeedback
 		}
 		prompt = prompts.Compose(prompts.Coder, e.repoContext(), conventions, guardSec,
+			e.memorySection(),
 			e.pinnedFilesSection(),
 			e.consumeBashContexts(),
 			goalSec,
@@ -778,6 +782,7 @@ func (e *Engine) condensedCoderPrompt(s *Session, iter int, spec, plan, bashCtx 
 		spec = runner.TruncateMiddle(spec, capSpec/2)
 	}
 	return prompts.Compose(prompts.Coder, e.repoContext(), LoadRepoConventionsForTask(e.Repo(), s.Task), guardSec,
+		e.memorySection(),
 		e.pinnedFilesSection(),
 		bashCtx,
 		goalSection(s),
@@ -975,7 +980,7 @@ func (e *Engine) runVerifier(ctx context.Context, logName string) verifier.Repor
 	return rep
 }
 
-func (e *Engine) success(iter int) {
+func (e *Engine) success(ctx context.Context, iter int) {
 	s := e.session()
 	if s != nil {
 		if goalDoc := s.ReadDoc("GOAL.md"); strings.Contains(goalDoc, "- [ ] ") {
@@ -1013,6 +1018,7 @@ func (e *Engine) success(iter int) {
 		oneLineStr(s.Task, 80), iter, s.MaxIter, dur, s.TotalTokens, stat, effMD)
 	_ = s.WriteDoc("SUMMARY.md", summary)
 	s.AppendTimeline("SUCCESS iter=%d", iter)
+	e.updateSessionMemory(ctx, s)
 	e.runLifecycleHook(e.root, HookOnDone, StatusSuccess)
 	e.emit(MarkdownMsg{Body: summary})
 	e.awaitMode(AwaitIdle, "")

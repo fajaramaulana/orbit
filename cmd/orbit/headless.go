@@ -90,6 +90,7 @@ func runHeadlessWithIO(
 		cavemanFlag    = fs.String("caveman", "", "override caveman mode (off|lite|full|ultra)")
 		effortFlag     = fs.String("effort", "", "override agy --effort (low|medium|high|xhigh|max)")
 		economyFlag    = fs.Bool("economy", false, "enable economy mode (fast model for interview/spec/ask/iter-1)")
+		memoryFlag     = fs.String("memory", "", "override local session memory backend (off|local)")
 		verifyFlag     = fs.String("verify", "", "custom verification command (or 'skip')")
 		autoApprove    = fs.Bool("auto-approve", true, "auto-approve PLAN in headless loop mode")
 	)
@@ -179,6 +180,13 @@ func runHeadlessWithIO(
 			return emitJSONError(fmt.Sprintf("invalid caveman level: %q", *cavemanFlag))
 		}
 		cfg.Caveman = norm
+	}
+	if *memoryFlag != "" {
+		norm, ok := orchestrator.NormalizeMemoryBackend(*memoryFlag)
+		if !ok {
+			return emitJSONError(fmt.Sprintf("invalid memory backend: %q (use off|local)", *memoryFlag))
+		}
+		cfg.Memory.Backend = norm
 	}
 	if *effortFlag != "" {
 		norm, ok := orchestrator.NormalizeEffort(*effortFlag)

@@ -156,6 +156,8 @@ func (m *Model) runCommand(text string) tea.Cmd {
 		return m.cmdEffort(rest)
 	case "/economy":
 		return m.cmdEconomy(rest)
+	case "/memory":
+		return m.cmdMemory(rest)
 	case "/mcp":
 		return m.cmdMCP(rest)
 	case "/telegram":
@@ -401,6 +403,76 @@ func (m *Model) cmdEconomy(arg string) tea.Cmd {
 	}
 	m.addInfo(orchestrator.LSuccess, "⚡ Economy mode: "+state)
 	return nil
+}
+
+func (m *Model) cmdMemory(arg string) tea.Cmd {
+	fields := strings.Fields(strings.TrimSpace(arg))
+	sub := ""
+	if len(fields) > 0 {
+		sub = strings.ToLower(fields[0])
+	}
+	switch sub {
+	case "":
+		next := orchestrator.MemoryBackendLocal
+		if m.eng.Config().Memory.IsLocal() {
+			next = orchestrator.MemoryBackendOff
+		}
+		b, err := m.eng.SetMemoryBackend(next)
+		if err != nil {
+			m.addInfo(orchestrator.LError, "✗ "+err.Error())
+			return nil
+		}
+		m.snap = m.eng.Snapshot()
+		m.addInfo(orchestrator.LSuccess, "🧠 Local memory: "+b+" (saved to config.toml)")
+		return nil
+	case "show":
+		cfg := m.eng.Config()
+		txt, err := orchestrator.ReadRepoMemory(m.repo, cfg.Memory.EffectiveMaxBytes())
+		p := tildify(orchestrator.MemorySummaryPath(m.repo))
+		if err != nil {
+			m.addInfo(orchestrator.LInfo, fmt.Sprintf("🧠 Local memory: `%s` (cap: %d bytes · %s · %v)", cfg.Memory.Backend, cfg.Memory.EffectiveMaxBytes(), p, err))
+			return nil
+		}
+		md := fmt.Sprintf("### Local Repo Memory (`%s` · cap %d bytes)\n\nPath: `%s`\n\n%s", cfg.Memory.Backend, cfg.Memory.EffectiveMaxBytes(), p, txt)
+		m.add(&block{kind: bkMarkdown, text: md, final: true})
+		m.refreshStream(true)
+		return nil
+	case "clear":
+		if err := m.eng.ClearRepoMemory(); err != nil {
+			m.addInfo(orchestrator.LError, "✗ "+err.Error())
+			return nil
+		}
+		m.snap = m.eng.Snapshot()
+		m.addInfo(orchestrator.LSuccess, "🧠 Local memory cleared for this repository.")
+		return nil
+	case "cap":
+		if len(fields) < 2 {
+			m.addInfo(orchestrator.LWarn, "usage: /memory cap <bytes>")
+			return nil
+		}
+		n, err := strconv.Atoi(fields[1])
+		if err != nil {
+			m.addInfo(orchestrator.LWarn, "usage: /memory cap <bytes>")
+			return nil
+		}
+		applied, err := m.eng.SetMemoryMaxBytes(n)
+		if err != nil {
+			m.addInfo(orchestrator.LWarn, "✗ "+err.Error())
+			return nil
+		}
+		m.snap = m.eng.Snapshot()
+		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("🧠 Local memory cap: %d bytes (saved to config.toml)", applied))
+		return nil
+	default:
+		b, err := m.eng.SetMemoryBackend(sub)
+		if err != nil {
+			m.addInfo(orchestrator.LWarn, "usage: /memory [off|local|show|clear|cap <bytes>]")
+			return nil
+		}
+		m.snap = m.eng.Snapshot()
+		m.addInfo(orchestrator.LSuccess, "🧠 Local memory: "+b+" (saved to config.toml)")
+		return nil
+	}
 }
 
 func (m *Model) cmdRemember(arg string) tea.Cmd {
@@ -692,6 +764,7 @@ func (m *Model) showContext() {
 			"| Local user rules (auto-loaded) | %s (%d bytes) |\n"+
 			"| `/remember` rules | %d bytes |\n"+
 			"| Pinned files (`/pin`) | %s (%d bytes) |\n"+
+			"| Local memory (`/memory`) | `%s` (%d bytes) |\n"+
 			"| `GOAL.md` / `SPEC.md` / `PLAN.md` | %d / %d / %d bytes |\n"+
 			"| `COMPACT.md` / Feedback / `!bash` | %d / %d / %d bytes |\n\n"+
 			"> Use `/pin <file>` to lock important files into context, or `/compact [focus]` to summarize manually.",
@@ -702,6 +775,7 @@ func (m *Model) showContext() {
 		grules, st.GlobalRulesBytes,
 		st.RulesBytes,
 		pins, st.PinnedBytes,
+		st.MemoryBackend, st.MemoryBytes,
 		st.GoalBytes, st.SpecBytes, st.PlanBytes,
 		st.CompactBytes, st.FeedbackBytes, st.BashBytes)
 	m.add(&block{kind: bkMarkdown, text: md, final: true})
@@ -744,6 +818,7 @@ func (m *Model) showConfig() {
 - **MAX_ITER:** %d · **Delay:** %ds · **Reset every:** %d
 - **Coder mode:** `+"`%s`"+` · **Print timeout:** `+"`%s`"+`
 - **Economy mode:** %v · **Auto-compact:** %d%%
+- **Local memory:** `+"`%s`"+` (cap: %d bytes)
 - **Notifications (OSC 9 / BEL / notify-send):** %v
 - **Context window:** %s tok
 - **Per-repo overrides:** %d repo(s)
@@ -756,6 +831,7 @@ func (m *Model) showConfig() {
 		cfg.MaxIter, cfg.IterDelaySec, cfg.ResetEvery,
 		cfg.CoderMode, cfg.PrintTimeout,
 		cfg.EconomyMode, cfg.AutoCompactPct,
+		cfg.Memory.Backend, cfg.Memory.EffectiveMaxBytes(),
 		cfg.Notifications,
 		humanInt(cfg.ContextWindow),
 		len(cfg.Repos))

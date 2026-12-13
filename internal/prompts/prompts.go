@@ -121,6 +121,44 @@ func BuildCommitMessagePrompt(files []string, diffText, repoContext string) stri
 	return b.String()
 }
 
+// BuildMemorySummarizePrompt builds a read-only prompt that consolidates a
+// finished session rollout into a concise per-repository memory_summary.md.
+func BuildMemorySummarizePrompt(repoName, existingSummary, rolloutDigest string, maxBytes int) string {
+	if maxBytes <= 0 {
+		maxBytes = 4096
+	}
+	var b strings.Builder
+	b.WriteString("# LOCAL SESSION MEMORY CONSOLIDATION (READ-ONLY)\n")
+	b.WriteString("You are updating a persistent per-repository `memory_summary.md` from a finished session rollout.\n")
+	b.WriteString("NEVER create, edit, or delete any file, and NEVER run shell or git commands.\n\n")
+	b.WriteString("Rules:\n")
+	b.WriteString("- Consolidate durable repository knowledge: architecture, build/test commands, conventions, recurring pitfalls, and recent decisions.\n")
+	b.WriteString("- Merge the new rollout into the existing summary, pruning stale or superseded details.\n")
+	b.WriteString("- NEVER store secrets, tokens, API keys, passwords, or raw credentials.\n")
+	b.WriteString(fmt.Sprintf("- Keep the entire output concise and strictly <= %d bytes.\n", maxBytes))
+	b.WriteString("- Output ONLY raw markdown for `memory_summary.md` without an outer code fence or preamble.\n\n")
+
+	if rn := strings.TrimSpace(repoName); rn != "" {
+		b.WriteString("# REPOSITORY\n")
+		b.WriteString(rn)
+		b.WriteString("\n\n")
+	}
+	if prev := strings.TrimSpace(existingSummary); prev != "" {
+		prevFence := markdownFence(prev)
+		b.WriteString("# EXISTING MEMORY SUMMARY\n")
+		b.WriteString(prevFence + "markdown\n")
+		b.WriteString(prev)
+		b.WriteString("\n" + prevFence + "\n\n")
+	}
+	digest := strings.TrimSpace(rolloutDigest)
+	rolloutFence := markdownFence(digest)
+	b.WriteString("# NEW SESSION ROLLOUT\n")
+	b.WriteString(rolloutFence + "markdown\n")
+	b.WriteString(digest)
+	b.WriteString("\n" + rolloutFence + "\n")
+	return b.String()
+}
+
 func markdownFence(content string) string {
 	maxRun := 2
 	run := 0
