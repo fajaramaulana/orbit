@@ -94,6 +94,8 @@ func (m *Model) runCommand(text string) tea.Cmd {
 		return m.cmdRevert(rest)
 	case "/review":
 		return m.cmdReview(rest)
+	case "/scan":
+		return m.cmdScan(rest)
 	case "/commit":
 		return m.cmdCommit(rest)
 	case "/context":
@@ -925,6 +927,38 @@ func (m *Model) cmdTelegram(rest string) tea.Cmd {
 		m.addInfo(orchestrator.LWarn, "usage: /telegram [status|test|pair]")
 	}
 	return nil
+}
+
+func (m *Model) cmdScan(rest string) tea.Cmd {
+	args := strings.Fields(strings.TrimSpace(rest))
+	var staged bool
+	switch {
+	case len(args) == 0:
+		staged = false
+	case len(args) == 1 && (args[0] == "staged" || args[0] == "--staged"):
+		staged = true
+	default:
+		m.addInfo(orchestrator.LWarn, "Usage: /scan [staged]")
+		return nil
+	}
+	label := "/scan"
+	scope := "working tree"
+	if staged {
+		label = "/scan staged"
+		scope = "staged diff"
+	}
+	m.addUser(label)
+	findings, err := orchestrator.ScanRepoDiffSecrets(m.eng.Context(), m.eng.Repo().Root, staged)
+	if err != nil {
+		m.addInfo(orchestrator.LError, "✗ "+err.Error())
+		return m.switchTab(tabStream)
+	}
+	if len(findings) == 0 {
+		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Secret scan clean (%s): no leaked secrets detected.", scope))
+	} else {
+		m.addInfo(orchestrator.LWarn, fmt.Sprintf("⚠ Secret scan (%s) found %d potential secret(s):\n%s", scope, len(findings), orchestrator.FormatSecretFindings(findings)))
+	}
+	return m.switchTab(tabStream)
 }
 
 func (m *Model) showHelp() {
