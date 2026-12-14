@@ -85,11 +85,12 @@ type Model struct {
 	width, height int
 	ready         bool
 
-	tab       int
-	vps       [3]viewport.Model
-	vpContent [3]string
-	ta        textarea.Model
-	spin      spinner.Model
+	tab               int
+	vps               [3]viewport.Model
+	vpContent         [3]string
+	ta                textarea.Model
+	taLastVisualLines int
+	spin              spinner.Model
 
 	mode  inputMode
 	await orchestrator.InputMode

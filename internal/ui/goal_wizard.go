@@ -355,7 +355,11 @@ func (m *Model) renderGoalWizard(w int) string {
 	if m.goalWizardWantsText() {
 		b.WriteString(m.ta.View())
 		b.WriteByte('\n')
-		b.WriteString(sFaint.Render("  Enter next · Esc back/cancel"))
+		hint := "  Enter next · Esc back/cancel"
+		if total := taVisualLines(m.ta.Value(), m.ta.Width()); total > m.ta.Height() {
+			hint = fmt.Sprintf("  ↕ %d/%d · ↑/↓ scroll · Enter next · Esc back/cancel", taCursorVisualLine(m.ta), total)
+		}
+		b.WriteString(sFaint.Render(hint))
 		return sPicker.Width(max(10, w)).Render(b.String())
 	}
 
