@@ -60,16 +60,16 @@ func execShellSnippet(parent context.Context, dir, shellCmd string, timeout time
 	cmd.Dir = dir
 	cmd.Stdin = nil
 	cmd.Env = append(os.Environ(), "CI=true", "NO_COLOR=1")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setInlineProcessGroup(cmd)
 	cmd.Cancel = func() error {
 		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			killInlineProcessGroup(cmd.Process.Pid, syscall.SIGKILL)
 		}
 		return nil
 	}
 	out, err := cmd.CombinedOutput()
 	if cmd.Process != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		killInlineProcessGroup(cmd.Process.Pid, syscall.SIGKILL)
 	}
 	code := 0
 	if err != nil {

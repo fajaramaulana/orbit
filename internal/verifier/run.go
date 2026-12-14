@@ -179,7 +179,7 @@ func runStep(parent context.Context, dir string, st Step, h Hooks, lw *safeLogWr
 	}
 	cmd.Stdin = nil
 	cmd.Env = append(os.Environ(), "CI=true", "NO_COLOR=1", "TERM=dumb")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setNewProcessGroup(cmd)
 	pr, pw, err := os.Pipe()
 	if err != nil {
 		return StepResult{Step: st, ExitCode: -1, Err: err}
@@ -190,7 +190,7 @@ func runStep(parent context.Context, dir string, st Step, h Hooks, lw *safeLogWr
 		return StepResult{Step: st, ExitCode: 127, Err: errors.Join(err, closePipe(&pr), closePipe(&pw)), Output: err.Error()}
 	}
 	if err := closePipe(&pw); err != nil {
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		killProcessGroup(cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
 		_ = closePipe(&pr)
 		return StepResult{Step: st, ExitCode: -1, Err: err}
@@ -216,13 +216,13 @@ func runStep(parent context.Context, dir string, st Step, h Hooks, lw *safeLogWr
 	select {
 	case werr = <-waitCh:
 	case <-ctx.Done():
-		_ = syscall.Kill(-pgid, syscall.SIGTERM)
+		killProcessGroup(pgid, syscall.SIGTERM)
 		killTimer := time.NewTimer(3 * time.Second)
 		select {
 		case werr = <-waitCh:
 			killTimer.Stop()
 		case <-killTimer.C:
-			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			killProcessGroup(pgid, syscall.SIGKILL)
 			werr = <-waitCh
 		}
 	}
@@ -231,11 +231,11 @@ func runStep(parent context.Context, dir string, st Step, h Hooks, lw *safeLogWr
 	case <-readDone:
 		drainTimer.Stop()
 	case <-drainTimer.C:
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		killProcessGroup(pgid, syscall.SIGKILL)
 		_ = closePipe(&pr)
 		<-readDone
 	}
-	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	killProcessGroup(pgid, syscall.SIGKILL)
 	closeErr := closePipe(&pr)
 
 	res := StepResult{Step: st, Duration: time.Since(start), Output: out.String()}

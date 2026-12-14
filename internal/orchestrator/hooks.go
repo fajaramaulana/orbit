@@ -92,7 +92,7 @@ func RunHook(parent context.Context, dir, event, cmdStr string, env HookEnv) Hoo
 	cmd.Dir = dir
 	cmd.Stdin = nil
 	cmd.Env = append(os.Environ(), env.EnvSlice()...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setHookProcessGroup(cmd)
 
 	var buf bytes.Buffer
 	cmd.Stdout = &buf
@@ -114,15 +114,15 @@ func RunHook(parent context.Context, dir, event, cmdStr string, env HookEnv) Hoo
 	select {
 	case werr = <-waitCh:
 	case <-ctx.Done():
-		_ = syscall.Kill(-pgid, syscall.SIGTERM)
+		killHookProcessGroup(pgid, syscall.SIGTERM)
 		select {
 		case werr = <-waitCh:
 		case <-time.After(2 * time.Second):
-			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			killHookProcessGroup(pgid, syscall.SIGKILL)
 			werr = <-waitCh
 		}
 	}
-	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	killHookProcessGroup(pgid, syscall.SIGKILL)
 
 	res.Duration = time.Since(start)
 	res.Output = strings.TrimSpace(buf.String())

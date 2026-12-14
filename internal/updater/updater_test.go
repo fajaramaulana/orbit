@@ -2,6 +2,7 @@ package updater
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -85,7 +86,13 @@ func TestArchiveName(t *testing.T) {
 	if got, err := ArchiveName("0.8.5", "darwin", "arm64"); err != nil || got != "orbit_0.8.5_darwin_arm64.tar.gz" {
 		t.Fatalf("unexpected ArchiveName: %q, err=%v", got, err)
 	}
-	if _, err := ArchiveName("0.8.5", "windows", "amd64"); err == nil {
+	if got, err := ArchiveName("0.8.5", "windows", "amd64"); err != nil || got != "orbit_0.8.5_windows_amd64.zip" {
+		t.Fatalf("unexpected ArchiveName: %q, err=%v", got, err)
+	}
+	if got, err := ArchiveName("0.8.5", "windows", "arm64"); err != nil || got != "orbit_0.8.5_windows_arm64.zip" {
+		t.Fatalf("unexpected ArchiveName: %q, err=%v", got, err)
+	}
+	if _, err := ArchiveName("0.8.5", "plan9", "amd64"); err == nil {
 		t.Fatal("expected error for unsupported OS")
 	}
 	if _, err := ArchiveName("0.8.5", "linux", "386"); err == nil {
@@ -264,5 +271,87 @@ func TestSelfUpdateEndToEndAndRollbackOnBadChecksum(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(exePath); string(data) != "v0.9.0-binary" {
 		t.Fatalf("binary content = %q, want %q", string(data), "v0.9.0-binary")
+	}
+}
+
+func buildTestZip(t *testing.T, files map[string][]byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestSelfUpdateWindowsZip(t *testing.T) {
+	dir := t.TempDir()
+	exePath := filepath.Join(dir, "orbit.exe")
+	if err := os.WriteFile(exePath, []byte("old-win-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	archiveName := "orbit_0.9.13_windows_amd64.zip"
+	zipBytes := buildTestZip(t, map[string][]byte{
+		"README.md": []byte("readme"),
+		"orbit.exe": []byte("v0.9.13-win-binary"),
+	})
+	sum := sha256.Sum256(zipBytes)
+	checksums := hex.EncodeToString(sum[:]) + "  " + archiveName + "\n"
+
+	deps := &Deps{
+		GOOS:     "windows",
+		GOARCH:   "amd64",
+		ExecPath: func() (string, error) { return exePath, nil },
+		ResolveLatestURL: func(_ context.Context, _ string) (string, error) {
+			return "https://github.com/fajaramaulana/orbit/releases/tag/v0.9.13", nil
+		},
+		DownloadFile: func(_ context.Context, url, dstPath string) error {
+			if strings.HasSuffix(url, "checksums.txt") {
+				return os.WriteFile(dstPath, []byte(checksums), 0o644)
+			}
+			if strings.HasSuffix(url, archiveName) {
+				return os.WriteFile(dstPath, zipBytes, 0o644)
+			}
+			return os.ErrNotExist
+		},
+	}
+
+	res, err := SelfUpdate(context.Background(), "0.9.11", "", false, deps)
+	if err != nil {
+		t.Fatalf("SelfUpdate windows failed: %v", err)
+	}
+	if res.NewTag != "v0.9.13" || res.BinaryPath != exePath {
+		t.Fatalf("unexpected SelfUpdate result: %+v", res)
+	}
+	if data, _ := os.ReadFile(exePath); string(data) != "v0.9.13-win-binary" {
+		t.Fatalf("binary content = %q, want %q", string(data), "v0.9.13-win-binary")
+	}
+}
+
+func TestReplaceWithBackup(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "orbit.exe")
+	tmp := filepath.Join(dir, ".orbit-update-tmp")
+	if err := os.WriteFile(target, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tmp, []byte("new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceWithBackup(tmp, target); err != nil {
+		t.Fatalf("replaceWithBackup failed: %v", err)
+	}
+	if data, _ := os.ReadFile(target); string(data) != "new" {
+		t.Fatalf("target content = %q, want %q", string(data), "new")
 	}
 }
