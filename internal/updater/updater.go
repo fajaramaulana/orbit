@@ -4,6 +4,7 @@ package updater
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -13,6 +14,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -256,23 +258,33 @@ func IsNewer(current, latest string) bool {
 	return compareParsed(pc, pl) < 0
 }
 
-// ArchiveName returns the release tarball filename matching install.sh conventions.
+// ArchiveName returns the release archive filename matching GoReleaser conventions.
 func ArchiveName(ver, goos, goarch string) (string, error) {
 	v := strings.TrimPrefix(strings.TrimSpace(ver), "v")
 	if v == "" {
 		return "", errors.New("empty version for archive name")
 	}
+	ext := ".tar.gz"
 	switch goos {
 	case "linux", "darwin":
+	case "windows":
+		ext = ".zip"
 	default:
-		return "", fmt.Errorf("unsupported OS %q (supported: linux, darwin)", goos)
+		return "", fmt.Errorf("unsupported OS %q (supported: linux, darwin, windows)", goos)
 	}
 	switch goarch {
 	case "amd64", "arm64":
 	default:
 		return "", fmt.Errorf("unsupported architecture %q (supported: amd64, arm64)", goarch)
 	}
-	return fmt.Sprintf("%s_%s_%s_%s.tar.gz", BinaryName, v, goos, goarch), nil
+	return fmt.Sprintf("%s_%s_%s_%s%s", BinaryName, v, goos, goarch, ext), nil
+}
+
+func binaryNameForOS(goos string) string {
+	if goos == "windows" {
+		return BinaryName + ".exe"
+	}
+	return BinaryName
 }
 
 // ParseChecksums parses a sha256sum / checksums.txt file into filename -> lowercase hex digest.
@@ -321,6 +333,25 @@ func VerifySHA256(filePath, checksumsContent, archiveName string) error {
 	return nil
 }
 
+func writeExtractedBinary(r io.Reader, binName, dstPath string) error {
+	out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return fmt.Errorf("create extracted binary: %w", err)
+	}
+	n, copyErr := io.Copy(out, io.LimitReader(r, maxBinaryBytes+1))
+	closeErr := out.Close()
+	if copyErr != nil {
+		return fmt.Errorf("extract binary %s: %w", binName, copyErr)
+	}
+	if n > maxBinaryBytes {
+		return fmt.Errorf("extracted binary %s exceeds %d bytes", binName, maxBinaryBytes)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close extracted binary: %w", closeErr)
+	}
+	return nil
+}
+
 // ExtractBinaryFromTarGz extracts the named regular file from tarGzPath into dstPath.
 func ExtractBinaryFromTarGz(tarGzPath, binName, dstPath string) error {
 	f, err := os.Open(tarGzPath)
@@ -344,23 +375,37 @@ func ExtractBinaryFromTarGz(tarGzPath, binName, dstPath string) error {
 		if err != nil {
 			return fmt.Errorf("read tar entry: %w", err)
 		}
-		if hdr.Typeflag != tar.TypeReg || filepath.Base(hdr.Name) != binName {
+		if hdr.Typeflag != tar.TypeReg || path.Base(filepath.ToSlash(hdr.Name)) != binName {
 			continue
 		}
-		out, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+		return writeExtractedBinary(tr, binName, dstPath)
+	}
+	return fmt.Errorf("binary %q not found in archive", binName)
+}
+
+// ExtractBinaryFromZip extracts the named regular file from zipPath into dstPath.
+func ExtractBinaryFromZip(zipPath, binName, dstPath string) error {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return fmt.Errorf("open zip archive: %w", err)
+	}
+	defer zr.Close()
+
+	for _, f := range zr.File {
+		if !f.Mode().IsRegular() || path.Base(filepath.ToSlash(f.Name)) != binName {
+			continue
+		}
+		rc, err := f.Open()
 		if err != nil {
-			return fmt.Errorf("create extracted binary: %w", err)
+			return fmt.Errorf("open zip entry %s: %w", binName, err)
 		}
-		n, copyErr := io.Copy(out, io.LimitReader(tr, maxBinaryBytes+1))
-		closeErr := out.Close()
-		if copyErr != nil {
-			return fmt.Errorf("extract binary %s: %w", binName, copyErr)
-		}
-		if n > maxBinaryBytes {
-			return fmt.Errorf("extracted binary %s exceeds %d bytes", binName, maxBinaryBytes)
+		writeErr := writeExtractedBinary(rc, binName, dstPath)
+		closeErr := rc.Close()
+		if writeErr != nil {
+			return writeErr
 		}
 		if closeErr != nil {
-			return fmt.Errorf("close extracted binary: %w", closeErr)
+			return fmt.Errorf("close zip entry %s: %w", binName, closeErr)
 		}
 		return nil
 	}
@@ -418,12 +463,35 @@ func AtomicReplaceBinary(newBinPath, targetPath string) error {
 		return fmt.Errorf("close staged binary: %w", err)
 	}
 	if err := os.Rename(tmpPath, resolved); err != nil {
+		// On Windows, a running executable cannot be overwritten directly,
+		// but it can be renamed aside to .old before moving the new binary in.
+		if runtime.GOOS == "windows" || strings.EqualFold(filepath.Ext(resolved), ".exe") {
+			if backupErr := replaceWithBackup(tmpPath, resolved); backupErr == nil {
+				cleanup = false
+				return nil
+			}
+		}
 		if os.IsPermission(err) {
 			return fmt.Errorf("permission denied replacing %s (try running with sudo): %w", resolved, err)
 		}
 		return fmt.Errorf("replace binary %s: %w", resolved, err)
 	}
 	cleanup = false
+	return nil
+}
+
+func replaceWithBackup(tmpPath, targetPath string) error {
+	backupPath := targetPath + ".old"
+	_ = os.Remove(backupPath)
+	if err := os.Rename(targetPath, backupPath); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		_ = os.Rename(backupPath, targetPath)
+		return err
+	}
+	// Best-effort cleanup; on Windows the running process still holds backupPath until exit.
+	_ = os.Remove(backupPath)
 	return nil
 }
 
@@ -517,9 +585,16 @@ func SelfUpdate(ctx context.Context, currentVersion, targetTag string, force boo
 		return UpdateResult{}, err
 	}
 
-	extractedPath := filepath.Join(tmpDir, BinaryName)
-	if err := ExtractBinaryFromTarGz(archivePath, BinaryName, extractedPath); err != nil {
-		return UpdateResult{}, err
+	binName := binaryNameForOS(d.GOOS)
+	extractedPath := filepath.Join(tmpDir, binName)
+	var extractErr error
+	if strings.HasSuffix(archiveName, ".zip") {
+		extractErr = ExtractBinaryFromZip(archivePath, binName, extractedPath)
+	} else {
+		extractErr = ExtractBinaryFromTarGz(archivePath, binName, extractedPath)
+	}
+	if extractErr != nil {
+		return UpdateResult{}, extractErr
 	}
 	if err := AtomicReplaceBinary(extractedPath, exePath); err != nil {
 		return UpdateResult{}, err

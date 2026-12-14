@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -257,7 +256,7 @@ wait
 		t.Fatal("expected context error")
 	}
 	time.Sleep(100 * time.Millisecond)
-	if err := syscall.Kill(pid, 0); err == nil {
+	if isProcessAlive(pid) {
 		// might be a zombie awaiting reaping by init; check /proc state
 		if st, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); !strings.Contains(string(st), ") Z") {
 			t.Fatalf("grandchild %d still alive", pid)

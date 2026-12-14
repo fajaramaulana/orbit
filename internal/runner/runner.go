@@ -451,7 +451,7 @@ func startProcess(bin string, o Options) (*exec.Cmd, *os.File, *os.File, error) 
 	cmd.Dir = o.Dir
 	cmd.Env = append(os.Environ(), o.Env...)
 	cmd.Stdin = nil // /dev/null: agy must never wait for input
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	setNewSession(cmd)
 
 	outR, outW, err := os.Pipe()
 	if err != nil {
@@ -629,14 +629,6 @@ func (a *runAccumulator) finish(model string, start time.Time, canceled bool, wa
 	return a.res
 }
 
-// KillGroup sends sig to the whole process group led by pgid.
-func KillGroup(pgid int, sig syscall.Signal) {
-	if pgid <= 0 {
-		return
-	}
-	_ = syscall.Kill(-pgid, sig)
-}
-
 const (
 	// MaxLineBytes bounds a single NDJSON/stderr line buffered in readLines.
 	MaxLineBytes      = 8 << 20
@@ -710,7 +702,7 @@ func ListModels(ctx context.Context, bin string) ([][2]string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "models")
 	cmd.Stdin = nil
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	setNewSession(cmd)
 	cmd.Cancel = func() error { KillGroup(cmd.Process.Pid, syscall.SIGKILL); return nil }
 	out, err := cmd.Output()
 	if cmd.Process != nil {
@@ -741,7 +733,7 @@ func UpdateCLI(ctx context.Context, bin string) (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, bin, "update")
 	cmd.Stdin = nil
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	setNewSession(cmd)
 	cmd.Cancel = func() error { KillGroup(cmd.Process.Pid, syscall.SIGKILL); return nil }
 	out, err := cmd.CombinedOutput()
 	if cmd.Process != nil {
