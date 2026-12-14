@@ -2011,3 +2011,144 @@ func TestUIMemoryCommandAndContextDisplay(t *testing.T) {
 		t.Fatalf("did not expect mem badge after /memory off:\n%s", v)
 	}
 }
+
+func TestTextareaMultilineAndSoftWrapVisibility(t *testing.T) {
+	t.Run("multi-newline Ctrl+J keeps all lines visible", func(t *testing.T) {
+		m := newTestModel(t)
+		m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+		m.mode = modePrompt
+		m.ta.Focus()
+
+		lines := []string{"alpha-1", "bravo-2", "charlie-3", "delta-4", "echo-5"}
+		for i, ln := range lines {
+			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(ln)})
+			if i < len(lines)-1 {
+				m.Update(tea.KeyMsg{Type: tea.KeyCtrlJ})
+			}
+		}
+
+		if m.ta.Height() != len(lines) {
+			t.Fatalf("ta.Height() = %d, want %d", m.ta.Height(), len(lines))
+		}
+		v := m.ta.View()
+		for _, ln := range lines {
+			if !strings.Contains(v, ln) {
+				t.Fatalf("expected %q visible in textarea view:\n%s", ln, v)
+			}
+		}
+	})
+
+	t.Run("soft-wrap expands height and shows all wrapped lines", func(t *testing.T) {
+		m := newTestModel(t)
+		m.Update(tea.WindowSizeMsg{Width: 46, Height: 30})
+		m.mode = modePrompt
+		m.ta.Focus()
+
+		// Inner width ~38; 3 distinct segments spanning >3 wrapped lines without '\n'.
+		longPrompt := "FIRSTWORD_AAA bbbbbbbbbbbbbbbbbbbb SECONDWORD_BBB cccccccccccccccccccc THIRDWORD_CCC"
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(longPrompt)})
+
+		wantLines := taVisualLines(m.ta.Value(), m.ta.Width())
+		if wantLines < 3 {
+			t.Fatalf("expected >=3 wrapped lines, got %d", wantLines)
+		}
+		if m.ta.Height() != wantLines {
+			t.Fatalf("ta.Height() = %d, want %d", m.ta.Height(), wantLines)
+		}
+		v := m.ta.View()
+		for _, tok := range []string{"FIRSTWORD_AAA", "SECONDWORD_BBB", "THIRDWORD_CCC"} {
+			if !strings.Contains(v, tok) {
+				t.Fatalf("expected wrapped token %q visible in textarea view:\n%s", tok, v)
+			}
+		}
+	})
+
+	t.Run("exceeding max height scrolls with indicator and cursor line visible", func(t *testing.T) {
+		m := newTestModel(t)
+		m.Update(tea.WindowSizeMsg{Width: 100, Height: 36})
+		m.mode = modePrompt
+		m.ta.Focus()
+
+		var lines []string
+		for i := 1; i <= 14; i++ {
+			lines = append(lines, "line-"+strings.Repeat("x", 3)+string(rune('A'+i-1)))
+		}
+		m.ta.SetValue(strings.Join(lines, "\n"))
+		m.ta.CursorEnd()
+		m.layout()
+
+		if m.ta.Height() != maxTextareaLines {
+			t.Fatalf("ta.Height() = %d, want cap %d", m.ta.Height(), maxTextareaLines)
+		}
+		if m.vps[m.tab].Height < 3 {
+			t.Fatalf("expected viewport height >= 3, got %d", m.vps[m.tab].Height)
+		}
+		view := m.View()
+		if !strings.Contains(view, "↕ 14/14") {
+			t.Fatalf("expected scroll indicator '↕ 14/14' in view:\n%s", view)
+		}
+		if !strings.Contains(m.ta.View(), lines[len(lines)-1]) {
+			t.Fatalf("expected cursor line %q visible in scrolled textarea:\n%s", lines[len(lines)-1], m.ta.View())
+		}
+	})
+}
+
+func TestTextareaCapViewportMinAndGoalWizard(t *testing.T) {
+	t.Run("short terminal caps textarea and preserves vh >= 3", func(t *testing.T) {
+		m := newTestModel(t)
+		m.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
+		m.mode = modePrompt
+		m.ta.Focus()
+
+		m.ta.SetValue("1\n2\n3\n4\n5\n6\n7\n8\n9\n10")
+		m.ta.CursorEnd()
+		m.layout()
+
+		if m.vps[m.tab].Height < 3 {
+			t.Fatalf("viewport height = %d, want >= 3", m.vps[m.tab].Height)
+		}
+		if gotH := lipgloss.Height(m.View()); gotH > m.height {
+			t.Fatalf("rendered height %d exceeds terminal height %d", gotH, m.height)
+		}
+	})
+
+	t.Run("goal wizard expands m.ta and shows scroll indicator", func(t *testing.T) {
+		m := newTestModel(t)
+		m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
+		m.openGoalWizard("")
+		m.layout()
+
+		m.ta.SetValue("Obj1\nObj2\nObj3\nObj4")
+		m.ta.CursorEnd()
+		m.layout()
+
+		if m.ta.Height() != 4 {
+			t.Fatalf("goal wizard ta.Height() = %d, want 4", m.ta.Height())
+		}
+		v := m.View()
+		for _, tok := range []string{"Obj1", "Obj2", "Obj3", "Obj4"} {
+			if !strings.Contains(v, tok) {
+				t.Fatalf("expected %q visible in goal wizard view:\n%s", tok, v)
+			}
+		}
+
+		// Exceed cap in goal wizard -> scroll indicator visible & vh >= 3.
+		var many []string
+		for i := 0; i < 12; i++ {
+			many = append(many, "GoalLine"+string(rune('A'+i)))
+		}
+		m.ta.SetValue(strings.Join(many, "\n"))
+		m.ta.CursorEnd()
+		m.layout()
+
+		if m.ta.Height() > maxTextareaLines {
+			t.Fatalf("goal wizard ta.Height() = %d exceeds %d", m.ta.Height(), maxTextareaLines)
+		}
+		if m.vps[m.tab].Height < 3 {
+			t.Fatalf("goal wizard viewport height = %d, want >= 3", m.vps[m.tab].Height)
+		}
+		if !strings.Contains(m.View(), "↕ 12/12") {
+			t.Fatalf("expected scroll indicator '↕ 12/12' in goal wizard view:\n%s", m.View())
+		}
+	})
+}

@@ -5,9 +5,11 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/fajaramaulana/orbit/internal/orchestrator"
 
+	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -43,17 +45,40 @@ func (m *Model) viewportTopY() int {
 	return m.topBarHeight() + m.planStripHeight()
 }
 
+const maxTextareaLines = 10
+
 // layout recomputes component sizes after every update.
 func (m *Model) layout() {
 	if !m.ready {
 		return
 	}
 	m.ta.SetWidth(max(10, m.width-6))
-	lines := m.ta.LineCount()
-	m.ta.SetHeight(clamp(lines, 1, 6))
-	used := m.topBarHeight() + m.inputHeight() + m.statusBarHeight() +
+	visualLines := taVisualLines(m.ta.Value(), m.ta.Width())
+
+	fixedOther := m.topBarHeight() + m.statusBarHeight() +
 		m.planStripHeight() + m.agentStripHeight() + m.hintHeight()
-	vh := max(3, m.height-used)
+	frameOverhead := 2
+	if m.textareaRendered() {
+		frameOverhead = max(2, lipgloss.Height(m.renderInput())-m.ta.Height())
+	}
+	const minViewportH = 3
+	maxH := clamp(m.height-fixedOther-minViewportH-frameOverhead, 1, maxTextareaLines)
+	targetH := clamp(visualLines, 1, maxH)
+	prevH := m.ta.Height()
+	m.ta.SetHeight(targetH)
+
+	if visualLines <= targetH {
+		if m.ta.Value() != "" && (prevH != targetH || m.taLastVisualLines != visualLines) {
+			resetTextareaScroll(&m.ta)
+		}
+	} else if m.ta.Focused() {
+		// Ensure textarea viewport scrolls to keep cursor visible after SetHeight/SetValue.
+		m.ta, _ = m.ta.Update(nil)
+	}
+	m.taLastVisualLines = visualLines
+
+	used := fixedOther + m.inputHeight()
+	vh := max(minViewportH, m.height-used)
 	for i := range m.vps {
 		if m.vps[i].Width != m.width || m.vps[i].Height != vh {
 			wasAtBottom := m.vps[i].AtBottom() || m.vps[i].TotalLineCount() <= m.vps[i].Height
@@ -546,9 +571,20 @@ func (m *Model) renderOMPEditorBox(totalW int) string {
 		topLeft += bStyle.Render(" ") + sInfo.Render(m.spin.View()+" "+lbl)
 	}
 	topLeft += bStyle.Render(" ")
+	vpScrolled := !m.vps[m.tab].AtBottom() && m.vps[m.tab].TotalLineCount() > m.vps[m.tab].Height
+	visualLines := taVisualLines(m.ta.Value(), m.ta.Width())
+	taScrolled := visualLines > m.ta.Height()
+	curVisual := taCursorVisualLine(m.ta)
+
 	topRight := bStyle.Render("─╮")
-	if !m.vps[m.tab].AtBottom() && m.vps[m.tab].TotalLineCount() > m.vps[m.tab].Height {
+	if vpScrolled {
 		topRight = sWarn.Render(" ↓ scrolled · Ctrl+End ") + bStyle.Render("─╮")
+	} else if taScrolled {
+		scrollTag := sInfo.Render(fmt.Sprintf(" ↕ %d/%d ", curVisual, visualLines))
+		if m.mode == modePrompt && totalW >= 60 {
+			scrollTag += sDim.Render("· Ctrl+J newline ")
+		}
+		topRight = scrollTag + bStyle.Render("─╮")
 	} else if m.mode == modePrompt && m.ta.Value() != "" {
 		topRight = sDim.Render(` Ctrl+J / \+Enter newline `) + bStyle.Render("─╮")
 	}
@@ -575,8 +611,11 @@ func (m *Model) renderOMPEditorBox(totalW int) string {
 	if m.snap.Busy {
 		botHint = sDim.Render("Enter queue · Alt+S steer · Ctrl+C stop · " + toolHint)
 	}
-	botLeft := bStyle.Render("╰─ ") + truncStr(botHint, max(4, totalW-12)) + bStyle.Render(" ")
 	botRight := bStyle.Render("─╯")
+	if taScrolled && vpScrolled {
+		botRight = sInfo.Render(fmt.Sprintf(" ↕ %d/%d ", curVisual, visualLines)) + bStyle.Render("─╯")
+	}
+	botLeft := bStyle.Render("╰─ ") + truncStr(botHint, max(4, totalW-8-lipgloss.Width(botRight))) + bStyle.Render(" ")
 	botFill := max(0, totalW-lipgloss.Width(botLeft)-lipgloss.Width(botRight))
 	botLine := botLeft + bStyle.Render(strings.Repeat("─", botFill)) + botRight
 
@@ -739,4 +778,114 @@ func clamp(v, lo, hi int) int {
 		return hi
 	}
 	return v
+}
+
+func (m *Model) textareaRendered() bool {
+	if m.confirmQuit || m.diffConfirmRevert != "" {
+		return false
+	}
+	switch m.mode {
+	case modeApproval, modePicker, modeCommitConfirm:
+		return false
+	case modeGoalWizard:
+		return m.goalWiz != nil && m.goalWizardWantsText()
+	default:
+		return true
+	}
+}
+
+// wrapRunesCount mirrors bubbles/textarea's word-wrap line counting for a single
+// hard line at the given inner text width.
+func wrapRunesCount(runes []rune, width int) int {
+	if width <= 0 {
+		return 1
+	}
+	lines := [][]rune{{}}
+	var word []rune
+	row := 0
+	spaces := 0
+
+	for _, r := range runes {
+		if unicode.IsSpace(r) {
+			spaces++
+		} else {
+			word = append(word, r)
+		}
+
+		if spaces > 0 {
+			if lipgloss.Width(string(lines[row]))+lipgloss.Width(string(word))+spaces > width {
+				row++
+				lines = append(lines, []rune{})
+			}
+			lines[row] = append(lines[row], word...)
+			lines[row] = append(lines[row], []rune(strings.Repeat(" ", spaces))...)
+			spaces = 0
+			word = nil
+		} else if len(word) > 0 {
+			lastCharLen := lipgloss.Width(string(word[len(word)-1]))
+			if lipgloss.Width(string(word))+lastCharLen > width {
+				if len(lines[row]) > 0 {
+					row++
+					lines = append(lines, []rune{})
+				}
+				lines[row] = append(lines[row], word...)
+				word = nil
+			}
+		}
+	}
+
+	if lipgloss.Width(string(lines[row]))+lipgloss.Width(string(word))+spaces >= width {
+		return len(lines) + 1
+	}
+	return len(lines)
+}
+
+func taVisualLines(val string, width int) int {
+	if val == "" {
+		return 1
+	}
+	hardLines := strings.Split(val, "\n")
+	total := 0
+	for _, hl := range hardLines {
+		total += wrapRunesCount([]rune(hl), width)
+	}
+	return max(1, total)
+}
+
+func taCursorVisualLine(ta textarea.Model) int {
+	val := ta.Value()
+	if val == "" {
+		return 1
+	}
+	w := ta.Width()
+	hardLines := strings.Split(val, "\n")
+	curRow := clamp(ta.Line(), 0, len(hardLines)-1)
+	line := 0
+	for i := 0; i < curRow; i++ {
+		line += wrapRunesCount([]rune(hardLines[i]), w)
+	}
+	line += ta.LineInfo().RowOffset
+	return line + 1
+}
+
+func resetTextareaScroll(ta *textarea.Model) {
+	val := ta.Value()
+	if val == "" {
+		return
+	}
+	row := ta.Line()
+	info := ta.LineInfo()
+	col := info.StartColumn + info.ColumnOffset
+	ta.SetValue(val)
+	for ta.Line() < row {
+		prevRow := ta.Line()
+		prevInfo := ta.LineInfo()
+		prevCol := prevInfo.StartColumn + prevInfo.ColumnOffset
+		ta.CursorDown()
+		curInfo := ta.LineInfo()
+		if ta.Line() == prevRow && curInfo.StartColumn+curInfo.ColumnOffset == prevCol {
+			break
+		}
+	}
+	ta.SetCursor(col)
 }
