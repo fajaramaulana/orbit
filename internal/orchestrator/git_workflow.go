@@ -19,6 +19,7 @@ var (
 	ErrNoCommitFiles        = errors.New("no files to commit")
 	ErrProtectedPathBlocked = errors.New("protected path cannot be committed")
 	ErrNoSessionSnapshot    = errors.New("no session snapshot recorded; pass --all or explicit paths")
+	ErrSecretsDetected      = errors.New("potential secrets detected in commit diff")
 )
 
 // ReviewTargetKind identifies what diff source /review analyzes.
@@ -381,22 +382,24 @@ func (e *Engine) StartReview(target ReviewTarget) error {
 
 // CommitOptions configures selective AI commit preparation.
 type CommitOptions struct {
-	All       bool     `json:"all,omitempty"`
-	AgentOnly bool     `json:"agent_only,omitempty"`
-	Paths     []string `json:"paths,omitempty"`
-	Message   string   `json:"message,omitempty"`
-	SessionID string   `json:"session_id,omitempty"`
+	All          bool     `json:"all,omitempty"`
+	AgentOnly    bool     `json:"agent_only,omitempty"`
+	AllowSecrets bool     `json:"allow_secrets,omitempty"`
+	Paths        []string `json:"paths,omitempty"`
+	Message      string   `json:"message,omitempty"`
+	SessionID    string   `json:"session_id,omitempty"`
 }
 
 // CommitPlan describes the staged selection and generated commit message
 // awaiting confirmation before ExecuteCommit.
 type CommitPlan struct {
-	Source            string   `json:"source"` // "agent", "all", "explicit"
-	Files             []string `json:"files"`
-	ExcludedProtected []string `json:"excluded_protected,omitempty"`
-	Message           string   `json:"message"`
-	DiffPreview       string   `json:"diff_preview,omitempty"`
-	RedactedCount     int      `json:"redacted_count,omitempty"`
+	Source            string          `json:"source"` // "agent", "all", "explicit"
+	Files             []string        `json:"files"`
+	ExcludedProtected []string        `json:"excluded_protected,omitempty"`
+	Message           string          `json:"message"`
+	DiffPreview       string          `json:"diff_preview,omitempty"`
+	RedactedCount     int             `json:"redacted_count,omitempty"`
+	SecretWarnings    []SecretFinding `json:"secret_warnings,omitempty"`
 }
 
 // CommitResult is returned by ExecuteCommit after `git commit` succeeds.
@@ -423,6 +426,8 @@ func ParseCommitArgs(args []string) (CommitOptions, error) {
 			opts.All = true
 		case a == "--agent-only":
 			opts.AgentOnly = true
+		case a == "--allow-secrets":
+			opts.AllowSecrets = true
 		case a == "-m" || a == "--message":
 			if i+1 >= len(args) {
 				return CommitOptions{}, fmt.Errorf("flag %s requires a value", a)
@@ -662,18 +667,31 @@ func (e *Engine) PrepareCommit(ctx context.Context, opts CommitOptions, quiet bo
 		return CommitPlan{}, ErrNoCommitFiles
 	}
 
-	var diffBuf strings.Builder
+	var (
+		diffBuf        strings.Builder
+		secretFindings []SecretFinding
+	)
 	const maxPreviewBytes = 64 * 1024
 	for _, f := range files {
-		if diffBuf.Len() >= maxPreviewBytes {
-			break
+		d := GitDiffFile(repo.Root, f)
+		if d == "" {
+			continue
 		}
-		if d := GitDiffFile(repo.Root, f); d != "" {
+		secretFindings = append(secretFindings, ScanDiffSecrets(d)...)
+		if diffBuf.Len() < maxPreviewBytes {
 			if diffBuf.Len() > 0 {
 				diffBuf.WriteByte('\n')
 			}
 			diffBuf.WriteString(d)
 		}
+	}
+	if len(secretFindings) > 0 {
+		if !opts.AllowSecrets {
+			return CommitPlan{}, fmt.Errorf("%w (%d finding(s)); pass --allow-secrets to override:\n%s",
+				ErrSecretsDetected, len(secretFindings), FormatSecretFindings(secretFindings))
+		}
+		e.info(LWarn, "⚠ Bypassing secret scan (--allow-secrets): %d potential secret(s) detected:\n%s",
+			len(secretFindings), FormatSecretFindings(secretFindings))
 	}
 	diffText := strings.TrimSpace(diffBuf.String())
 	if cfg.TokenCompress && diffText != "" {
@@ -714,6 +732,7 @@ func (e *Engine) PrepareCommit(ctx context.Context, opts CommitOptions, quiet bo
 		Message:           msg,
 		DiffPreview:       redactedDiff,
 		RedactedCount:     redactedCount,
+		SecretWarnings:    secretFindings,
 	}, nil
 }
 

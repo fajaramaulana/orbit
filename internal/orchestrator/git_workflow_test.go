@@ -379,3 +379,190 @@ func TestCommitProtectedPathsBlocked(t *testing.T) {
 		t.Fatalf("ExecuteCommit(safe) failed: %v", err)
 	}
 }
+
+func TestScanDiffSecrets(t *testing.T) {
+	antKey := "sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456"
+	awsKey := "AKIAIOSFODNN7EXAMPLE"
+	ghKey := "ghp_1234567890abcdefghijklmnopqrstuv"
+	deletedKey := "ghp_deleted99999999999999999999999999"
+
+	diff := strings.Join([]string{
+		"diff --git a/cfg.go b/cfg.go",
+		"index 1111111..2222222 100644",
+		"--- a/cfg.go",
+		"+++ b/cfg.go",
+		"@@ -10,4 +10,7 @@ package main",
+		" var ok = \"clean\"",
+		"-var oldTok = \"" + deletedKey + "\"",
+		"+var cleanLine = 42",
+		"+var ant = \"" + antKey + "\"",
+		"+var aws = \"" + awsKey + "\"",
+		"+var gh = \"" + ghKey + "\"",
+		"diff --git a/key.pem b/key.pem",
+		"new file mode 100644",
+		"--- /dev/null",
+		"+++ b/key.pem",
+		"@@ -0,0 +1,2 @@",
+		"+-----BEGIN RSA PRIVATE KEY-----",
+		"+MIIEowIBAAKCAQEA0123456789",
+	}, "\n")
+
+	findings := ScanDiffSecrets(diff)
+	if len(findings) != 4 {
+		t.Fatalf("expected 4 findings, got %d: %+v", len(findings), findings)
+	}
+
+	want := []struct {
+		file string
+		line int
+		rule string
+	}{
+		{"cfg.go", 12, "anthropic_key"},
+		{"cfg.go", 13, "aws_key"},
+		{"cfg.go", 14, "github_token"},
+		{"key.pem", 1, "private_key"},
+	}
+	for i, w := range want {
+		f := findings[i]
+		if f.File != w.file || f.Line != w.line || f.Rule != w.rule {
+			t.Errorf("finding[%d] = %+v, want file=%s line=%d rule=%s", i, f, w.file, w.line, w.rule)
+		}
+		for _, raw := range []string{antKey, awsKey, ghKey, deletedKey} {
+			if strings.Contains(f.Preview, raw) {
+				t.Errorf("finding[%d].Preview leaked raw secret %q: %q", i, raw, f.Preview)
+			}
+		}
+		if f.Preview == "" {
+			t.Errorf("finding[%d].Preview is empty", i)
+		}
+	}
+}
+
+func TestScanRepoDiffSecrets(t *testing.T) {
+	dir := initTestGitRepo(t)
+	ctx := context.Background()
+
+	gitStatus := func() string {
+		t.Helper()
+		cmd := exec.Command("git", "status", "--porcelain")
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git status failed: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+
+	// Clean repo returns 0 findings.
+	if f, err := ScanRepoDiffSecrets(ctx, dir, false); err != nil || len(f) != 0 {
+		t.Fatalf("clean working scan = (%+v, %v), want empty nil", f, err)
+	}
+	if f, err := ScanRepoDiffSecrets(ctx, dir, true); err != nil || len(f) != 0 {
+		t.Fatalf("clean staged scan = (%+v, %v), want empty nil", f, err)
+	}
+
+	// Add untracked file with secret and stage a clean file.
+	ghKey := "ghp_1234567890abcdefghijklmnopqrstuv"
+	if err := os.WriteFile(filepath.Join(dir, "leak.txt"), []byte("tok="+ghKey+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "clean.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "add", "clean.txt")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git add failed: %v\n%s", err, out)
+	}
+
+	beforeStatus := gitStatus()
+
+	// Working scan detects untracked secret; staged scan is clean.
+	workFindings, err := ScanRepoDiffSecrets(ctx, dir, false)
+	if err != nil || len(workFindings) != 1 || workFindings[0].File != "leak.txt" || workFindings[0].Rule != "github_token" {
+		t.Fatalf("working scan = (%+v, %v), want 1 finding in leak.txt", workFindings, err)
+	}
+	stagedFindings, err := ScanRepoDiffSecrets(ctx, dir, true)
+	if err != nil || len(stagedFindings) != 0 {
+		t.Fatalf("staged scan with only clean.txt staged = (%+v, %v), want 0", stagedFindings, err)
+	}
+
+	// Stage leak.txt -> staged scan now detects it.
+	cmd = exec.Command("git", "add", "leak.txt")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git add leak.txt failed: %v\n%s", err, out)
+	}
+	beforeStatus = gitStatus()
+	stagedFindings, err = ScanRepoDiffSecrets(ctx, dir, true)
+	if err != nil || len(stagedFindings) != 1 || stagedFindings[0].File != "leak.txt" {
+		t.Fatalf("staged scan after staging leak.txt = (%+v, %v), want 1 finding", stagedFindings, err)
+	}
+	if afterStatus := gitStatus(); afterStatus != beforeStatus {
+		t.Fatalf("ScanRepoDiffSecrets mutated repo status:\nbefore:\n%s\nafter:\n%s", beforeStatus, afterStatus)
+	}
+}
+
+func TestPrepareCommitSecretGuardAndOverride(t *testing.T) {
+	t.Setenv("ORBIT_HOME", t.TempDir())
+	t.Setenv("ORBIT_NO_GLOBAL_RULES", "1")
+
+	dir := initTestGitRepo(t)
+	ghKey := "ghp_1234567890abcdefghijklmnopqrstuv"
+	if err := os.WriteFile(filepath.Join(dir, "config.go"), []byte("package main\nconst k = \""+ghKey+"\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	opts, err := ParseCommitArgs([]string{"--all", "--allow-secrets", "-m", "chore: test"})
+	if err != nil {
+		t.Fatalf("ParseCommitArgs failed: %v", err)
+	}
+	if !opts.All || !opts.AllowSecrets || opts.Message != "chore: test" {
+		t.Fatalf("unexpected ParseCommitArgs result: %+v", opts)
+	}
+
+	cfg := DefaultConfig()
+	cfg.AgyBin = "/usr/bin/true"
+	eng := New(dir, cfg)
+	t.Cleanup(eng.Shutdown)
+
+	ctx := context.Background()
+
+	// Without AllowSecrets: PrepareCommit aborts with ErrSecretsDetected.
+	blockedOpts := opts
+	blockedOpts.AllowSecrets = false
+	if _, err := eng.PrepareCommit(ctx, blockedOpts, true); !errors.Is(err, ErrSecretsDetected) {
+		t.Fatalf("PrepareCommit without AllowSecrets = %v, want ErrSecretsDetected", err)
+	} else if !strings.Contains(err.Error(), "config.go:2") || !strings.Contains(err.Error(), "github_token") || strings.Contains(err.Error(), ghKey) {
+		t.Fatalf("unexpected ErrSecretsDetected message: %v", err)
+	}
+
+	// With AllowSecrets: succeeds, emits LWarn InfoMsg, populates SecretWarnings, and commits cleanly.
+	plan, err := eng.PrepareCommit(ctx, opts, true)
+	if err != nil {
+		t.Fatalf("PrepareCommit with AllowSecrets failed: %v", err)
+	}
+	if len(plan.SecretWarnings) != 1 || plan.SecretWarnings[0].File != "config.go" {
+		t.Fatalf("expected 1 SecretWarning for config.go, got %+v", plan.SecretWarnings)
+	}
+
+	var warnSeen bool
+	for {
+		select {
+		case msg := <-eng.Events():
+			if im, ok := msg.(InfoMsg); ok && im.Level == LWarn && strings.Contains(im.Text, "--allow-secrets") {
+				warnSeen = true
+			}
+		default:
+			goto drained
+		}
+	}
+drained:
+	if !warnSeen {
+		t.Fatal("expected LWarn InfoMsg when bypassing secret scan with --allow-secrets")
+	}
+
+	if _, err := eng.ExecuteCommit(plan); err != nil {
+		t.Fatalf("ExecuteCommit failed: %v", err)
+	}
+}

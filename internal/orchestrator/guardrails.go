@@ -1,9 +1,13 @@
 package orchestrator
 
 import (
+	"context"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -265,9 +269,11 @@ var (
 	bearerSecretRe = regexp.MustCompile(`(?i)\b(Bearer[ \t]+)([A-Za-z0-9._~+/=-]{16,})`)
 	assignSecretRe = regexp.MustCompile(`(?i)\b([A-Z0-9_]*(?:SECRET(?:_ACCESS)?_KEY|SECRET|TOKEN|PASSWORD|API_KEY))\b(["']?[ \t]*(?::=|=|:)[ \t]*)(?:"([^"\s]{8,})"|'([^'\s]{8,})'|([^\s"'` + "`" + `,;{}()\[\]]{8,}))`)
 
-	goSelectorRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$`)
-	camelIdentRe  = regexp.MustCompile(`^[a-z]+[A-Z][A-Za-z]*$`)
-	pascalIdentRe = regexp.MustCompile(`^[A-Z][a-z]+[A-Z][A-Za-z]*$`)
+	goSelectorRe       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$`)
+	camelIdentRe       = regexp.MustCompile(`^[a-z]+[A-Z][A-Za-z]*$`)
+	pascalIdentRe      = regexp.MustCompile(`^[A-Z][a-z]+[A-Z][A-Za-z]*$`)
+	diffHunkNewStartRe = regexp.MustCompile(`^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@`)
+	privateKeyHeaderRe = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
 )
 
 // RedactSecrets masks high-confidence credentials in s with [REDACTED:<type>]
@@ -395,4 +401,192 @@ func isLikelySecretValue(val string, quoted bool, nextByte byte) bool {
 		}
 	}
 	return true
+}
+
+// SecretFinding describes a potential leaked secret detected in a git diff.
+type SecretFinding struct {
+	File    string `json:"file"`
+	Line    int    `json:"line"`
+	Rule    string `json:"rule"`
+	Preview string `json:"preview"`
+}
+
+// ScanDiffSecrets scans added (`+`) lines in a unified git diff for patterns
+// matching secretPatterns (plus multi-line PEM private key headers), returning
+// findings with file path, new-file line number, rule kind, and a redacted preview.
+func ScanDiffSecrets(diff string) []SecretFinding {
+	if strings.TrimSpace(diff) == "" {
+		return nil
+	}
+	var findings []SecretFinding
+	var curFile string
+	curLine := 0
+
+	lines := strings.Split(strings.ReplaceAll(diff, "\r\n", "\n"), "\n")
+	for _, ln := range lines {
+		switch {
+		case strings.HasPrefix(ln, "diff --git "):
+			curLine = 0
+		case strings.HasPrefix(ln, "+++ "):
+			p := strings.TrimPrefix(ln, "+++ ")
+			if idx := strings.IndexByte(p, '\t'); idx >= 0 {
+				p = p[:idx]
+			}
+			p = strings.TrimSpace(p)
+			if p == "/dev/null" {
+				curFile = ""
+				curLine = 0
+			} else {
+				curFile = strings.TrimPrefix(p, "b/")
+				curLine = 1
+			}
+		case strings.HasPrefix(ln, "@@ "):
+			if m := diffHunkNewStartRe.FindStringSubmatch(ln); len(m) == 2 {
+				if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
+					curLine = n
+				}
+			}
+		case strings.HasPrefix(ln, "--- "), strings.HasPrefix(ln, "-"), strings.HasPrefix(ln, `\ `):
+			// Deleted lines, file headers, and "\ No newline" markers are not scanned.
+		case strings.HasPrefix(ln, " "):
+			curLine++
+		case strings.HasPrefix(ln, "+"):
+			added := ln[1:]
+			work := added
+			var preview string
+			for _, sp := range secretPatterns {
+				re := sp.re
+				matches := re.FindAllStringIndex(work, -1)
+				if len(matches) == 0 && sp.kind == "private_key" {
+					re = privateKeyHeaderRe
+					matches = re.FindAllStringIndex(work, -1)
+				}
+				if len(matches) == 0 {
+					continue
+				}
+				if preview == "" {
+					preview = formatSecretPreview(added)
+				}
+				tag := "[REDACTED:" + sp.kind + "]"
+				var b strings.Builder
+				b.Grow(len(work))
+				last := 0
+				for _, m := range matches {
+					findings = append(findings, SecretFinding{
+						File:    curFile,
+						Line:    curLine,
+						Rule:    sp.kind,
+						Preview: preview,
+					})
+					b.WriteString(work[last:m[0]])
+					b.WriteString(tag)
+					last = m[1]
+				}
+				b.WriteString(work[last:])
+				work = b.String()
+			}
+			curLine++
+		}
+	}
+	return findings
+}
+
+func formatSecretPreview(line string) string {
+	s := strings.TrimSpace(line)
+	s, _ = RedactSecrets(s)
+	s = privateKeyHeaderRe.ReplaceAllString(s, "[REDACTED:private_key]")
+	runes := []rune(s)
+	if len(runes) > 80 {
+		return string(runes[:79]) + "…"
+	}
+	return s
+}
+
+// FormatSecretFindings renders secret findings as a concise bulleted list.
+func FormatSecretFindings(findings []SecretFinding) string {
+	if len(findings) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, f := range findings {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		file := f.File
+		if file == "" {
+			file = "(diff)"
+		}
+		if f.Line > 0 {
+			fmt.Fprintf(&b, "- %s:%d [%s] %s", file, f.Line, f.Rule, f.Preview)
+		} else {
+			fmt.Fprintf(&b, "- %s [%s] %s", file, f.Rule, f.Preview)
+		}
+	}
+	return b.String()
+}
+
+// ScanRepoDiffSecrets runs a read-only secret scan against the repository's
+// staged diff (when staged is true) or working tree + untracked files.
+func ScanRepoDiffSecrets(ctx context.Context, dir string, staged bool) ([]SecretFinding, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	runGit := func(workDir string, args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = workDir
+		cmd.Stdin = nil
+		cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+		out, err := cmd.Output()
+		return string(out), err
+	}
+
+	topRaw, err := runGit(dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return nil, fmt.Errorf("not a git repository: %w", err)
+	}
+	root := strings.TrimSpace(topRaw)
+	if root == "" {
+		root = dir
+	}
+
+	if staged {
+		out, err := runGit(root, "-c", "color.ui=never", "diff", "--cached", "--no-ext-diff")
+		if err != nil {
+			return nil, fmt.Errorf("git diff --cached: %w", err)
+		}
+		return ScanDiffSecrets(out), nil
+	}
+
+	var combined strings.Builder
+	out, err := runGit(root, "-c", "color.ui=never", "diff", "HEAD", "--no-ext-diff")
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		// Fallback for unborn HEAD (repo with no commits yet).
+		if cached, cErr := runGit(root, "-c", "color.ui=never", "diff", "--cached", "--no-ext-diff"); cErr == nil && cached != "" {
+			combined.WriteString(cached)
+		}
+		if unstaged, uErr := runGit(root, "-c", "color.ui=never", "diff", "--no-ext-diff"); uErr == nil && unstaged != "" {
+			if combined.Len() > 0 {
+				combined.WriteByte('\n')
+			}
+			combined.WriteString(unstaged)
+		}
+	} else {
+		combined.WriteString(out)
+	}
+
+	for _, u := range Untracked(root) {
+		if d := GitDiffFile(root, u); d != "" {
+			if combined.Len() > 0 {
+				combined.WriteByte('\n')
+			}
+			combined.WriteString(d)
+		}
+	}
+	return ScanDiffSecrets(combined.String()), nil
 }
