@@ -91,37 +91,72 @@ flowchart LR
 
 ### Install
 
-**Option A — One-Line Installer (Linux & macOS, No Go Required)**
+#### Ubuntu / Linux (No Go Required)
+
+**One-line installer** (downloads the latest prebuilt binary from GitHub Releases, verifies SHA-256 `checksums.txt`, and installs to `~/.local/bin/orbit`; override with `ORBIT_INSTALL_DIR=/usr/local/bin` or `ORBIT_VERSION=v0.9.2`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/fajaramaulana/orbit/main/install.sh | sh
 ```
 
-*(Downloads the latest prebuilt binary from GitHub Releases, verifies SHA-256 `checksums.txt`, and installs to `~/.local/bin/orbit`. Override destination with `ORBIT_INSTALL_DIR=/usr/local/bin` or pin a version with `ORBIT_VERSION=v0.8.2`.)*
+If `~/.local/bin` is not in your `PATH`:
 
-**Option B — Native Linux Package (`.deb` / `.rpm`, No Go Required)**
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+source ~/.bashrc
+```
 
-Download the package from [GitHub Releases](https://github.com/fajaramaulana/orbit/releases) and install with your system package manager:
+**Or install via native package (`.deb` / `.rpm` / `.apk`)** from [GitHub Releases](https://github.com/fajaramaulana/orbit/releases) (replace `0.9.2` with the latest version and `amd64` with `arm64` on ARM64):
 
 ```bash
 # Ubuntu / Debian / Pop!_OS
-curl -fsSLO https://github.com/fajaramaulana/orbit/releases/download/v0.8.2/orbit_0.8.2_linux_amd64.deb
-sudo apt install ./orbit_0.8.2_linux_amd64.deb
+curl -fsSLO https://github.com/fajaramaulana/orbit/releases/download/v0.9.2/orbit_0.9.2_linux_amd64.deb
+sudo apt install ./orbit_0.9.2_linux_amd64.deb
 
 # Fedora / RHEL
-curl -fsSLO https://github.com/fajaramaulana/orbit/releases/download/v0.8.2/orbit_0.8.2_linux_amd64.rpm
-sudo dnf install ./orbit_0.8.2_linux_amd64.rpm
+curl -fsSLO https://github.com/fajaramaulana/orbit/releases/download/v0.9.2/orbit_0.9.2_linux_amd64.rpm
+sudo dnf install ./orbit_0.9.2_linux_amd64.rpm
 ```
 
-**Option C — Go Install (Go 1.24+)**
+#### macOS / Apple (Apple Silicon & Intel, No Go Required)
+
+**One-line installer** (auto-detects `darwin` `arm64` / `amd64`, verifies SHA-256 `checksums.txt`, and installs to `~/.local/bin/orbit`):
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/fajaramaulana/orbit/main/install.sh | sh
+```
+
+If `~/.local/bin` is not in your `PATH`, add it to `~/.zshrc`:
+
+```bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+source ~/.zshrc
+```
+
+*(Alternatively, download `orbit_<version>_darwin_arm64.tar.gz` for Apple Silicon or `orbit_<version>_darwin_amd64.tar.gz` for Intel from [GitHub Releases](https://github.com/fajaramaulana/orbit/releases), extract it, and move `orbit` into `/usr/local/bin` or `~/.local/bin`.)*
+
+#### Windows
+
+Prebuilt release binaries target Linux and macOS. On Windows, choose one of the following:
+
+- **WSL2 (Recommended):** Install [WSL2](https://learn.microsoft.com/windows/wsl/install) with Ubuntu, ensure `agy` is available inside WSL2, and run the **Ubuntu / Linux** one-line installer above.
+- **Native PowerShell (Go 1.24+ Required):** Install [Go 1.24+](https://go.dev/dl/) and run in **Windows Terminal** (PowerShell):
+
+  ```powershell
+  go install github.com/fajaramaulana/orbit/cmd/orbit@latest
+  ```
+
+  Ensure `%USERPROFILE%\go\bin` (from `go env GOPATH`) is in your `PATH` and `agy` is accessible from PowerShell.
+
+#### Go Install & Build From Source (Go 1.24+)
+
+```bash
+# Install directly with Go
 go install github.com/fajaramaulana/orbit/cmd/orbit@latest
 ```
 
-**Option D — Build From Source**
-
 ```bash
+# Or build from source (Linux / macOS)
 git clone https://github.com/fajaramaulana/orbit.git
 cd orbit
 make install
