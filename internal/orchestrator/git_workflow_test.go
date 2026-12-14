@@ -486,6 +486,9 @@ func TestScanRepoDiffSecrets(t *testing.T) {
 	if err != nil || len(stagedFindings) != 0 {
 		t.Fatalf("staged scan with only clean.txt staged = (%+v, %v), want 0", stagedFindings, err)
 	}
+	if afterStatus := gitStatus(); afterStatus != beforeStatus {
+		t.Fatalf("ScanRepoDiffSecrets mutated repo status:\nbefore:\n%s\nafter:\n%s", beforeStatus, afterStatus)
+	}
 
 	// Stage leak.txt -> staged scan now detects it.
 	cmd = exec.Command("git", "add", "leak.txt")

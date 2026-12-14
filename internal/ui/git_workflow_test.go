@@ -207,6 +207,9 @@ func TestScanSlashCommandAndPopup(t *testing.T) {
 	if !strings.Contains(last, "Secret scan clean (staged diff)") {
 		t.Fatalf("expected clean staged scan, got %q", last)
 	}
+	if afterStatus := gitStatus(); afterStatus != beforeStatus {
+		t.Fatalf("/scan mutated git repo:\nbefore:\n%s\nafter:\n%s", beforeStatus, afterStatus)
+	}
 
 	// 4. Stage secret file: /scan staged reports finding without raw secret
 	cmd := exec.Command("git", "add", "leak.go")
