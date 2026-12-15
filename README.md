@@ -1,12 +1,12 @@
 # ◎ orbit
 
-**Interactive Go TUI & 5-phase autonomous engineering loop wrapping the official Antigravity CLI (`agy`) — with zero repo clutter.**
+**Interactive Go TUI & 5-phase autonomous engineering loop wrapping official agent CLIs (`agy`, `claude`, `codex`, `gemini`) — with zero repo clutter.**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/fajaramaulana/orbit/ci.yml?branch=main&label=CI)](.github/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/fajaramaulana/orbit?sort=semver)](https://github.com/fajaramaulana/orbit/releases)
 [![Go Version](https://img.shields.io/github/go-mod/go-version/fajaramaulana/orbit)](go.mod)
 [![License: MIT](https://img.shields.io/github/license/fajaramaulana/orbit)](LICENSE)
-![Clean-ToS](https://img.shields.io/badge/Clean--ToS-100%25%20agy%20CLI-2ea44f)
+![Clean-ToS](https://img.shields.io/badge/Clean--ToS-Official%20Agent%20CLIs-2ea44f)
 
 [Why orbit?](#why-orbit) · [How It Works](#how-it-works) · [Quick Start](#60-second-quick-start) · [Core Features](#core-features) · [Workflow Recipes](#workflow-recipes) · [Reference](#reference)
 
@@ -16,7 +16,7 @@
 
 | Pillar | What `orbit` Guarantees |
 |---|---|
-| **100% Official CLI Wrapper (Clean-ToS)** | Every AI turn and MCP call runs strictly through `agy --output-format stream-json` and `agy mcp`. CI enforces zero `net/http`, OAuth, or private Google API imports. |
+| **100% Official CLI Wrapper (Clean-ToS)** | Every AI turn runs strictly through official installed agent CLIs (`agy`, `claude`, `codex`, `gemini`) via `exec.LookPath` and each provider's own auth. Never extracts or reuses OAuth tokens across providers; CI enforces zero `net/http` or private API imports. |
 | **Zero Repo Clutter** | Never creates `.orbit/` or config files inside your repositories. Prompts are embedded (`//go:embed`); config lives in `~/.config/orbit/`, sessions and telemetry live in `~/.local/share/orbit/`. |
 | **Never Auto-Commits or Auto-Pushes** | Git history stays under your control. Non-destructive pre-iteration git snapshots let you `/rewind` an iteration or selectively `/revert` a single file at any time. |
 | **5-Phase Disciplined Loop** | Separates read-only discovery, planning, and independent review from code edits and zero-AI-quota local verification — with safety guardrails, watchdog escalation, and lifecycle hooks. |
@@ -84,7 +84,7 @@ flowchart LR
 
 ### Prerequisites
 
-- **Antigravity CLI (`agy`)** installed and signed in (`agy --help` and `agy models` must succeed in your shell)
+- **At least one supported official agent CLI** installed and signed in: **Antigravity (`agy`)**, **Claude Code (`claude`)**, **OpenAI Codex (`codex`)**, or **Gemini CLI (`gemini`)**. When `provider` is unset, `orbit` auto-detects the first available binary in `$PATH` (`agy → claude → codex → gemini`), or you can select one explicitly with `--provider`, `ORBIT_PROVIDER`, or `/provider`.
 - **Modern Terminal (Recommended for Copy/Paste)** — use a terminal with OSC 52 & bracketed-paste support (e.g., **Ghostty**, **Kitty**, **WezTerm**, **Alacritty**, **iTerm2**, **Windows Terminal**, **foot**, or **VS Code** integrated terminal) so mouse drag-select, `/copy`, `Alt+C`, and `Ctrl+V` work seamlessly (especially over SSH). On Linux, install `wl-clipboard` (Wayland) or `xclip`/`xsel` (X11) for local clipboard & image paste; in `tmux`, enable `set -g set-clipboard on` (and `allow-passthrough on` for tmux 3.3+). If your terminal ignores OSC 52 (e.g., macOS Terminal.app), press `Alt+M` or hold `Shift+drag` for native selection.
 - **Git** (recommended for `/diff`, `/rewind`, `/revert`, Post-Turn Git Guard, monorepo change detection, and `/worktree`; outside a git repository, `orbit` runs gracefully with git-dependent features skipped)
 - *(No Go toolchain required for prebuilt binaries, `install.sh`, or `.deb`/`.rpm` packages — Go 1.24+ is only needed if building from source.)*
@@ -139,14 +139,14 @@ source ~/.zshrc
 
 Prebuilt release binaries target Linux and macOS. On Windows, choose one of the following:
 
-- **WSL2 (Recommended):** Install [WSL2](https://learn.microsoft.com/windows/wsl/install) with Ubuntu, ensure `agy` is available inside WSL2, and run the **Ubuntu / Linux** one-line installer above.
+- **WSL2 (Recommended):** Install [WSL2](https://learn.microsoft.com/windows/wsl/install) with Ubuntu, ensure at least one supported CLI (`agy`, `claude`, `codex`, or `gemini`) is available inside WSL2, and run the **Ubuntu / Linux** one-line installer above.
 - **Native PowerShell (Go 1.24+ Required):** Install [Go 1.24+](https://go.dev/dl/) and run in **Windows Terminal** (PowerShell):
 
   ```powershell
   go install github.com/fajaramaulana/orbit/cmd/orbit@latest
   ```
 
-  Ensure `%USERPROFILE%\go\bin` (from `go env GOPATH`) is in your `PATH` and `agy` is accessible from PowerShell.
+  Ensure `%USERPROFILE%\go\bin` (from `go env GOPATH`) is in your `PATH` and your chosen agent CLI (`agy`, `claude`, `codex`, or `gemini`) is accessible from PowerShell.
 
 #### Go Install & Build From Source (Go 1.24+)
 
@@ -184,7 +184,8 @@ orbit
 | **Safety Guardrails** | Global and per-repo `protected_paths` (glob + `**`) and `blocked_commands` injected into prompts, checked against `PLAN.md` (blocking auto-approve on violation), and enforced by the Post-Turn Git Guard. |
 | **Lifecycle Hooks** | Shell hooks on `pre_verify`, `post_code`, `on_done`, and `on_fail` (2-minute timeout, `ORBIT_*` env vars). Non-zero `pre_verify` fails verification with the hook output. |
 | **Headless CI Runner (`orbit run`)** | Non-interactive `direct` / `ask` / `loop` modes, non-TTY stdin pipes (up to `512 KiB`), `--output json` (progress on stderr, single JSON object on stdout), and deterministic exit codes `0`–`3`. |
-| **Environment Diagnostics (`orbit doctor`)** | 10-check preflight covering `config.toml`, `agy` binary & auth, configured model chains, `git`, `$EDITOR`, clipboard/notify tools, git repo status, verifier, and local rules (`--json`, exit `1` on `[FAIL]`). |
+| **Pluggable Agent Providers** | Auto-detects `agy`, `claude`, `codex`, or `gemini` from `$PATH` (or select via `--provider` / `/provider`). Adapts model defaults, `/effort`, permission modes, `/mcp`, and session resume gracefully to each provider's `Capabilities()`. |
+| **Environment Diagnostics (`orbit doctor`)** | 10-check preflight covering `config.toml`, `provider_binary` & `provider_auth`, configured model chains, `git`, `$EDITOR`, clipboard/notify tools, git repo status, verifier, and local rules (`--json`, exit `1` on `[FAIL]`). |
 | **Monorepo Verifier (0 AI Quota)** | Auto-detects Go, Rust, Laravel, PHP, Node (`npm`/`pnpm`/`yarn`/`bun`), Python, and `Makefile`. In multi-module repos (`go.mod`, `package.json`, `composer.json`, `pyproject.toml`), verifies only modules touched in `git diff`. |
 | **Live Subagents & Fan-Out** | Spawn dedicated `research`, `review`, or `coder` subagents (`/subagent`) or concurrent read-only workers (`/parallel t1 ;; t2`) with a live status strip above the editor (`/agents`). |
 | **Token Optimization & Telemetry** | RTK-style CLI output compressor (`/compress` / `/rtk`), Caveman output mode (`/caveman`), reasoning effort (`/effort`), per-role/model telemetry (`/stats`, `orbit stats`), and cross-repo browser (`orbit sessions`). |
@@ -292,7 +293,7 @@ Pair monorepo verification with the token optimization stack:
 ```text
 /caveman full       # ~60% fewer prose output tokens (code, diffs & paths stay verbatim)
 /compress on        # alias /rtk — strips ANSI, collapses passing test noise & dedups lines
-/effort medium      # sets agy --effort for balanced reasoning latency
+/effort medium      # sets reasoning effort (when supported by active provider)
 /stats              # inspect per-role/model token breakdown + estimated RTK & Caveman savings
 ```
 
@@ -355,6 +356,7 @@ orbit [flags] [initial task prompt]
 | Flag | Default | Description |
 |---|---|---|
 | `-dir <path>` | current dir | Working directory |
+| `-provider <name>` | auto-detect | Agent CLI provider (`agy` \| `claude` \| `codex` \| `gemini`) |
 | `-model-heavy <id>` (`-heavy`) | config | Override heavy model ID |
 | `-model-fast <id>` (`-fast`) | config | Override fast model ID |
 | `-max-iter <n>` | `5` (config) | Override max loop iterations |
@@ -373,23 +375,24 @@ cat context.txt | orbit run [flags] [prompt]
 | Flag | Default | Description |
 |---|---|---|
 | `-dir <path>` | current dir | Working directory |
+| `-provider <name>` | auto-detect | Agent CLI provider (`agy` \| `claude` \| `codex` \| `gemini`) |
 | `-mode <mode>` | `direct` | Execution mode: `direct` \| `ask` \| `loop` |
 | `-output <fmt>` | `text` | Output format: `text` \| `json` |
 | `-model-heavy <id>` (`-heavy`) | config | Override heavy model ID |
 | `-model-fast <id>` (`-fast`) | config | Override fast model ID |
 | `-max-iter <n>` | config | Override `max_iter` |
 | `-caveman <level>` | config | Override Caveman level (`off` \| `lite` \| `full` \| `ultra`) |
-| `-effort <level>` | config | Override `agy --effort` (`auto` \| `low` \| `medium` \| `high` \| `xhigh` \| `max`) |
+| `-effort <level>` | config | Override reasoning effort (`auto` \| `low` \| `medium` \| `high` \| `xhigh` \| `max`, when supported) |
 | `-verify <cmd>` | auto | Custom verification command (or `skip`) |
 | `-auto-approve` | `true` | Auto-approve `PLAN.md` in headless `loop` mode |
 
 ### `orbit doctor` — Environment & Config Diagnostics
 
 ```text
-orbit doctor [--json] [-dir <path>]
+orbit doctor [--json] [-dir <path>] [-provider <name>]
 ```
 
-Runs 10 checks (`config`, `agy_binary`, `agy_auth`, `models`, `git`, `editor`, `optional_utils`, `git_repo`, `verifier`, `local_rules`). Exits `0` when zero `[FAIL]` checks occur, `1` otherwise.
+Runs 10 checks (`config`, `provider_binary`, `provider_auth`, `models`, `git`, `editor`, `optional_utils`, `git_repo`, `verifier`, `local_rules`). Exits `0` when zero `[FAIL]` checks occur, `1` otherwise.
 
 ### `orbit stats` — Token & Cost Telemetry
 
@@ -416,24 +419,26 @@ Scans `~/.local/share/orbit/sessions/*/*` across all repositories, filters by re
 
 | Key | Default | Description |
 |---|---|---|
-| `agy_bin` | `""` | Custom path to `agy` binary (empty = auto-detect via `ORBIT_AGY_BIN` / `$PATH`) |
+| `provider` | `""` | Active agent CLI provider (`agy` \| `claude` \| `codex` \| `gemini`; empty = auto-detect from `$PATH`) |
+| `provider_bin` | `""` | Custom path to the active provider binary (empty = auto-detect via `ORBIT_PROVIDER_BIN` / `$PATH`) |
+| `agy_bin` | `""` | Legacy/agy-specific binary path override (fallback when `provider_bin` is unset) |
 | `heavy_model` | `"gemini-4-neon-high"` | Primary heavy model for interviewer, planner, reviewer, and escalated coder |
 | `fast_model` | `"gemini-3.8-flash-medium"` | Primary fast model for routine coder iterations and `/quick` |
 | `heavy_chain` | `["gemini-4-neon-high", "claude-opus-5-5-high", "gemini-4-argon-high"]` | Fallback chain for heavy roles |
 | `fast_chain` | `["gemini-3.8-flash-medium", "gemini-3.8-flash-high", "gemini-4-carbon-medium"]` | Fallback chain for fast roles |
 | `max_iter` | `5` | Maximum autonomous `CODE → VERIFY → REVIEW` iterations per run |
 | `iter_delay_sec` | `5` | Pause (seconds) between consecutive loop iterations |
-| `print_timeout` | `"20m"` | Per-turn timeout duration for `agy` |
-| `coder_mode` | `"accept-edits"` | `agy` permission mode for coder turns |
-| `readonly_mode` | `""` | Optional `agy` mode override for read-only turns |
+| `print_timeout` | `"20m"` | Per-turn timeout duration for the active agent CLI |
+| `coder_mode` | `"accept-edits"` | Permission mode for coder turns (when supported by provider) |
+| `readonly_mode` | `""` | Optional permission mode override for read-only turns |
 | `reset_every` | `3` | Start a fresh coder conversation every N iterations |
-| `skip_permissions` | `true` | Pass skip-permissions flag to `agy` |
+| `skip_permissions` | `true` | Pass skip-permissions flag to the active agent CLI |
 | `notifications` | `true` | Desktop / terminal notifications (OSC 9, BEL, `notify-send`, `osascript`) |
 | `context_window` | `200000` | Token budget used for the context meter and auto-compact threshold |
 | `auto_compact_pct` | `85` | Context percentage that triggers automatic `COMPACT.md` handoff |
 | `caveman` | `"full"` | Output compression level: `off` \| `lite` \| `full` \| `ultra` |
 | `token_compress` | `true` | Enable RTK-style CLI output compression before entering AI context |
-| `effort` | `""` | `agy --effort` level (`""`/auto, `low`, `medium`, `high`, `xhigh`, `max`) |
+| `effort` | `""` | Reasoning effort level (`""`/auto, `low`, `medium`, `high`, `xhigh`, `max`; omitted if unsupported by provider) |
 | `protected_paths` | `[".env", ".env.*", "secrets/**"]` | Glob patterns protected from coder edits (auto-reverted by Git Guard) |
 | `blocked_commands` | `["rm -rf /", "DROP TABLE", "terraform apply", "kubectl delete"]` | Shell commands forbidden in prompts and flagged in `PLAN.md` |
 | `[hooks]` | `{}` | Global shell hooks: `pre_verify`, `post_code`, `on_done`, `on_fail` |
@@ -448,7 +453,9 @@ Scans `~/.local/share/orbit/sessions/*/*` across all repositories, filters by re
 | `ORBIT_HOME` | Override base directory for both data (`DataDir`) and `config.toml` (when `ORBIT_CONFIG` is unset) |
 | `XDG_CONFIG_HOME` | XDG base for `orbit/config.toml` (default `~/.config/orbit/config.toml`) |
 | `XDG_DATA_HOME` | XDG base for `orbit/` data directory (default `~/.local/share/orbit`) |
-| `ORBIT_AGY_BIN` | Override `agy` binary path |
+| `ORBIT_PROVIDER` | Override active agent CLI provider (`agy` \| `claude` \| `codex` \| `gemini`) |
+| `ORBIT_PROVIDER_BIN` | Override active provider binary path |
+| `ORBIT_AGY_BIN` | Override `agy` binary path (legacy/agy-specific) |
 | `ORBIT_HEAVY` | Override `heavy_model` |
 | `ORBIT_FAST` | Override `fast_model` |
 | `ORBIT_MAX_ITER` | Override `max_iter` (positive integer) |
@@ -477,7 +484,7 @@ Scans `~/.local/share/orbit/sessions/*/*` across all repositories, filters by re
 | **Session** | `/revert <path>` | — | Revert a single changed file to snapshot/`HEAD` (picker if no arg, fuzzy popup while typing) |
 | **Session** | `/rename <name>` | — | Assign a friendly name to the active session |
 | **Session** | `/export [path.md]` | — | Export session summary to Markdown |
-| **Session** | `/quit` | `/exit`, `/q` | Exit cleanly (stops active `agy` process group) |
+| **Session** | `/quit` | `/exit`, `/q` | Exit cleanly (stops active agent process group) |
 | **Execution** | `/guided-goal [obj]` | `/gg` | 5-step Guided Goal wizard (`GOAL.md`, DoD, scope, verifier, budget, auto-approve) |
 | **Execution** | `/goal [obj\|status\|edit]` | — | View/edit active `GOAL.md` contract or launch a quick Guided Goal |
 | **Execution** | `/done` | — | Finish `DISCOVERY` phase and generate `SPEC.md` + `PLAN.md` |
@@ -487,7 +494,8 @@ Scans `~/.local/share/orbit/sessions/*/*` across all repositories, filters by re
 | **Execution** | `/subagent [role] [--model m] <task>` | `/sa` | Run a dedicated subagent (`research` \| `review` \| `coder`) with live telemetry |
 | **Execution** | `/parallel <t1> ;; <t2>` | `/par` | Fan out multiple concurrent read-only subagents |
 | **Execution** | `/agents` | — | Show active and recent agents/subagents with models, tools, and tokens |
-| **Execution** | `/model [heavy] [fast]` | `/models` | Switch heavy/fast model pair (or open `agy models` picker) |
+| **Execution** | `/provider [name]` | — | Switch active agent CLI provider (`agy` \| `claude` \| `codex` \| `gemini`, or open picker) |
+| **Execution** | `/model [heavy] [fast]` | `/models` | Switch heavy/fast model pair (or open provider model picker) |
 | **Context** | `/context` | — | Token breakdown, active model, pinned files, conventions, and artifact sizes |
 | **Context** | `/compact [focus]` | — | Compact context manually with a structured handoff (`COMPACT.md`) |
 | **Context** | `/pin [file]` | — | Pin a file so it is always included in turns and subagents |
@@ -500,9 +508,9 @@ Scans `~/.local/share/orbit/sessions/*/*` across all repositories, filters by re
 | **Context** | `/verify` | — | Run local formatter, linter, and unit tests on demand |
 | **Optimization** | `/caveman [off\|lite\|full\|ultra]` | — | Set or cycle Caveman terse output mode (persisted to `config.toml`) |
 | **Optimization** | `/compress [on\|off]` | `/rtk` | Toggle RTK-style CLI output compression before entering AI context |
-| **Optimization** | `/effort [auto\|low\|medium\|high\|xhigh\|max]` | — | Set reasoning effort (`agy --effort`; auto-omitted for models with built-in effort suffix) |
+| **Optimization** | `/effort [auto\|low\|medium\|high\|xhigh\|max]` | — | Set reasoning effort (when supported by active provider; auto-omitted for models with built-in effort suffix) |
 | **Optimization** | `/economy [on\|off]` | — | Toggle economy mode (fast model for interview, ask, iter-1, and small verified diffs) |
-| **Extensions** | `/mcp [list\|add\|remove\|enable\|disable]` | — | Manage MCP servers via `agy mcp` |
+| **Extensions** | `/mcp [list\|add\|remove\|enable\|disable]` | — | Manage MCP servers (when supported by active provider) |
 | **Extensions** | `/telegram [status\|test\|pair]` | — | Inspect Telegram bridge, send test ping, or generate one-time `/pair` code |
 | **Extensions** | `/remember [rule\|edit\|clear]` | `/rule` | Manage persistent per-repo correction rules (stored outside repo) |
 | **Extensions** | `/worktree [list\|add\|remove]` | `/wt` | List, create, or remove git worktrees |
@@ -545,7 +553,7 @@ Drop Markdown prompt templates in `~/.config/orbit/commands/<name>.md` (supports
 | `Ctrl+O` | Expand / collapse tool and verifier output details |
 | `PgUp` / `PgDn` | Scroll viewport up / down |
 | `Ctrl+Home` / `Ctrl+End` | Jump to top / bottom of active viewport |
-| `Ctrl+C` | Dismiss popup/modal, stop running `agy` process group, or exit cleanly when idle |
+| `Ctrl+C` | Dismiss popup/modal, stop running agent process group, or exit cleanly when idle |
 | `!cmd` / `!!cmd` | Run inline shell (`!cmd` attaches output to next prompt; `!!cmd` displays locally only) |
 
 </details>

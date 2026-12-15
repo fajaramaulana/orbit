@@ -22,12 +22,13 @@ func runReviewWithIO(args []string, stdout, stderr io.Writer, deps *orchestrator
 	fs := flag.NewFlagSet("orbit review", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var (
-		jsonFlag   = fs.Bool("json", false, "output ReviewReport as JSON")
-		dirFlag    = fs.String("dir", "", "repository directory (default: current directory)")
-		stagedFlag = fs.Bool("staged", false, "review staged changes")
-		branchFlag = fs.String("branch", "", "review branch diff against base")
-		prFlag     = fs.String("pr", "", "review GitHub PR number via gh")
-		mrFlag     = fs.String("mr", "", "review GitLab MR number via glab")
+		jsonFlag     = fs.Bool("json", false, "output ReviewReport as JSON")
+		dirFlag      = fs.String("dir", "", "repository directory (default: current directory)")
+		providerFlag = fs.String("provider", "", "agent CLI provider (agy|claude|codex|gemini)")
+		stagedFlag   = fs.Bool("staged", false, "review staged changes")
+		branchFlag   = fs.String("branch", "", "review branch diff against base")
+		prFlag       = fs.String("pr", "", "review GitHub PR number via gh")
+		mrFlag       = fs.String("mr", "", "review GitLab MR number via glab")
 	)
 	fs.Usage = func() {
 		_, _ = fmt.Fprintf(stderr, "orbit v%s — Git-aware AI Code Review\n\n", version)
@@ -84,6 +85,9 @@ func runReviewWithIO(args []string, stdout, stderr io.Writer, deps *orchestrator
 
 	cwd := resolveCLIWorkDir(*dirFlag)
 	cfg := orchestrator.LoadConfig()
+	if *providerFlag != "" {
+		cfg.SetProviderOverride(*providerFlag)
+	}
 	eng := orchestrator.New(cwd, cfg)
 	defer eng.Shutdown()
 
@@ -117,6 +121,7 @@ func runCommitWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 		yesFlag       = fs.Bool("yes", false, "skip confirmation prompt")
 		jsonFlag      = fs.Bool("json", false, "output CommitResult as JSON")
 		dirFlag       = fs.String("dir", "", "repository directory (default: current directory)")
+		providerFlag  = fs.String("provider", "", "agent CLI provider (agy|claude|codex|gemini)")
 		sessionFlag   = fs.String("session", "", "specific session ID for snapshot lookup")
 	)
 	fs.Usage = func() {
@@ -149,6 +154,9 @@ func runCommitWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) i
 
 	cwd := resolveCLIWorkDir(*dirFlag)
 	cfg := orchestrator.LoadConfig()
+	if *providerFlag != "" {
+		cfg.SetProviderOverride(*providerFlag)
+	}
 	eng := orchestrator.New(cwd, cfg)
 	defer eng.Shutdown()
 

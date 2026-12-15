@@ -18,7 +18,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-var version = "0.9.16"
+var version = "0.9.18"
 
 func main() {
 	if len(os.Args) > 1 {
@@ -41,6 +41,7 @@ func main() {
 	}
 	var (
 		dirFlag        = flag.String("dir", "", "working directory (default: current directory)")
+		providerFlag   = flag.String("provider", "", "agent CLI provider (agy|claude|codex|gemini; auto-detected when empty)")
 		modelHeavyFlag = flag.String("model-heavy", "", "override heavy model ID")
 		modelFastFlag  = flag.String("model-fast", "", "override fast model ID")
 		heavyFlag      = flag.String("heavy", "", "alias for --model-heavy")
@@ -52,7 +53,7 @@ func main() {
 		showVersion    = flag.Bool("version", false, "print orbit version")
 	)
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "orbit v%s — Interactive Agentic Coding TUI (wrapping official `agy` CLI)\n\n", version)
+		fmt.Fprintf(os.Stderr, "orbit v%s — Interactive Agentic Coding TUI (pluggable official agent CLI)\n\n", version)
 		fmt.Fprintf(os.Stderr, "Usage:\n"+
 			"  orbit [flags] [initial task prompt]       interactive TUI\n"+
 			"  orbit run [flags] [prompt]                headless / CI runner (--output json, stdin pipe)\n"+
@@ -82,20 +83,25 @@ func main() {
 	}
 
 	cfg := orchestrator.LoadConfig()
-	if out, err := runner.UpdateCLI(context.Background(), cfg.AgyBin); err != nil {
-		fmt.Fprintf(os.Stderr, "orbit: agy update skipped/failed: %v\n", err)
-	} else if out != "" {
-		fmt.Fprintf(os.Stderr, "orbit: %s\n", out)
+	if *providerFlag != "" {
+		cfg.SetProviderOverride(*providerFlag)
+	}
+	if prov, bin, perr := runner.ResolveProvider(cfg.Provider, cfg.EffectiveBinary()); perr == nil && prov != nil && prov.Capabilities().SelfUpdate {
+		if out, err := prov.UpdateCLI(context.Background(), bin); err != nil {
+			fmt.Fprintf(os.Stderr, "orbit: %s update skipped/failed: %v\n", prov.Name(), err)
+		} else if out != "" {
+			fmt.Fprintf(os.Stderr, "orbit: %s\n", out)
+		}
 	}
 	if *modelHeavyFlag != "" {
-		cfg.HeavyModel = *modelHeavyFlag
+		cfg.SetHeavyModel(*modelHeavyFlag)
 	} else if *heavyFlag != "" {
-		cfg.HeavyModel = *heavyFlag
+		cfg.SetHeavyModel(*heavyFlag)
 	}
 	if *modelFastFlag != "" {
-		cfg.FastModel = *modelFastFlag
+		cfg.SetFastModel(*modelFastFlag)
 	} else if *fastFlag != "" {
-		cfg.FastModel = *fastFlag
+		cfg.SetFastModel(*fastFlag)
 	}
 	if *maxIterFlag > 0 {
 		cfg.MaxIter = *maxIterFlag

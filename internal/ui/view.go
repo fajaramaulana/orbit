@@ -342,11 +342,15 @@ func (m *Model) renderStatus() string {
 		branch = "-"
 	}
 
-	modelLabel := "◆ " + model
-	if s.Busy && s.ActiveRole != "" {
-		modelLabel = fmt.Sprintf("◆ %s (%s)", model, s.ActiveRole)
+	provName := s.Provider
+	if provName == "" {
+		provName = m.eng.ProviderName()
 	}
-	pathLabel := abbreviatePath(m.repo.Cwd, 34)
+	modelLabel := "◆ " + provName + ":" + model
+	if s.Busy && s.ActiveRole != "" {
+		modelLabel = fmt.Sprintf("◆ %s:%s (%s)", provName, model, s.ActiveRole)
+	}
+	pathLabel := abbreviatePath(m.repo.Cwd, 24)
 	gitLabel := sBarDim.Render(" ⎇ " + branch)
 	var dirtyParts []string
 	if m.repo.Staged > 0 {
@@ -395,7 +399,7 @@ func (m *Model) renderStatus() string {
 	if s.Caveman != "" && s.Caveman != orchestrator.CavemanOff {
 		rightSegs = append(rightSegs, sBar.Foreground(cYellow).Bold(true).Render("🪨 "+s.Caveman))
 	}
-	if s.Effort != "" {
+	if s.Effort != "" && m.eng.ProviderCapabilities().Effort {
 		rightSegs = append(rightSegs, sBarDim.Render("effort:"+s.Effort))
 	}
 	if s.EconomyMode {
@@ -627,10 +631,12 @@ func (m *Model) renderOMPEditorBox(totalW int) string {
 func (m *Model) renderBanner(w int) string {
 	cfg := m.eng.Config()
 	plan := m.eng.VerifyPlan()
-	bin, err := m.eng.AgyBinary()
-	agy := sOK.Render("✓ ") + sDim.Render(bin)
+	provName := m.eng.ProviderName()
+	caps := m.eng.ProviderCapabilities()
+	bin, err := m.eng.ProviderBinary()
+	agentStatus := sOK.Render("✓ ") + sDim.Render(bin)
 	if err != nil {
-		agy = sFail.Render("✗ " + err.Error())
+		agentStatus = sFail.Render("✗ " + err.Error())
 	}
 	var vs []string
 	for _, s := range plan.Steps {
@@ -652,7 +658,7 @@ func (m *Model) renderBanner(w int) string {
 			left.WriteString(ll)
 			left.WriteByte('\n')
 		}
-		fmt.Fprintf(&left, "  %s  %s\n\n", sBold.Render("orbit v"+m.version), sDim.Render("autonomous loop · agy"))
+		fmt.Fprintf(&left, "  %s  %s\n\n", sBold.Render("orbit v"+m.version), sDim.Render("autonomous loop · "+provName))
 	} else {
 		fmt.Fprintf(&left, "%s %s\n\n", renderWaveText(orbitBrandMark, m.animFrame), sDim.Render("v"+m.version))
 	}
@@ -668,8 +674,12 @@ func (m *Model) renderBanner(w int) string {
 	kv(&left, "Git", branchVal)
 	kv(&left, "Stack", sInfo.Render(plan.StackLabel())+sDim.Render(" · ")+verify)
 	kv(&left, "Model", sBold.Render(cfg.HeavyModel)+sDim.Render(" / ")+sDim.Render(cfg.FastModel))
-	kv(&left, "Loop", fmt.Sprintf("MAX_ITER %d · mode %s", cfg.MaxIter, cfg.CoderMode))
-	kv(&left, "agy", agy)
+	loopInfo := fmt.Sprintf("MAX_ITER %d", cfg.MaxIter)
+	if caps.Mode && cfg.CoderMode != "" {
+		loopInfo += " · mode " + cfg.CoderMode
+	}
+	kv(&left, "Loop", loopInfo)
+	kv(&left, "Agent", sBold.Render(provName)+sDim.Render(" · ")+agentStatus)
 
 	if n := len(m.eng.Sessions()); n > 0 {
 		left.WriteByte('\n')

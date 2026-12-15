@@ -24,26 +24,33 @@ type mcpActionMsg struct {
 }
 
 func (m *Model) loadMCPListCmd() tea.Cmd {
-	bin, _ := m.eng.AgyBinary()
+	prov := m.eng.Provider()
+	bin, _ := m.eng.ProviderBinary()
 	return func() tea.Msg {
-		servers, raw, err := runner.ListMCP(context.Background(), bin)
+		servers, raw, err := runner.ListMCPForProvider(context.Background(), prov, bin)
 		return mcpListMsg{servers: servers, raw: raw, err: err}
 	}
 }
 
 func (m *Model) runMCPCmd(args ...string) tea.Cmd {
-	bin, _ := m.eng.AgyBinary()
+	prov := m.eng.Provider()
+	bin, _ := m.eng.ProviderBinary()
 	action := strings.Join(args, " ")
 	return func() tea.Msg {
-		out, err := runner.RunMCP(context.Background(), bin, args...)
+		out, err := runner.RunMCPForProvider(context.Background(), prov, bin, args...)
 		return mcpActionMsg{action: action, out: out, err: err}
 	}
 }
 
 func (m *Model) cmdMCP(rest string) tea.Cmd {
+	provName := m.eng.ProviderName()
+	if !m.eng.ProviderCapabilities().MCP {
+		m.addInfo(orchestrator.LInfo, fmt.Sprintf("ℹ Provider %s does not support MCP management via orbit.", provName))
+		return nil
+	}
 	args := orchestrator.SplitCommandArgs(rest)
 	if len(args) == 0 || strings.EqualFold(args[0], "list") {
-		m.addInfo(orchestrator.LDim, "loading MCP server list from `agy mcp list`…")
+		m.addInfo(orchestrator.LDim, fmt.Sprintf("loading MCP server list from `%s mcp list`…", provName))
 		return m.loadMCPListCmd()
 	}
 	sub := strings.ToLower(args[0])
@@ -56,12 +63,12 @@ func (m *Model) cmdMCP(rest string) tea.Cmd {
 			m.addInfo(orchestrator.LWarn, "usage: /mcp "+args[0]+" <name> [cmdOrUrl args...]")
 			return nil
 		}
-		m.addInfo(orchestrator.LDim, "⏳ Running `agy mcp "+strings.Join(args, " ")+"`…")
+		m.addInfo(orchestrator.LDim, fmt.Sprintf("⏳ Running `%s mcp %s`…", provName, strings.Join(args, " ")))
 		return m.runMCPCmd(args...)
 	default:
 		m.add(&block{
 			kind: bkMarkdown,
-			text: "### MCP Management (`agy mcp`)\n\n" +
+			text: fmt.Sprintf("### MCP Management (`%s mcp`)\n\n", provName) +
 				"- `/mcp` or `/mcp list` — open interactive MCP server picker\n" +
 				"- `/mcp add <name> <cmd|url> [args...]` — add/update an MCP server (stdio / http)\n" +
 				"- `/mcp enable <name>` / `/mcp disable <name>` — enable or disable a server\n" +
@@ -104,12 +111,12 @@ func (m *Model) handleMCPList(msg mcpListMsg) {
 			if strings.TrimSpace(badge) == "OFF" {
 				action = "enable"
 			}
-			m.addInfo(orchestrator.LDim, fmt.Sprintf("⏳ agy mcp %s %s…", action, name))
+			m.addInfo(orchestrator.LDim, fmt.Sprintf("⏳ %s mcp %s %s…", m.eng.ProviderName(), action, name))
 			return m.runMCPCmd(action, name)
 		},
 		onDelete: func(m *Model, it pickItem) tea.Cmd {
 			name, _, _ := strings.Cut(it.value, "|")
-			m.addInfo(orchestrator.LDim, fmt.Sprintf("⏳ agy mcp remove %s…", name))
+			m.addInfo(orchestrator.LDim, fmt.Sprintf("⏳ %s mcp remove %s…", m.eng.ProviderName(), name))
 			return m.runMCPCmd("remove", name)
 		},
 	})
@@ -124,5 +131,5 @@ func (m *Model) handleMCPAction(msg mcpActionMsg) {
 	if out == "" {
 		out = "OK"
 	}
-	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ agy mcp %s → %s", msg.action, oneLine(out)))
+	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ %s mcp %s → %s", m.eng.ProviderName(), msg.action, oneLine(out)))
 }

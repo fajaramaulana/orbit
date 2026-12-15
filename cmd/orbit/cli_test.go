@@ -612,3 +612,66 @@ echo '{"event":"result","result":{"conversation_id":"conv-mem","status":"SUCCESS
 		t.Fatalf("expected ExitError (1) for --memory bad, got %d", code)
 	}
 }
+
+func TestHeadlessAndDoctorProviderFlag(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ORBIT_HOME", filepath.Join(home, "orbit-data"))
+	t.Setenv("ORBIT_CONFIG", filepath.Join(home, "orbit-cfg", "config.toml"))
+	t.Setenv("ORBIT_AGY_BIN", "")
+	t.Setenv("ORBIT_CLAUDE_BIN", "")
+
+	binDir := t.TempDir()
+	claudeBin := filepath.Join(binDir, "claude")
+	script := `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "claude 1.2.3"
+  exit 0
+fi
+echo '{"type":"system","subtype":"init","session_id":"c-cli-1"}'
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"claude headless ok"}]}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"claude headless ok","session_id":"c-cli-1","usage":{"input_tokens":10,"output_tokens":5}}'
+`
+	if err := os.WriteFile(claudeBin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+
+	workDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workDir, "go.mod"), []byte("module example.com/app\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "AGENTS.md"), []byte("rules\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runHeadlessWithIO(
+		[]string{"--provider", "claude", "-dir", workDir, "-mode", "ask", "--output", "json", "hello"},
+		nil, true, &stdout, &stderr, nil,
+	)
+	if code != ExitOK {
+		t.Fatalf("runHeadlessWithIO(--provider claude) = %d, stderr=%s stdout=%s", code, stderr.String(), stdout.String())
+	}
+	var res HeadlessResult
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+		t.Fatalf("invalid headless JSON: %v\n%s", err, stdout.String())
+	}
+	if res.Summary != "claude headless ok" {
+		t.Fatalf("unexpected summary: %q", res.Summary)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	dCode := runDoctorWithIO([]string{"--provider", "claude", "-dir", workDir, "--json"}, &stdout, &stderr, nil)
+	if dCode != 0 {
+		t.Fatalf("runDoctorWithIO(--provider claude) = %d, stderr=%s stdout=%s", dCode, stderr.String(), stdout.String())
+	}
+	var rep orchestrator.DoctorReport
+	if err := json.Unmarshal(stdout.Bytes(), &rep); err != nil {
+		t.Fatalf("invalid doctor JSON: %v\n%s", err, stdout.String())
+	}
+	if !rep.OK {
+		t.Fatalf("expected doctor OK=true, got %+v", rep)
+	}
+}

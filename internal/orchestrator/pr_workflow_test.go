@@ -160,8 +160,8 @@ func TestPRWorkflowFallbackWhenCLIMissing(t *testing.T) {
 	}
 
 	e := New(workDir, DefaultConfig())
-	e.agyBin = "/bin/true"
-	e.agyErr = nil
+	e.providerBin = "/bin/true"
+	e.providerErr = nil
 	t.Cleanup(e.Shutdown)
 	s, err := NewSession(e.Repo(), "add feature file", 5)
 	if err != nil {
@@ -227,8 +227,8 @@ func TestPRWorkflowGitHubHappyPath(t *testing.T) {
 	}
 
 	e := New(workDir, DefaultConfig())
-	e.agyBin = "/bin/true"
-	e.agyErr = nil
+	e.providerBin = "/bin/true"
+	e.providerErr = nil
 	t.Cleanup(e.Shutdown)
 	s, err := NewSession(e.Repo(), "implement app", 5)
 	if err != nil {
@@ -305,8 +305,8 @@ func TestPRWorkflowGitLabHappyPath(t *testing.T) {
 	}
 
 	e := New(workDir, DefaultConfig())
-	e.agyBin = "/bin/true"
-	e.agyErr = nil
+	e.providerBin = "/bin/true"
+	e.providerErr = nil
 	t.Cleanup(e.Shutdown)
 	s, err := NewSession(e.Repo(), "add service", 5)
 	if err != nil {
@@ -376,8 +376,8 @@ func TestPRWorkflowReviewCommentBeforeFixLoop(t *testing.T) {
 	}
 
 	e := New(workDir, DefaultConfig())
-	e.agyBin = "/bin/true"
-	e.agyErr = nil
+	e.providerBin = "/bin/true"
+	e.providerErr = nil
 	t.Cleanup(e.Shutdown)
 	s, err := NewSession(e.Repo(), "add main", 5)
 	if err != nil {
@@ -482,8 +482,8 @@ func TestPRWorkflowNeverPostsLGTMOrTelegramWhenUnclean(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.PRWorkflow.MaxReviewRounds = 2
 	e := New(workDir, cfg)
-	e.agyBin = "/bin/true"
-	e.agyErr = nil
+	e.providerBin = "/bin/true"
+	e.providerErr = nil
 	t.Cleanup(e.Shutdown)
 	s, err := NewSession(e.Repo(), "fix bug", 5)
 	if err != nil {
@@ -548,8 +548,8 @@ func TestLoopSkipsPRWorkflowWithoutOriginRemote(t *testing.T) {
 	workDir := initTestRepoP0(t) // No origin remote!
 
 	e := New(workDir, DefaultConfig())
-	e.agyBin = "/bin/true"
-	e.agyErr = nil
+	e.providerBin = "/bin/true"
+	e.providerErr = nil
 	t.Cleanup(e.Shutdown)
 	s, err := NewSession(e.Repo(), "local task", 2)
 	if err != nil {
@@ -634,8 +634,8 @@ func TestPRWorkflowCIPollingPendingToPass(t *testing.T) {
 	}
 
 	e := New(workDir, DefaultConfig())
-	e.agyBin = "/bin/true"
-	e.agyErr = nil
+	e.providerBin = "/bin/true"
+	e.providerErr = nil
 	t.Cleanup(e.Shutdown)
 	s, err := NewSession(e.Repo(), "add ci", 5)
 	if err != nil {
@@ -718,8 +718,8 @@ func TestPRWorkflowCIFailThenFixThenPass(t *testing.T) {
 	}
 
 	e := New(workDir, DefaultConfig())
-	e.agyBin = "/bin/true"
-	e.agyErr = nil
+	e.providerBin = "/bin/true"
+	e.providerErr = nil
 	t.Cleanup(e.Shutdown)
 	s, err := NewSession(e.Repo(), "fix ci", 5)
 	if err != nil {
@@ -817,8 +817,8 @@ func TestPRWorkflowCIPendingTimeoutNeverPostsLGTM(t *testing.T) {
 	cfg.PRWorkflow.CIPollTimeoutSec = 1
 	cfg.PRWorkflow.CIPollIntervalSec = 1
 	e := New(workDir, cfg)
-	e.agyBin = "/bin/true"
-	e.agyErr = nil
+	e.providerBin = "/bin/true"
+	e.providerErr = nil
 	t.Cleanup(e.Shutdown)
 	s, err := NewSession(e.Repo(), "pending ci", 5)
 	if err != nil {
@@ -894,8 +894,8 @@ func TestPRWorkflowReviewAgentErrorPropagatesWithoutLGTM(t *testing.T) {
 	}
 
 	e := New(workDir, DefaultConfig())
-	e.agyBin = "/bin/true"
-	e.agyErr = nil
+	e.providerBin = "/bin/true"
+	e.providerErr = nil
 	t.Cleanup(e.Shutdown)
 	s, err := NewSession(e.Repo(), "review error", 5)
 	if err != nil {

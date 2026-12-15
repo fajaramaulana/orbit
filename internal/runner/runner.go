@@ -16,17 +16,18 @@ import (
 	"time"
 )
 
-// Options configures one non-interactive `agy` invocation.
+// Options configures one non-interactive coding-agent CLI invocation.
 type Options struct {
-	Binary          string        // path to agy (FindBinary() when empty)
+	Provider        string        // provider name (agy|claude|codex|gemini; auto-detected when empty)
+	Binary          string        // path to provider CLI binary (auto-resolved when empty)
 	Dir             string        // working directory (the target repo)
 	Prompt          string        // full prompt text (role prompt + context)
 	Model           string        // --model
 	Effort          string        // --effort (low|medium|high|xhigh|max)
-	Mode            string        // --mode (accept-edits|auto|plan); empty = agy default
-	Conversation    string        // --conversation <id>; empty = new conversation
-	PrintTimeout    time.Duration // --print-timeout
-	SkipPermissions bool          // --dangerously-skip-permissions (opt-in only)
+	Mode            string        // --mode (accept-edits|auto|plan); empty = provider default
+	Conversation    string        // --conversation / --resume <id>; empty = new conversation
+	PrintTimeout    time.Duration // --print-timeout (when supported)
+	SkipPermissions bool          // --dangerously-skip-permissions / --yolo (opt-in only)
 	ExtraArgs       []string
 	Env             []string
 	RawLog          io.Writer // optional sink for raw stdout/stderr lines
@@ -80,29 +81,15 @@ func (r Result) Diagnostics() string {
 // MaxPromptBytes keeps the prompt below Linux' MAX_ARG_STRLEN (128 KiB).
 const MaxPromptBytes = 120 * 1024
 
-// BuildArgs constructs the agy argv (without the binary).
+// BuildArgs constructs the CLI argv (without the binary).
+// Defaults to the agy provider when o.Provider is empty for backward compatibility.
 func BuildArgs(o Options) []string {
-	prompt := TruncateMiddle(o.Prompt, MaxPromptBytes)
-	args := []string{"-p", prompt, "--output-format", "stream-json", "--disable-slash-commands"}
-	if o.Model != "" {
-		args = append(args, "--model", o.Model)
+	if o.Provider != "" {
+		if p, ok := GetProvider(o.Provider); ok {
+			return p.BuildArgs(o)
+		}
 	}
-	if o.Effort != "" {
-		args = append(args, "--effort", o.Effort)
-	}
-	if o.Mode != "" {
-		args = append(args, "--mode", o.Mode)
-	}
-	if o.Conversation != "" {
-		args = append(args, "--conversation", o.Conversation)
-	}
-	if o.PrintTimeout > 0 {
-		args = append(args, "--print-timeout", formatDuration(o.PrintTimeout))
-	}
-	if o.SkipPermissions {
-		args = append(args, "--dangerously-skip-permissions")
-	}
-	return append(args, o.ExtraArgs...)
+	return (&agyProvider{}).BuildArgs(o)
 }
 
 func formatDuration(d time.Duration) string {
@@ -208,56 +195,112 @@ var disallowedExtraFlags = map[string]bool{
 }
 
 // ValidateBinaryName verifies that bin's base name refers to an official
-// Gemini/agy CLI binary (or test fake-agy).
+// supported CLI binary (or test fake-<provider>).
 func ValidateBinaryName(bin string) error {
 	bin = strings.TrimSpace(bin)
 	if bin == "" {
-		return errors.New("empty agy binary path")
+		return errors.New("empty binary path")
 	}
 	base := strings.ToLower(strings.TrimSuffix(filepath.Base(bin), ".exe"))
 	if !isOfficialBinaryName(base) {
-		return fmt.Errorf("%w: unofficial binary %q (only official agy/gemini CLI is permitted)", ErrToSGuardrail, filepath.Base(bin))
+		return fmt.Errorf("%w: unofficial binary %q (only official provider CLIs are permitted)", ErrToSGuardrail, filepath.Base(bin))
 	}
 	return nil
 }
 
-// ValidateBinary verifies that bin points to an executable official Gemini/agy
-// CLI binary (or test fake-agy), rejecting scraping or unofficial binaries.
+// ValidateBinaryForProvider verifies that bin matches the given provider's official
+// binary names and points to an executable file.
+func ValidateBinaryForProvider(prov Provider, bin string) error {
+	bin = strings.TrimSpace(bin)
+	if bin == "" {
+		return fmt.Errorf("empty %s binary path", prov.Name())
+	}
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(bin), ".exe"))
+	matched := false
+	for _, bn := range prov.BinaryNames() {
+		bnLow := strings.ToLower(bn)
+		if base == bnLow || base == "fake-"+bnLow || strings.HasPrefix(base, bnLow+"-") {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return fmt.Errorf("%w: binary %q does not match official %s CLI (%s)", ErrToSGuardrail, filepath.Base(bin), prov.Name(), strings.Join(prov.BinaryNames(), "/"))
+	}
+	return validateExecutablePath(prov.Name(), bin)
+}
+
+// ValidateBinary verifies that bin points to an executable official provider
+// CLI binary (or test fake-*), rejecting scraping or unofficial binaries.
 func ValidateBinary(bin string) error {
 	if err := ValidateBinaryName(bin); err != nil {
 		return err
 	}
-	bin = strings.TrimSpace(bin)
+	return validateExecutablePath("agent", strings.TrimSpace(bin))
+}
+
+func validateExecutablePath(label, bin string) error {
 	if !filepath.IsAbs(bin) && !strings.ContainsRune(bin, filepath.Separator) {
 		resolved, err := exec.LookPath(bin)
 		if err != nil {
-			return fmt.Errorf("agy binary %q: %w", bin, err)
+			return fmt.Errorf("%s binary %q: %w", label, bin, err)
 		}
 		bin = resolved
 	}
 	st, err := os.Stat(bin)
 	if err != nil {
-		return fmt.Errorf("agy binary %q: %w", bin, err)
+		return fmt.Errorf("%s binary %q: %w", label, bin, err)
 	}
 	if st.IsDir() {
-		return fmt.Errorf("agy binary %q is a directory", bin)
+		return fmt.Errorf("%s binary %q is a directory", label, bin)
 	}
 	if st.Mode()&0o111 == 0 {
-		return fmt.Errorf("agy binary %q is not executable", bin)
+		return fmt.Errorf("%s binary %q is not executable", label, bin)
 	}
 	return nil
 }
 
+func isExecutableFile(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir() && st.Mode()&0o111 != 0
+}
+
+func getenv(k string) string {
+	return os.Getenv(k)
+}
+
 func isOfficialBinaryName(base string) bool {
-	return base == "agy" || base == "gemini" || base == "fake-agy" ||
-		strings.HasPrefix(base, "agy-") || strings.HasPrefix(base, "gemini-")
+	for _, name := range RegisteredProviders() {
+		p, ok := GetProvider(name)
+		if !ok {
+			continue
+		}
+		for _, bn := range p.BinaryNames() {
+			bnLow := strings.ToLower(bn)
+			if base == bnLow || base == "fake-"+bnLow || strings.HasPrefix(base, bnLow+"-") {
+				return true
+			}
+		}
+	}
+	return base == "agy" || base == "gemini" || base == "claude" || base == "codex" ||
+		base == "fake-agy" || base == "fake-gemini" || base == "fake-claude" || base == "fake-codex" ||
+		strings.HasPrefix(base, "agy-") || strings.HasPrefix(base, "gemini-") ||
+		strings.HasPrefix(base, "claude-") || strings.HasPrefix(base, "codex-")
 }
 
 // ValidateOptions enforces official CLI/API usage, failing fast on private
 // endpoint overrides, scraping flags, TLS-bypass, or auth/quota bypasses.
 func ValidateOptions(o Options) error {
 	if o.Binary != "" {
-		if err := ValidateBinary(o.Binary); err != nil {
+		if o.Provider != "" {
+			if p, ok := GetProvider(o.Provider); ok {
+				if err := p.ValidateBinary(o.Binary); err != nil {
+					return err
+				}
+			} else if err := ValidateBinary(o.Binary); err != nil {
+				return err
+			}
+		} else if err := ValidateBinary(o.Binary); err != nil {
 			return err
 		}
 	}
@@ -307,13 +350,16 @@ func validateEnvSlice(env []string) error {
 			return fmt.Errorf("%w: NODE_TLS_REJECT_UNAUTHORIZED=%s is forbidden", ErrToSGuardrail, vu)
 		}
 		switch ku {
-		case "GEMINI_API_KEYS", "GOOGLE_API_KEYS", "API_KEY_POOL", "ROTATE_API_KEYS", "AGY_API_KEYS":
+		case "GEMINI_API_KEYS", "GOOGLE_API_KEYS", "API_KEY_POOL", "ROTATE_API_KEYS", "AGY_API_KEYS",
+			"ANTHROPIC_API_KEYS", "CLAUDE_API_KEYS", "OPENAI_API_KEYS", "CODEX_API_KEYS":
 			return fmt.Errorf("%w: multi-key rotation/pool env %s is forbidden (use a single official credential)", ErrToSGuardrail, ku)
-		case "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_API_KEY", "AGY_API_KEY":
+		case "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_API_KEY", "AGY_API_KEY",
+			"ANTHROPIC_API_KEY", "CLAUDE_API_KEY", "OPENAI_API_KEY", "CODEX_API_KEY":
 			if strings.ContainsAny(vu, ",; \t\r\n") {
 				return fmt.Errorf("%w: multi-key value in %s is forbidden (use a single official credential)", ErrToSGuardrail, ku)
 			}
-		case "GEMINI_AUTH_BYPASS", "AGY_BYPASS_AUTH", "AGY_BYPASS_QUOTA", "GEMINI_BYPASS_QUOTA", "GEMINI_SCRAPE", "AGY_SCRAPE":
+		case "GEMINI_AUTH_BYPASS", "AGY_BYPASS_AUTH", "AGY_BYPASS_QUOTA", "GEMINI_BYPASS_QUOTA", "GEMINI_SCRAPE", "AGY_SCRAPE",
+			"CLAUDE_BYPASS_AUTH", "CLAUDE_BYPASS_QUOTA", "CLAUDE_SCRAPE", "CODEX_BYPASS_AUTH", "CODEX_BYPASS_QUOTA", "CODEX_SCRAPE":
 			if vu != "0" && !strings.EqualFold(vu, "false") {
 				return fmt.Errorf("%w: bypass/scraping env %s is forbidden", ErrToSGuardrail, ku)
 			}
@@ -326,7 +372,10 @@ func validateEnvSlice(env []string) error {
 }
 
 func isUnofficialEndpointEnv(ku string) bool {
-	prefixes := []string{"GEMINI_", "GOOGLE_GEMINI_", "AGY_", "ANTIGRAVITY_", "CODE_ASSIST_", "CLOUD_CODE_", "CLOUDCODE_", "GOOGLE_API_"}
+	prefixes := []string{
+		"GEMINI_", "GOOGLE_GEMINI_", "AGY_", "ANTIGRAVITY_", "CODE_ASSIST_", "CLOUD_CODE_", "CLOUDCODE_", "GOOGLE_API_",
+		"ANTHROPIC_", "CLAUDE_", "OPENAI_", "CODEX_",
+	}
 	suffixes := []string{"_BASE_URL", "_API_URL", "_API_BASE", "_ENDPOINT"}
 	for _, p := range prefixes {
 		if !strings.HasPrefix(ku, p) {
@@ -343,31 +392,12 @@ func isUnofficialEndpointEnv(ku string) bool {
 
 // FindBinary locates the official agy binary.
 func FindBinary() (string, error) {
-	if p := os.Getenv("ORBIT_AGY_BIN"); p != "" {
-		if err := ValidateBinary(p); err != nil {
-			return "", err
-		}
-		return p, nil
-	}
-	if p, err := exec.LookPath("agy"); err == nil {
-		return p, nil
-	}
-	home, _ := os.UserHomeDir()
-	for _, c := range []string{
-		filepath.Join(home, ".gemini", "bin", "agy"),
-		filepath.Join(home, ".local", "bin", "agy"),
-		"/usr/local/bin/agy",
-	} {
-		if st, err := os.Stat(c); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
-			return c, nil
-		}
-	}
-	return "", errors.New("`agy` binary not found (set ORBIT_AGY_BIN or add it to PATH)")
+	return (&agyProvider{}).FindBinary()
 }
 
-// Run executes agy, streams parsed events to onEvent (called from a single
-// goroutine, in order) and returns the aggregated result. Cancelling ctx kills
-// the whole process group (SIGTERM, then SIGKILL after KillGrace).
+// Run executes the resolved provider CLI, streams parsed events to onEvent (called
+// from a single goroutine, in order) and returns the aggregated result. Cancelling
+// ctx kills the whole process group (SIGTERM, then SIGKILL after KillGrace).
 func Run(ctx context.Context, o Options, onEvent func(Event)) (Result, error) {
 	if onEvent == nil {
 		onEvent = func(Event) {}
@@ -375,15 +405,8 @@ func Run(ctx context.Context, o Options, onEvent func(Event)) (Result, error) {
 	if err := ValidateOptions(o); err != nil {
 		return Result{}, err
 	}
-	bin := o.Binary
-	if bin == "" {
-		b, err := FindBinary()
-		if err != nil {
-			return Result{}, err
-		}
-		bin = b
-	}
-	if err := ValidateBinary(bin); err != nil {
+	prov, bin, err := ResolveProvider(o.Provider, o.Binary)
+	if err != nil {
 		return Result{}, err
 	}
 	grace := o.KillGrace
@@ -392,7 +415,8 @@ func Run(ctx context.Context, o Options, onEvent func(Event)) (Result, error) {
 	}
 
 	start := time.Now()
-	cmd, outR, errR, err := startProcess(bin, o)
+	args := prov.BuildArgs(o)
+	cmd, outR, errR, err := startProcess(prov.Name(), bin, args, o)
 	if err != nil {
 		return Result{}, err
 	}
@@ -408,7 +432,7 @@ func Run(ctx context.Context, o Options, onEvent func(Event)) (Result, error) {
 	go func() {
 		defer wg.Done()
 		readLines(outR, func(b []byte) {
-			for _, e := range ParseLine(b) {
+			for _, e := range prov.ParseLine(b) {
 				acc.emit(e)
 			}
 		})
@@ -438,7 +462,7 @@ func Run(ctx context.Context, o Options, onEvent func(Event)) (Result, error) {
 		if len(msg) > 600 {
 			msg = msg[len(msg)-600:]
 		}
-		return res, fmt.Errorf("agy failed (exit=%d status=%q): %s", res.ExitCode, res.Status, msg)
+		return res, fmt.Errorf("%s failed (exit=%d status=%q): %s", prov.Name(), res.ExitCode, res.Status, msg)
 	}
 	if closeErr != nil {
 		return res, closeErr
@@ -446,11 +470,11 @@ func Run(ctx context.Context, o Options, onEvent func(Event)) (Result, error) {
 	return res, nil
 }
 
-func startProcess(bin string, o Options) (*exec.Cmd, *os.File, *os.File, error) {
-	cmd := exec.Command(bin, BuildArgs(o)...)
+func startProcess(provName, bin string, args []string, o Options) (*exec.Cmd, *os.File, *os.File, error) {
+	cmd := exec.Command(bin, args...)
 	cmd.Dir = o.Dir
 	cmd.Env = append(os.Environ(), o.Env...)
-	cmd.Stdin = nil // /dev/null: agy must never wait for input
+	cmd.Stdin = nil // /dev/null: agent CLI must never wait for input
 	setNewSession(cmd)
 
 	outR, outW, err := os.Pipe()
@@ -466,7 +490,7 @@ func startProcess(bin string, o Options) (*exec.Cmd, *os.File, *os.File, error) 
 
 	if err := cmd.Start(); err != nil {
 		return nil, nil, nil, errors.Join(
-			fmt.Errorf("start agy: %w", err),
+			fmt.Errorf("start %s: %w", provName, err),
 			closePipe(&outR), closePipe(&outW), closePipe(&errR), closePipe(&errW),
 		)
 	}
@@ -686,6 +710,10 @@ func readLines(r io.Reader, fn func([]byte)) {
 
 // ListModels runs `agy models` and returns (id, label) pairs.
 func ListModels(ctx context.Context, bin string) ([][2]string, error) {
+	return listAgyModels(ctx, bin)
+}
+
+func listAgyModels(ctx context.Context, bin string) ([][2]string, error) {
 	if err := validateEnvSlice(os.Environ()); err != nil {
 		return nil, err
 	}
@@ -717,6 +745,10 @@ func ListModels(ctx context.Context, bin string) ([][2]string, error) {
 
 // UpdateCLI runs `agy update` on the official local agy binary.
 func UpdateCLI(ctx context.Context, bin string) (string, error) {
+	return updateAgyCLI(ctx, bin)
+}
+
+func updateAgyCLI(ctx context.Context, bin string) (string, error) {
 	if err := validateEnvSlice(os.Environ()); err != nil {
 		return "", err
 	}

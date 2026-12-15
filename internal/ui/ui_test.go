@@ -2152,3 +2152,90 @@ func TestTextareaCapViewportMinAndGoalWizard(t *testing.T) {
 		}
 	})
 }
+
+func TestUIProviderDisplayAndGracefulCapabilities(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ORBIT_HOME", filepath.Join(home, "orbit-data"))
+	t.Setenv("ORBIT_CONFIG", filepath.Join(home, "orbit-cfg", "config.toml"))
+
+	binDir := t.TempDir()
+	gemBin := filepath.Join(binDir, "gemini")
+	if err := os.WriteFile(gemBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	repo := t.TempDir()
+	cfg := orchestrator.DefaultConfig()
+	cfg.Provider = "gemini"
+	cfg.Effort = "high" // should be hidden in status bar because gemini Capabilities().Effort == false
+	eng := orchestrator.New(repo, cfg)
+	t.Cleanup(eng.Shutdown)
+
+	m := New(eng, "0.2.0-test", "dark")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+
+	v := m.View()
+	if !strings.Contains(v, "autonomous loop · gemini") {
+		t.Fatalf("expected banner to show active provider 'gemini', got:\n%s", v)
+	}
+	if !strings.Contains(v, "◆ gemini:gemini-2.5-pro") {
+		t.Fatalf("expected status bar to show '◆ gemini:gemini-2.5-pro', got:\n%s", v)
+	}
+	if strings.Contains(v, "effort:high") {
+		t.Fatalf("expected effort pill hidden when provider does not support Effort, got:\n%s", v)
+	}
+
+	// /effort and /mcp should display graceful non-error messages.
+	m.runCommand("/effort high")
+	m.runCommand("/mcp")
+	streamView := m.View()
+	if !strings.Contains(streamView, "does not support --effort") {
+		t.Fatalf("expected graceful /effort info message, got:\n%s", streamView)
+	}
+	if !strings.Contains(streamView, "does not support MCP") {
+		t.Fatalf("expected graceful /mcp info message, got:\n%s", streamView)
+	}
+
+	// /context, /config, and /status show active provider and gate unsupported capability fields.
+	m.runCommand("/context")
+	m.runCommand("/config")
+	m.runCommand("/status")
+	var mdAll strings.Builder
+	for _, b := range m.blocks {
+		mdAll.WriteString(b.text)
+		mdAll.WriteByte('\n')
+	}
+	allText := mdAll.String()
+	for _, want := range []string{"| Provider | `gemini` |", "- **Provider:** `gemini`", "**Provider:** `gemini` · **Model:** `gemini-2.5-pro`"} {
+		if !strings.Contains(allText, want) {
+			t.Errorf("expected %q in /context, /config, /status output:\n%s", want, allText)
+		}
+	}
+	for _, forbidden := range []string{"effort:", "Coder mode", "Print timeout"} {
+		if strings.Contains(allText, forbidden) {
+			t.Errorf("expected unsupported capability field %q omitted for gemini, got:\n%s", forbidden, allText)
+		}
+	}
+
+	// /provider opens the provider picker.
+	m.runCommand("/provider")
+	if m.mode != modePicker || m.picker == nil || !strings.Contains(m.picker.title, "provider") {
+		t.Fatalf("expected /provider to open provider picker, got mode=%v picker=%+v", m.mode, m.picker)
+	}
+
+	// Switching provider via applyProvider invalidates banner block immediately without resize.
+	codexBin := filepath.Join(binDir, "codex")
+	if err := os.WriteFile(codexBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m.closePicker()
+	m.applyProvider("codex")
+	if !strings.Contains(m.blocks[0].cache, "autonomous loop · codex") {
+		t.Fatalf("expected banner block cache refreshed with new provider 'codex', got:\n%s", m.blocks[0].cache)
+	}
+	if !strings.Contains(m.blocks[0].cache, "gpt-5.4") {
+		t.Fatalf("expected banner block cache refreshed with codex default model, got:\n%s", m.blocks[0].cache)
+	}
+}
