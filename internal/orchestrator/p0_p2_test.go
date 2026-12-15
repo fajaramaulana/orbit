@@ -93,7 +93,7 @@ fast_chain = ["gemini-3.8-flash-medium"]
 	for _, c := range rep.Checks {
 		checkMap[c.Name] = c
 	}
-	for _, want := range []string{"config", "agy_binary", "agy_auth", "models", "git", "editor", "optional_utils", "git_repo", "verifier", "local_rules"} {
+	for _, want := range []string{"config", "provider_binary", "provider_auth", "models", "git", "editor", "optional_utils", "git_repo", "verifier", "local_rules"} {
 		c, ok := checkMap[want]
 		if !ok || c.Status != CheckPass {
 			t.Fatalf("expected check %q PASS, got %+v", want, c)
@@ -134,6 +134,83 @@ fast_model = "gemini-3.8-flash-medium"
 	repNoAgy := RunDoctor(context.Background(), repo, &depsNoAgy)
 	if repNoAgy.OK || repNoAgy.Failed == 0 {
 		t.Fatalf("expected FAIL when agy binary missing, got %+v", repNoAgy)
+	}
+}
+
+func TestDoctorNonAgyAndZeroProviders(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ORBIT_HOME", home)
+	cfgPath := filepath.Join(home, "config.toml")
+	t.Setenv("ORBIT_CONFIG", cfgPath)
+	if err := os.WriteFile(cfgPath, []byte("provider = \"claude\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/app\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte("rules\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	claudeProv, ok := runner.GetProvider("claude")
+	if !ok {
+		t.Fatal("claude provider not registered")
+	}
+
+	deps := &DoctorDeps{
+		LookPath: func(file string) (string, error) {
+			switch file {
+			case "git", "rg", "gh", "glab":
+				return "/usr/bin/" + file, nil
+			default:
+				return "", errors.New("not found")
+			}
+		},
+		RunCmd: func(_ context.Context, _ string, bin string, args ...string) (string, error) {
+			if strings.Contains(bin, "claude") {
+				return "claude 1.0.0", nil
+			}
+			return "ok", nil
+		},
+		FindProvider: func(_, _ string) (runner.Provider, string, error) {
+			return claudeProv, "/usr/local/bin/claude", nil
+		},
+		Getenv:  func(k string) string { return "/usr/bin/vi" },
+		Environ: func() []string { return []string{"PATH=/usr/bin"} },
+	}
+
+	rep := RunDoctor(context.Background(), repo, deps)
+	if !rep.OK || rep.Failed != 0 {
+		t.Fatalf("expected claude doctor OK, got %+v", rep)
+	}
+	checkStatus := map[string]string{}
+	for _, c := range rep.Checks {
+		checkStatus[c.Name] = c.Status
+	}
+	for _, name := range []string{"provider_binary", "provider_auth", "models"} {
+		if checkStatus[name] != CheckPass {
+			t.Errorf("check %s = %s, want PASS", name, checkStatus[name])
+		}
+	}
+
+	depsZero := *deps
+	depsZero.FindProvider = func(_, _ string) (runner.Provider, string, error) {
+		return nil, "", errors.New("no supported agent CLI found in PATH")
+	}
+	repZero := RunDoctor(context.Background(), repo, &depsZero)
+	if repZero.OK || repZero.Failed == 0 {
+		t.Fatalf("expected zero-provider doctor FAIL, got %+v", repZero)
+	}
+	foundFail := false
+	for _, c := range repZero.Checks {
+		if c.Name == "provider_binary" && c.Status == CheckFail {
+			foundFail = true
+		}
+	}
+	if !foundFail {
+		t.Fatalf("expected provider_binary=FAIL in %+v", repZero.Checks)
 	}
 }
 

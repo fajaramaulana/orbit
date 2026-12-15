@@ -80,6 +80,7 @@ func runHeadlessWithIO(
 	fs.SetOutput(stderr)
 	var (
 		dirFlag        = fs.String("dir", "", "working directory (default: current directory)")
+		providerFlag   = fs.String("provider", "", "agent CLI provider (agy|claude|codex|gemini; auto-detected when empty)")
 		modeFlag       = fs.String("mode", "direct", "execution mode: direct | ask | loop")
 		outputFlag     = fs.String("output", "text", "output format: text | json")
 		modelHeavyFlag = fs.String("model-heavy", "", "override heavy model ID")
@@ -88,8 +89,9 @@ func runHeadlessWithIO(
 		fastFlag       = fs.String("fast", "", "alias for --model-fast")
 		maxIterFlag    = fs.Int("max-iter", 0, "override MAX_ITER")
 		cavemanFlag    = fs.String("caveman", "", "override caveman mode (off|lite|full|ultra)")
-		effortFlag     = fs.String("effort", "", "override agy --effort (low|medium|high|xhigh|max)")
+		effortFlag     = fs.String("effort", "", "override reasoning effort (low|medium|high|xhigh|max)")
 		economyFlag    = fs.Bool("economy", false, "enable economy mode (fast model for interview/spec/ask/iter-1)")
+		memoryFlag     = fs.String("memory", "", "override local session memory backend (off|local)")
 		verifyFlag     = fs.String("verify", "", "custom verification command (or 'skip')")
 		autoApprove    = fs.Bool("auto-approve", true, "auto-approve PLAN in headless loop mode")
 	)
@@ -160,15 +162,18 @@ func runHeadlessWithIO(
 	}
 
 	cfg := orchestrator.LoadConfig()
+	if *providerFlag != "" {
+		cfg.SetProviderOverride(*providerFlag)
+	}
 	if *modelHeavyFlag != "" {
-		cfg.HeavyModel = *modelHeavyFlag
+		cfg.SetHeavyModel(*modelHeavyFlag)
 	} else if *heavyFlag != "" {
-		cfg.HeavyModel = *heavyFlag
+		cfg.SetHeavyModel(*heavyFlag)
 	}
 	if *modelFastFlag != "" {
-		cfg.FastModel = *modelFastFlag
+		cfg.SetFastModel(*modelFastFlag)
 	} else if *fastFlag != "" {
-		cfg.FastModel = *fastFlag
+		cfg.SetFastModel(*fastFlag)
 	}
 	if *maxIterFlag > 0 {
 		cfg.MaxIter = *maxIterFlag
@@ -179,6 +184,13 @@ func runHeadlessWithIO(
 			return emitJSONError(fmt.Sprintf("invalid caveman level: %q", *cavemanFlag))
 		}
 		cfg.Caveman = norm
+	}
+	if *memoryFlag != "" {
+		norm, ok := orchestrator.NormalizeMemoryBackend(*memoryFlag)
+		if !ok {
+			return emitJSONError(fmt.Sprintf("invalid memory backend: %q (use off|local)", *memoryFlag))
+		}
+		cfg.Memory.Backend = norm
 	}
 	if *effortFlag != "" {
 		norm, ok := orchestrator.NormalizeEffort(*effortFlag)

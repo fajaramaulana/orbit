@@ -50,12 +50,15 @@ func (r *DoctorReport) add(name, status, detail string) {
 
 // DoctorDeps allows injecting system lookups and commands in unit tests.
 type DoctorDeps struct {
-	LookPath   func(file string) (string, error)
-	RunCmd     func(ctx context.Context, dir, bin string, args ...string) (string, error)
-	FindAgy    func() (string, error)
-	ListModels func(ctx context.Context, bin string) ([][2]string, error)
-	Getenv     func(key string) string
-	Environ    func() []string
+	LookPath           func(file string) (string, error)
+	RunCmd             func(ctx context.Context, dir, bin string, args ...string) (string, error)
+	ProviderOverride   string
+	FindProvider       func(providerName, binOverride string) (runner.Provider, string, error)
+	ListProviderModels func(ctx context.Context, p runner.Provider, bin string) ([][2]string, error)
+	FindAgy            func() (string, error) // legacy test hook
+	ListModels         func(ctx context.Context, bin string) ([][2]string, error)
+	Getenv             func(key string) string
+	Environ            func() []string
 }
 
 func defaultDoctorDeps() DoctorDeps {
@@ -89,6 +92,15 @@ func mergeDoctorDeps(in *DoctorDeps) DoctorDeps {
 	}
 	if in.RunCmd != nil {
 		d.RunCmd = in.RunCmd
+	}
+	if in.ProviderOverride != "" {
+		d.ProviderOverride = in.ProviderOverride
+	}
+	if in.FindProvider != nil {
+		d.FindProvider = in.FindProvider
+	}
+	if in.ListProviderModels != nil {
+		d.ListProviderModels = in.ListProviderModels
 	}
 	if in.FindAgy != nil {
 		d.FindAgy = in.FindAgy
@@ -124,80 +136,122 @@ func RunDoctor(ctx context.Context, cwd string, customDeps *DoctorDeps) DoctorRe
 		rep.add("config", CheckPass, fmt.Sprintf("%s valid TOML", cfgPath))
 	}
 
-	// 2. agy binary (path & version)
-	agyBin := strings.TrimSpace(cfg.AgyBin)
-	var agyErr error
-	if agyBin != "" {
-		if _, err := os.Stat(agyBin); err != nil {
-			if p, lerr := deps.LookPath(agyBin); lerr == nil {
-				agyBin = p
-			} else {
-				agyErr = fmt.Errorf("configured agy_bin %q not found", agyBin)
+	// 2. provider binary (path & version)
+	if strings.TrimSpace(deps.ProviderOverride) != "" {
+		cfg.SetProviderOverride(deps.ProviderOverride)
+	}
+	provName := strings.TrimSpace(cfg.Provider)
+	effBin := cfg.EffectiveBinaryFor(provName)
+	var prov runner.Provider
+	var provBin string
+	var provErr error
+
+	switch {
+	case deps.FindProvider != nil:
+		prov, provBin, provErr = deps.FindProvider(provName, effBin)
+	case customDeps != nil && customDeps.FindAgy != nil && effBin == "" && provName == "":
+		provBin, provErr = deps.FindAgy()
+		if provErr == nil {
+			prov = runner.InferProviderFromBinary(provBin)
+		}
+	default:
+		if effBin != "" {
+			if _, err := os.Stat(effBin); err != nil {
+				if p, lerr := deps.LookPath(effBin); lerr == nil {
+					effBin = p
+				} else {
+					provErr = fmt.Errorf("configured binary %q not found", effBin)
+				}
 			}
 		}
-	} else {
-		agyBin, agyErr = deps.FindAgy()
+		if provErr == nil {
+			prov, provBin, provErr = runner.ResolveProvider(provName, effBin)
+		}
+	}
+	if prov == nil {
+		if agy, ok := runner.GetProvider("agy"); ok {
+			prov = agy
+		}
+	}
+	provLabel := "agent"
+	if prov != nil {
+		provLabel = prov.Name()
+		cfg.ApplyProviderDefaults(prov, false)
 	}
 
 	var availableModels [][2]string
 	var modelsErr error
-	if agyErr != nil {
-		rep.add("agy_binary", CheckFail, agyErr.Error())
-		rep.add("agy_auth", CheckFail, "skipped because `agy` binary was not found")
-		rep.add("models", CheckWarn, "skipped because `agy` binary was not found")
+	if provErr != nil {
+		rep.add("provider_binary", CheckFail, provErr.Error())
+		rep.add("provider_auth", CheckFail, "skipped because no provider CLI binary was found")
+		rep.add("models", CheckWarn, "skipped because no provider CLI binary was found")
 	} else {
-		ver, verr := deps.RunCmd(ctx, cwd, agyBin, "--version")
+		ver, verr := deps.RunCmd(ctx, cwd, provBin, "--version")
 		verLine := firstLine(ver)
 		if verr != nil || verLine == "" {
-			rep.add("agy_binary", CheckPass, fmt.Sprintf("%s (version unavailable)", agyBin))
+			rep.add("provider_binary", CheckPass, fmt.Sprintf("%s: %s (version unavailable)", provLabel, provBin))
 		} else {
-			rep.add("agy_binary", CheckPass, fmt.Sprintf("%s (%s)", agyBin, verLine))
+			rep.add("provider_binary", CheckPass, fmt.Sprintf("%s: %s (%s)", provLabel, provBin, verLine))
 		}
 
-		// 3. agy auth / connectivity via `agy models`
-		availableModels, modelsErr = deps.ListModels(ctx, agyBin)
-		if modelsErr != nil || len(availableModels) == 0 {
-			detail := "failed to list models (check `agy` authentication/connectivity)"
-			if modelsErr != nil {
-				detail = fmt.Sprintf("`agy models` failed: %v", modelsErr)
-			}
-			rep.add("agy_auth", CheckFail, detail)
-			rep.add("models", CheckWarn, "skipped model validation (`agy models` unavailable)")
+		caps := prov.Capabilities()
+		if !caps.ListModels {
+			rep.add("provider_auth", CheckPass, fmt.Sprintf("%s CLI ready (static model presets)", provLabel))
+			rep.add("models", CheckPass, fmt.Sprintf("heavy=%s fast=%s (static preset; %s does not list remote models)",
+				cfg.HeavyModel, cfg.FastModel, provLabel))
 		} else {
-			rep.add("agy_auth", CheckPass, fmt.Sprintf("connected (%d models available)", len(availableModels)))
-
-			// 4. Validate heavy_model, fast_model, heavy_chain, fast_chain
-			availSet := make(map[string]bool, len(availableModels))
-			for _, m := range availableModels {
-				availSet[m[0]] = true
+			// 3. provider auth / connectivity via model listing
+			switch {
+			case deps.ListProviderModels != nil:
+				availableModels, modelsErr = deps.ListProviderModels(ctx, prov, provBin)
+			case customDeps != nil && customDeps.ListModels != nil:
+				availableModels, modelsErr = deps.ListModels(ctx, provBin)
+			default:
+				availableModels, modelsErr = prov.ListModels(ctx, provBin)
 			}
-			var invalid []string
-			checkModel := func(label, id string) {
-				id = strings.TrimSpace(id)
-				if id == "" {
-					return
+			if modelsErr != nil || len(availableModels) == 0 {
+				detail := fmt.Sprintf("failed to list models (check `%s` authentication/connectivity)", provLabel)
+				if modelsErr != nil {
+					detail = fmt.Sprintf("`%s models` failed: %v", provLabel, modelsErr)
 				}
-				if !availSet[id] {
-					invalid = append(invalid, fmt.Sprintf("%s=%q", label, id))
-				}
-			}
-			checkModel("heavy_model", cfg.HeavyModel)
-			checkModel("fast_model", cfg.FastModel)
-			for _, m := range cfg.HeavyChain {
-				if m != cfg.HeavyModel {
-					checkModel("heavy_chain", m)
-				}
-			}
-			for _, m := range cfg.FastChain {
-				if m != cfg.FastModel {
-					checkModel("fast_chain", m)
-				}
-			}
-			if len(invalid) > 0 {
-				rep.add("models", CheckFail, "unknown model(s) not in `agy models`: "+strings.Join(invalid, ", "))
+				rep.add("provider_auth", CheckFail, detail)
+				rep.add("models", CheckWarn, fmt.Sprintf("skipped model validation (`%s models` unavailable)", provLabel))
 			} else {
-				rep.add("models", CheckPass, fmt.Sprintf("heavy=%s fast=%s (+ %d/%d chain entries valid)",
-					cfg.HeavyModel, cfg.FastModel, len(cfg.HeavyChain), len(cfg.FastChain)))
+				rep.add("provider_auth", CheckPass, fmt.Sprintf("connected (%d models available)", len(availableModels)))
+
+				// 4. Validate heavy_model, fast_model, heavy_chain, fast_chain
+				availSet := make(map[string]bool, len(availableModels))
+				for _, m := range availableModels {
+					availSet[m[0]] = true
+				}
+				var invalid []string
+				checkModel := func(label, id string) {
+					id = strings.TrimSpace(id)
+					if id == "" {
+						return
+					}
+					if !availSet[id] {
+						invalid = append(invalid, fmt.Sprintf("%s=%q", label, id))
+					}
+				}
+				checkModel("heavy_model", cfg.HeavyModel)
+				checkModel("fast_model", cfg.FastModel)
+				for _, m := range cfg.HeavyChain {
+					if m != cfg.HeavyModel {
+						checkModel("heavy_chain", m)
+					}
+				}
+				for _, m := range cfg.FastChain {
+					if m != cfg.FastModel {
+						checkModel("fast_chain", m)
+					}
+				}
+				if len(invalid) > 0 {
+					rep.add("models", CheckFail, fmt.Sprintf("unknown model(s) not in `%s models`: %s", provLabel, strings.Join(invalid, ", ")))
+				} else {
+					rep.add("models", CheckPass, fmt.Sprintf("heavy=%s fast=%s (+ %d/%d chain entries valid)",
+						cfg.HeavyModel, cfg.FastModel, len(cfg.HeavyChain), len(cfg.FastChain)))
+				}
 			}
 		}
 	}
@@ -329,20 +383,20 @@ func RunDoctor(ctx context.Context, cwd string, customDeps *DoctorDeps) DoctorRe
 		rep.add("local_rules", CheckPass, strings.Join(ruleParts, " · "))
 	}
 
-	// 11. Gemini ToS guardrails (official binary name + clean environment)
+	// 11. ToS guardrails (official binary name + clean environment)
 	var tosErrs []string
 	if err := runner.ValidateEnv(deps.Environ()); err != nil {
 		tosErrs = append(tosErrs, err.Error())
 	}
-	if agyErr == nil && agyBin != "" {
-		if err := runner.ValidateBinaryName(agyBin); err != nil {
+	if provErr == nil && provBin != "" {
+		if err := runner.ValidateBinaryName(provBin); err != nil {
 			tosErrs = append(tosErrs, err.Error())
 		}
 	}
 	if len(tosErrs) > 0 {
 		rep.add("tos_guardrails", CheckFail, strings.Join(tosErrs, "; "))
 	} else {
-		rep.add("tos_guardrails", CheckPass, "official agy/gemini CLI path and clean environment verified")
+		rep.add("tos_guardrails", CheckPass, fmt.Sprintf("official %s CLI path and clean environment verified", provLabel))
 	}
 
 	return rep

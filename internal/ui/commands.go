@@ -94,6 +94,8 @@ func (m *Model) runCommand(text string) tea.Cmd {
 		return m.cmdRevert(rest)
 	case "/review":
 		return m.cmdReview(rest)
+	case "/scan":
+		return m.cmdScan(rest)
 	case "/commit":
 		return m.cmdCommit(rest)
 	case "/context":
@@ -156,6 +158,8 @@ func (m *Model) runCommand(text string) tea.Cmd {
 		return m.cmdEffort(rest)
 	case "/economy":
 		return m.cmdEconomy(rest)
+	case "/memory":
+		return m.cmdMemory(rest)
 	case "/mcp":
 		return m.cmdMCP(rest)
 	case "/telegram":
@@ -259,6 +263,13 @@ func (m *Model) runCommand(text string) tea.Cmd {
 	case "/compact":
 		report(m.eng.Compact(rest))
 		return m.switchTab(tabStream)
+	case "/provider":
+		if len(fields) >= 2 {
+			m.applyProvider(fields[1])
+			return nil
+		}
+		m.openProviderPicker()
+		return nil
 	case "/model", "/models":
 		if len(fields) >= 2 {
 			heavy := fields[1]
@@ -269,7 +280,12 @@ func (m *Model) runCommand(text string) tea.Cmd {
 			m.applyModels(heavy, fast)
 			return nil
 		}
-		m.addInfo(orchestrator.LDim, "loading model list from `agy models`…")
+		provName := m.eng.ProviderName()
+		if m.eng.ProviderCapabilities().ListModels {
+			m.addInfo(orchestrator.LDim, fmt.Sprintf("loading model list from `%s models`…", provName))
+		} else {
+			m.addInfo(orchestrator.LDim, fmt.Sprintf("loading preset models for %s…", provName))
+		}
 		return m.loadModels()
 	case "/clear":
 		m.clearViewportOnly()
@@ -356,7 +372,25 @@ func (m *Model) cmdCompress(arg string) tea.Cmd {
 	return nil
 }
 
+func (m *Model) applyProvider(name string) {
+	err := m.eng.SetProvider(name)
+	m.snap = m.eng.Snapshot()
+	if len(m.blocks) > 0 {
+		m.blocks[0].invalidate()
+	}
+	if err != nil {
+		m.addInfo(orchestrator.LError, "✗ "+err.Error())
+		return
+	}
+	cfg := m.eng.Config()
+	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Provider switched to %s (heavy=%s, fast=%s)", m.eng.ProviderName(), cfg.HeavyModel, cfg.FastModel))
+}
+
 func (m *Model) cmdEffort(arg string) tea.Cmd {
+	if !m.eng.ProviderCapabilities().Effort {
+		m.addInfo(orchestrator.LInfo, fmt.Sprintf("ℹ Provider %s does not support --effort; option is ignored.", m.eng.ProviderName()))
+		return nil
+	}
 	if arg == "" {
 		cur := m.eng.Config().Effort
 		if cur == "" {
@@ -374,7 +408,7 @@ func (m *Model) cmdEffort(arg string) tea.Cmd {
 	if lbl == "" {
 		lbl = "auto"
 	}
-	m.addInfo(orchestrator.LSuccess, "✓ Reasoning effort (`agy --effort`): "+lbl)
+	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Reasoning effort (%s): %s", m.eng.ProviderName(), lbl))
 	return nil
 }
 
@@ -401,6 +435,76 @@ func (m *Model) cmdEconomy(arg string) tea.Cmd {
 	}
 	m.addInfo(orchestrator.LSuccess, "⚡ Economy mode: "+state)
 	return nil
+}
+
+func (m *Model) cmdMemory(arg string) tea.Cmd {
+	fields := strings.Fields(strings.TrimSpace(arg))
+	sub := ""
+	if len(fields) > 0 {
+		sub = strings.ToLower(fields[0])
+	}
+	switch sub {
+	case "":
+		next := orchestrator.MemoryBackendLocal
+		if m.eng.Config().Memory.IsLocal() {
+			next = orchestrator.MemoryBackendOff
+		}
+		b, err := m.eng.SetMemoryBackend(next)
+		if err != nil {
+			m.addInfo(orchestrator.LError, "✗ "+err.Error())
+			return nil
+		}
+		m.snap = m.eng.Snapshot()
+		m.addInfo(orchestrator.LSuccess, "🧠 Local memory: "+b+" (saved to config.toml)")
+		return nil
+	case "show":
+		cfg := m.eng.Config()
+		txt, err := orchestrator.ReadRepoMemory(m.repo, cfg.Memory.EffectiveMaxBytes())
+		p := tildify(orchestrator.MemorySummaryPath(m.repo))
+		if err != nil {
+			m.addInfo(orchestrator.LInfo, fmt.Sprintf("🧠 Local memory: `%s` (cap: %d bytes · %s · %v)", cfg.Memory.Backend, cfg.Memory.EffectiveMaxBytes(), p, err))
+			return nil
+		}
+		md := fmt.Sprintf("### Local Repo Memory (`%s` · cap %d bytes)\n\nPath: `%s`\n\n%s", cfg.Memory.Backend, cfg.Memory.EffectiveMaxBytes(), p, txt)
+		m.add(&block{kind: bkMarkdown, text: md, final: true})
+		m.refreshStream(true)
+		return nil
+	case "clear":
+		if err := m.eng.ClearRepoMemory(); err != nil {
+			m.addInfo(orchestrator.LError, "✗ "+err.Error())
+			return nil
+		}
+		m.snap = m.eng.Snapshot()
+		m.addInfo(orchestrator.LSuccess, "🧠 Local memory cleared for this repository.")
+		return nil
+	case "cap":
+		if len(fields) < 2 {
+			m.addInfo(orchestrator.LWarn, "usage: /memory cap <bytes>")
+			return nil
+		}
+		n, err := strconv.Atoi(fields[1])
+		if err != nil {
+			m.addInfo(orchestrator.LWarn, "usage: /memory cap <bytes>")
+			return nil
+		}
+		applied, err := m.eng.SetMemoryMaxBytes(n)
+		if err != nil {
+			m.addInfo(orchestrator.LWarn, "✗ "+err.Error())
+			return nil
+		}
+		m.snap = m.eng.Snapshot()
+		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("🧠 Local memory cap: %d bytes (saved to config.toml)", applied))
+		return nil
+	default:
+		b, err := m.eng.SetMemoryBackend(sub)
+		if err != nil {
+			m.addInfo(orchestrator.LWarn, "usage: /memory [off|local|show|clear|cap <bytes>]")
+			return nil
+		}
+		m.snap = m.eng.Snapshot()
+		m.addInfo(orchestrator.LSuccess, "🧠 Local memory: "+b+" (saved to config.toml)")
+		return nil
+	}
 }
 
 func (m *Model) cmdRemember(arg string) tea.Cmd {
@@ -658,6 +762,11 @@ func (m *Model) cmdWorktree(rest string) tea.Cmd {
 
 func (m *Model) showContext() {
 	st := m.eng.ContextStats()
+	caps := m.eng.ProviderCapabilities()
+	provName := st.Provider
+	if provName == "" {
+		provName = m.eng.ProviderName()
+	}
 	conv := "(none)"
 	if len(st.ConventionFiles) > 0 {
 		conv = strings.Join(st.ConventionFiles, ", ")
@@ -672,10 +781,16 @@ func (m *Model) showContext() {
 	}
 	filled := clamp((st.Percent+5)/10, 0, 10)
 	bar := strings.Repeat("█", filled) + strings.Repeat("░", 10-filled)
-	effort := st.Effort
-	if effort == "" {
-		effort = "auto"
+	optParts := []string{"caveman: `" + st.Caveman + "`"}
+	if caps.Effort {
+		effort := st.Effort
+		if effort == "" {
+			effort = "auto"
+		}
+		optParts = append(optParts, "effort: `"+effort+"`")
 	}
+	optParts = append(optParts, fmt.Sprintf("rtk compress: %v", st.TokenCompress))
+	optParts = append(optParts, fmt.Sprintf("economy: %v (saved ~%s tok)", st.EconomyMode, humanInt(st.SavedTokens)))
 	roleInfo := st.ActiveModel
 	if st.ActiveRole != "" {
 		roleInfo += " (" + st.ActiveRole + ")"
@@ -685,23 +800,27 @@ func (m *Model) showContext() {
 			"`[%s]` **%d%%** · **%s / %s tok** (auto-compact: %d%%)\n\n"+
 			"| Component | Value |\n"+
 			"|---|---|\n"+
+			"| Provider | `%s` |\n"+
 			"| Active model | `%s` (heavy: `%s` · fast: `%s`) |\n"+
-			"| Token optimization | caveman: `%s` · effort: `%s` · rtk compress: %v · economy: %v (saved ~%s tok) |\n"+
+			"| Token optimization | %s |\n"+
 			"| Last turn input tokens | %s tok |\n"+
 			"| Repo conventions (`AGENTS.md`/`CLAUDE.md`) | %s |\n"+
 			"| Local user rules (auto-loaded) | %s (%d bytes) |\n"+
 			"| `/remember` rules | %d bytes |\n"+
 			"| Pinned files (`/pin`) | %s (%d bytes) |\n"+
+			"| Local memory (`/memory`) | `%s` (%d bytes) |\n"+
 			"| `GOAL.md` / `SPEC.md` / `PLAN.md` | %d / %d / %d bytes |\n"+
 			"| `COMPACT.md` / Feedback / `!bash` | %d / %d / %d bytes |\n\n"+
 			"> Use `/pin <file>` to lock important files into context, or `/compact [focus]` to summarize manually.",
 		bar, st.Percent, humanInt(st.EstimatedTokens), humanInt(st.ContextWindow), st.AutoCompactPct,
+		provName,
 		roleInfo, st.HeavyModel, st.FastModel,
-		st.Caveman, effort, st.TokenCompress, st.EconomyMode, humanInt(st.SavedTokens),
+		strings.Join(optParts, " · "),
 		humanInt(st.LastInputTokens), conv,
 		grules, st.GlobalRulesBytes,
 		st.RulesBytes,
 		pins, st.PinnedBytes,
+		st.MemoryBackend, st.MemoryBytes,
 		st.GoalBytes, st.SpecBytes, st.PlanBytes,
 		st.CompactBytes, st.FeedbackBytes, st.BashBytes)
 	m.add(&block{kind: bkMarkdown, text: md, final: true})
@@ -735,15 +854,36 @@ func (m *Model) showCommands() {
 
 func (m *Model) showConfig() {
 	cfg := m.eng.Config()
+	provName := m.eng.ProviderName()
+	caps := m.eng.ProviderCapabilities()
+	var capParts []string
+	if caps.Mode {
+		capParts = append(capParts, fmt.Sprintf("**Coder mode:** `%s`", cfg.CoderMode))
+	}
+	if caps.PrintTimeout {
+		capParts = append(capParts, fmt.Sprintf("**Print timeout:** `%s`", cfg.PrintTimeout))
+	}
+	if caps.Effort {
+		eff := cfg.Effort
+		if eff == "" {
+			eff = "auto"
+		}
+		capParts = append(capParts, fmt.Sprintf("**Effort:** `%s`", eff))
+	}
+	capLine := ""
+	if len(capParts) > 0 {
+		capLine = "\n- " + strings.Join(capParts, " · ")
+	}
 	md := fmt.Sprintf(`### Global Configuration
 
 - **File:** `+"`%s`"+`
 - **Custom commands:** `+"`%s`"+`
+- **Provider:** `+"`%s`"+`
 - **Heavy model / chain:** `+"`%s`"+` (%s)
 - **Fast model / chain:** `+"`%s`"+` (%s)
-- **MAX_ITER:** %d · **Delay:** %ds · **Reset every:** %d
-- **Coder mode:** `+"`%s`"+` · **Print timeout:** `+"`%s`"+`
+- **MAX_ITER:** %d · **Delay:** %ds · **Reset every:** %d%s
 - **Economy mode:** %v · **Auto-compact:** %d%%
+- **Local memory:** `+"`%s`"+` (cap: %d bytes)
 - **Notifications (OSC 9 / BEL / notify-send):** %v
 - **Context window:** %s tok
 - **Per-repo overrides:** %d repo(s)
@@ -751,11 +891,13 @@ func (m *Model) showConfig() {
 > Edit the file above and run `+"`/reload`"+` to apply without restarting the TUI.`,
 		tildify(orchestrator.ConfigPath()),
 		tildify(orchestrator.CommandsDir()),
+		provName,
 		cfg.HeavyModel, strings.Join(cfg.EffectiveHeavyChain(), " → "),
 		cfg.FastModel, strings.Join(cfg.EffectiveFastChain(), " → "),
 		cfg.MaxIter, cfg.IterDelaySec, cfg.ResetEvery,
-		cfg.CoderMode, cfg.PrintTimeout,
+		capLine,
 		cfg.EconomyMode, cfg.AutoCompactPct,
+		cfg.Memory.Backend, cfg.Memory.EffectiveMaxBytes(),
 		cfg.Notifications,
 		humanInt(cfg.ContextWindow),
 		len(cfg.Repos))
@@ -765,6 +907,10 @@ func (m *Model) showConfig() {
 
 func (m *Model) showStatus() {
 	s := m.eng.Snapshot()
+	provName := s.Provider
+	if provName == "" {
+		provName = m.eng.ProviderName()
+	}
 	rt := orchestrator.BuildRuntimeStatus(os.Getpid(), s, m.repo)
 	sessLabel := s.SessionID
 	if sessLabel == "" {
@@ -777,20 +923,24 @@ func (m *Model) showStatus() {
 	if m.repo.IsWorktree {
 		wtLine = fmt.Sprintf("\n- **Worktree:** `%s` (main repo: `%s`)", m.repo.WorktreeName, tildify(m.repo.MainRepo))
 	}
+	modelVal := s.Model
+	if modelVal == "" {
+		modelVal = s.Heavy
+	}
 	md := fmt.Sprintf(
 		"### Runtime Status\n\n"+
 			"- **State:** `%s` · **Mode:** `%s` · **Phase:** `%s`\n"+
+			"- **Provider:** `%s` · **Model:** `%s` · **Context:** %d%%\n"+
 			"- **Folder:** `%s`\n"+
 			"- **Branch:** `%s`%s\n"+
 			"- **Session:** `%s` · **Iteration:** %d/%d\n"+
-			"- **Model:** `%s` · **Context:** %d%%\n"+
 			"- **Verify:** `%s` · **Review:** `%s`\n"+
 			"- **Status file (`herdr`):** `%s/%d.json`",
 		rt.State, s.ExecMode, s.Phase,
+		provName, modelVal, s.ContextPct,
 		tildify(m.repo.Cwd),
 		m.repo.Branch, wtLine,
 		sessLabel, s.Iter, s.MaxIter,
-		s.Model, s.ContextPct,
 		s.Verify, s.Verdict,
 		tildify(orchestrator.StatusDir()), rt.PID)
 	m.add(&block{kind: bkMarkdown, text: md, final: true})
@@ -816,7 +966,7 @@ func (m *Model) showHotkeys() {
 | ` + "`Ctrl+O`" + ` | Expand / collapse tool & verifier output details |
 | ` + "`↑` / `↓`" + ` | Browse prompt history / navigate popup |
 | ` + "`PgUp` / `PgDn`" + ` | Scroll viewport |
-| ` + "`Ctrl+C`" + ` | Dismiss popup/selection, stop active ` + "`agy`" + `, clear input, or prompt quit confirmation when idle |
+| ` + "`Ctrl+C`" + ` | Dismiss popup/selection, stop active agent, clear input, or prompt quit confirmation when idle |
 | ` + "`!cmd` / `!!cmd`" + ` | Run inline shell (` + "`!`" + ` attaches to context, ` + "`!!`" + ` stays local) |`
 	m.add(&block{kind: bkMarkdown, text: md, final: true})
 	m.refreshStream(true)
@@ -849,6 +999,38 @@ func (m *Model) cmdTelegram(rest string) tea.Cmd {
 		m.addInfo(orchestrator.LWarn, "usage: /telegram [status|test|pair]")
 	}
 	return nil
+}
+
+func (m *Model) cmdScan(rest string) tea.Cmd {
+	args := strings.Fields(strings.TrimSpace(rest))
+	var staged bool
+	switch {
+	case len(args) == 0:
+		staged = false
+	case len(args) == 1 && (args[0] == "staged" || args[0] == "--staged"):
+		staged = true
+	default:
+		m.addInfo(orchestrator.LWarn, "Usage: /scan [staged]")
+		return nil
+	}
+	label := "/scan"
+	scope := "working tree"
+	if staged {
+		label = "/scan staged"
+		scope = "staged diff"
+	}
+	m.addUser(label)
+	findings, err := orchestrator.ScanRepoDiffSecrets(m.eng.Context(), m.eng.Repo().Root, staged)
+	if err != nil {
+		m.addInfo(orchestrator.LError, "✗ "+err.Error())
+		return m.switchTab(tabStream)
+	}
+	if len(findings) == 0 {
+		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Secret scan clean (%s): no leaked secrets detected.", scope))
+	} else {
+		m.addInfo(orchestrator.LWarn, fmt.Sprintf("⚠ Secret scan (%s) found %d potential secret(s):\n%s", scope, len(findings), orchestrator.FormatSecretFindings(findings)))
+	}
+	return m.switchTab(tabStream)
 }
 
 func (m *Model) showHelp() {

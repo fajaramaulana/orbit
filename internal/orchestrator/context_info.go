@@ -80,6 +80,7 @@ func ParsePlanProgress(planMD string, completedIter int) PlanProgress {
 // ContextStats summarizes active prompt/context usage for `/context` and the
 // status bar context meter.
 type ContextStats struct {
+	Provider         string
 	ActiveModel      string
 	ActiveRole       string
 	HeavyModel       string
@@ -88,6 +89,8 @@ type ContextStats struct {
 	Effort           string
 	TokenCompress    bool
 	EconomyMode      bool
+	MemoryBackend    string
+	MemoryBytes      int
 	SavedTokens      int
 	AutoCompactPct   int
 	EstimatedTokens  int
@@ -116,6 +119,7 @@ func (e *Engine) ContextStats() ContextStats {
 	snap := e.Snapshot()
 
 	st := ContextStats{
+		Provider:        snap.Provider,
 		ActiveModel:     snap.Model,
 		ActiveRole:      snap.ActiveRole,
 		HeavyModel:      cfg.HeavyModel,
@@ -124,6 +128,7 @@ func (e *Engine) ContextStats() ContextStats {
 		Effort:          cfg.Effort,
 		TokenCompress:   cfg.TokenCompress,
 		EconomyMode:     cfg.EconomyMode,
+		MemoryBackend:   cfg.Memory.Backend,
 		SavedTokens:     snap.SavedTokens,
 		AutoCompactPct:  cfg.AutoCompactPct,
 		ContextWindow:   cfg.ContextWindow,
@@ -148,6 +153,12 @@ func (e *Engine) ContextStats() ContextStats {
 	if pinned := e.pinnedFilesSection(); pinned != "" {
 		st.PinnedBytes = len(pinned)
 		artifactBytes += st.PinnedBytes
+	}
+	if cfg.Memory.IsLocal() {
+		if mem, err := LoadRepoMemorySection(repo, cfg.Memory.EffectiveMaxBytes()); err == nil && mem != "" {
+			st.MemoryBytes = len(mem)
+			artifactBytes += st.MemoryBytes
+		}
 	}
 	e.mu.Lock()
 	for _, b := range e.bashCtxs {

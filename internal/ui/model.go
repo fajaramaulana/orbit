@@ -3,6 +3,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -85,11 +86,12 @@ type Model struct {
 	width, height int
 	ready         bool
 
-	tab       int
-	vps       [3]viewport.Model
-	vpContent [3]string
-	ta        textarea.Model
-	spin      spinner.Model
+	tab               int
+	vps               [3]viewport.Model
+	vpContent         [3]string
+	ta                textarea.Model
+	taLastVisualLines int
+	spin              spinner.Model
 
 	mode  inputMode
 	await orchestrator.InputMode
@@ -496,7 +498,7 @@ func (m *Model) handleGlobalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 			return nil, true
 		}
 		if m.eng.Interrupt() {
-			m.addInfo(orchestrator.LWarn, "■ Stopping agy process (process group)…")
+			m.addInfo(orchestrator.LWarn, fmt.Sprintf("■ Stopping %s process (process group)…", m.eng.ProviderName()))
 			return nil, true
 		}
 		if strings.TrimSpace(m.ta.Value()) != "" {
@@ -1047,9 +1049,14 @@ func (m *Model) loadDiff() tea.Cmd {
 }
 
 func (m *Model) loadModels() tea.Cmd {
-	bin, _ := m.eng.AgyBinary()
+	prov := m.eng.Provider()
+	bin, _ := m.eng.ProviderBinary()
 	return func() tea.Msg {
-		ms, err := runner.ListModels(context.Background(), bin)
+		if prov == nil {
+			ms, err := runner.ListModels(context.Background(), bin)
+			return modelsMsg{models: ms, err: err}
+		}
+		ms, err := prov.ListModels(context.Background(), bin)
 		return modelsMsg{models: ms, err: err}
 	}
 }

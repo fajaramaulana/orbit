@@ -129,6 +129,7 @@ func (e *Engine) interview(ctx context.Context) error {
 			role = prompts.GoalInterviewer
 		}
 		full := prompts.Compose(role, e.repoContext(),
+			e.memorySection(),
 			goalSection(s),
 			"# USER TASK\n"+s.Task,
 			bashCtx,
@@ -250,10 +251,11 @@ func (e *Engine) planPhase(ctx context.Context, feedback string) error {
 	conventions := LoadRepoConventionsForTask(e.Repo(), s.Task)
 	guardrails := cfg.EffectiveGuardrails(e.Repo())
 	guardSec := FormatGuardrailsPrompt(guardrails)
-	full := prompts.Compose(prompts.Planner, e.repoContext(), conventions, guardSec,
+	memSec := e.memorySection()
+	full := prompts.Compose(prompts.Planner, e.repoContext(), conventions, guardSec, memSec,
 		goalSec, "# SPEC.md\n"+runner.TruncateMiddle(spec, capSpec))
 	if feedback != "" {
-		full = prompts.Compose(prompts.Planner, e.repoContext(), conventions, guardSec,
+		full = prompts.Compose(prompts.Planner, e.repoContext(), conventions, guardSec, memSec,
 			goalSec,
 			"# SPEC.md\n"+runner.TruncateMiddle(spec, capSpec),
 			"# PREVIOUS PLAN\n"+runner.TruncateMiddle(prevPlan, capPlan),
@@ -323,7 +325,7 @@ func (e *Engine) loop(ctx context.Context) error {
 		cfg := e.Config()
 		iter := s.CompletedIter + 1
 		if iter > s.MaxIter {
-			e.finishMaxIter(s.MaxIter, cfg.MaxIter)
+			e.finishMaxIter(ctx, s.MaxIter, cfg.MaxIter)
 			return nil
 		}
 		if !first {
@@ -429,6 +431,26 @@ func (e *Engine) loop(ctx context.Context) error {
 			return err
 		}
 		if verdict == VerdictApprove {
+			var prRes *PRWorkflowResult
+			if cfg.PRWorkflow.IsEnabled() {
+				if repo := e.Repo(); repo.IsGit {
+					e.mu.Lock()
+					deps := e.prDeps
+					e.mu.Unlock()
+					if _, hasOrigin := HasOriginRemote(ctx, repo.Root, deps); hasOrigin {
+						res, prErr := e.RunPRWorkflow(ctx, deps)
+						if prErr != nil {
+							if ctx.Err() != nil {
+								return ctx.Err()
+							}
+							e.info(LWarn, "⚠ PR/MR workflow warning: %v", prErr)
+						}
+						if res.RemoteURL != "" || res.Error != "" {
+							prRes = &res
+						}
+					}
+				}
+			}
 			e.update(func(s *Session) {
 				s.Verdict = VerdictApprove
 				s.RecordAttempt(IterAttempt{
@@ -441,7 +463,7 @@ func (e *Engine) loop(ctx context.Context) error {
 				s.ResumeAt = ""
 				s.PauseReason = ""
 			})
-			e.success(iter)
+			e.success(ctx, iter, prRes)
 			return nil
 		}
 		e.update(func(s *Session) {
@@ -461,7 +483,7 @@ func (e *Engine) loop(ctx context.Context) error {
 	}
 }
 
-func (e *Engine) finishMaxIter(maxIter, nextExtra int) {
+func (e *Engine) finishMaxIter(ctx context.Context, maxIter, nextExtra int) {
 	e.update(func(s *Session) { s.Status = StatusMaxIter; s.PauseReason = "MAX_ITER reached" })
 	e.displayPhase(PhaseIdle)
 	e.info(LError, "✗ MAX_ITER (%d) reached without APPROVE. Check /diff. /resume adds %d more iterations.", maxIter, nextExtra)
@@ -471,6 +493,7 @@ func (e *Engine) finishMaxIter(maxIter, nextExtra int) {
 		maxIter, stat, effMD)
 	if s := e.session(); s != nil {
 		_ = s.WriteDoc("SUMMARY.md", summary)
+		e.updateSessionMemory(ctx, s)
 	}
 	e.emit(MarkdownMsg{Body: summary})
 	e.runLifecycleHook(e.root, HookOnFail, StatusMaxIter)
@@ -643,6 +666,7 @@ func (e *Engine) codeStep(ctx context.Context, iter int) error {
 			extra = "\n\n" + s.LastFeedback
 		}
 		prompt = prompts.Compose(prompts.Coder, e.repoContext(), conventions, guardSec,
+			e.memorySection(),
 			e.pinnedFilesSection(),
 			e.consumeBashContexts(),
 			goalSec,
@@ -778,6 +802,7 @@ func (e *Engine) condensedCoderPrompt(s *Session, iter int, spec, plan, bashCtx 
 		spec = runner.TruncateMiddle(spec, capSpec/2)
 	}
 	return prompts.Compose(prompts.Coder, e.repoContext(), LoadRepoConventionsForTask(e.Repo(), s.Task), guardSec,
+		e.memorySection(),
 		e.pinnedFilesSection(),
 		bashCtx,
 		goalSection(s),
@@ -911,6 +936,7 @@ func (e *Engine) runVerifier(ctx context.Context, logName string) verifier.Repor
 		e.mu.Lock()
 		e.verify = "FAIL"
 		e.lastVerifyOut = rep.FailureLog(capFeedback)
+		e.lastVerifySummary = fmt.Sprintf("- `hook:pre_verify` (`%s`): FAIL (exit %d)", hr.Cmd, sr.ExitCode)
 		if e.sess != nil {
 			e.sess.VerifyStatus = "FAIL"
 			_ = e.sess.Save()
@@ -957,9 +983,24 @@ func (e *Engine) runVerifier(ctx context.Context, logName string) verifier.Repor
 	case !rep.Passed():
 		status = "FAIL"
 	}
+	var stepLines []string
+	for _, r := range rep.Results {
+		resTag := "PASS"
+		if !r.OK() {
+			resTag = "FAIL"
+		}
+		stepLines = append(stepLines, fmt.Sprintf("- `%s` (`%s`): %s (exit %d, %s)",
+			r.Step.Name, r.Step.Cmd, resTag, r.ExitCode, r.Duration.Round(time.Millisecond)))
+	}
+	if len(stepLines) == 0 {
+		stepLines = append(stepLines, "- Gate 1: PASS (no verification commands detected)")
+	}
+	verifySummary := strings.Join(stepLines, "\n")
+
 	e.mu.Lock()
 	e.verify = status
 	e.lastVerifyOut = rep.FailureLog(capFeedback)
+	e.lastVerifySummary = verifySummary
 	if e.lastVerifyOut == "" && status == "PASS" {
 		e.lastVerifyOut = "Gate 1 PASS (all verification commands passed)"
 	}
@@ -975,7 +1016,7 @@ func (e *Engine) runVerifier(ctx context.Context, logName string) verifier.Repor
 	return rep
 }
 
-func (e *Engine) success(iter int) {
+func (e *Engine) success(ctx context.Context, iter int, prRes *PRWorkflowResult) {
 	s := e.session()
 	if s != nil {
 		if goalDoc := s.ReadDoc("GOAL.md"); strings.Contains(goalDoc, "- [ ] ") {
@@ -990,6 +1031,10 @@ func (e *Engine) success(iter int) {
 	e.displayPhase(PhaseIdle)
 	dur := time.Since(s.CreatedAt).Round(time.Second)
 	effMD := FormatEfficiencyMarkdown(e.SessionEfficiencyReport(), e.SessionTelemetrySnapshot())
+	footer := "> Changes are **not committed**. Inspect with `/diff`, then commit manually when ready.\n> Type a follow-up instruction or a new task below."
+	if prRes != nil {
+		footer = formatPRSummarySection(*prRes)
+	}
 	summary := fmt.Sprintf(`## ✅ DONE — loop succeeded
 
 | | |
@@ -1008,14 +1053,38 @@ func (e *Engine) success(iter int) {
 
 %s
 
-> Changes are **not committed**. Inspect with `+"`/diff`"+`, then commit manually when ready.
-> Type a follow-up instruction or a new task below.`,
-		oneLineStr(s.Task, 80), iter, s.MaxIter, dur, s.TotalTokens, stat, effMD)
+%s`,
+		oneLineStr(s.Task, 80), iter, s.MaxIter, dur, s.TotalTokens, stat, effMD, footer)
 	_ = s.WriteDoc("SUMMARY.md", summary)
 	s.AppendTimeline("SUCCESS iter=%d", iter)
+	e.updateSessionMemory(ctx, s)
 	e.runLifecycleHook(e.root, HookOnDone, StatusSuccess)
 	e.emit(MarkdownMsg{Body: summary})
 	e.awaitMode(AwaitIdle, "")
+}
+
+func formatPRSummarySection(res PRWorkflowResult) string {
+	var b strings.Builder
+	b.WriteString("### Git + PR/MR Workflow\n\n")
+	if res.TopicBranch != "" {
+		fmt.Fprintf(&b, "- **Branch:** `%s` → `%s`\n", res.TopicBranch, res.BaseBranch)
+	}
+	if res.Fallback {
+		b.WriteString("- **Status:** CLI unavailable/unauthenticated — branch pushed, manual PR/MR needed.\n")
+		if res.Title != "" {
+			fmt.Fprintf(&b, "- **Title:** `%s`\n", res.Title)
+		}
+		if res.Description != "" {
+			b.WriteString("\n" + res.Description + "\n")
+		}
+	} else if res.PRURL != "" {
+		fmt.Fprintf(&b, "- **PR/MR:** %s\n", res.PRURL)
+		fmt.Fprintf(&b, "- **CI:** %s · **LGTM posted:** %v · **Telegram:** %v\n", res.CIStatus, res.LGTMPosted, res.TelegramSent)
+	}
+	if res.Error != "" {
+		fmt.Fprintf(&b, "- **Warning:** %s\n", res.Error)
+	}
+	return strings.TrimSpace(b.String())
 }
 
 func sectionIf(header, body string) string {

@@ -326,7 +326,7 @@ func TestInterruptKillsAndCheckpoints(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "agy")
 	_ = os.WriteFile(script, []byte("#!/bin/sh\necho '{\"event\":\"init\",\"conversation_id\":\"c\"}'\nsleep 300\n"), 0o755)
 	h.e.mu.Lock()
-	h.e.agyBin = script
+	h.e.providerBin = script
 	h.e.runFunc = runner.Run
 	h.e.mu.Unlock()
 	_ = h.e.StartTask("x")
@@ -734,7 +734,7 @@ sleep 5
 		t.Fatal(err)
 	}
 	h.e.mu.Lock()
-	h.e.agyBin = script
+	h.e.providerBin = script
 	h.e.runFunc = runner.Run
 	h.e.mu.Unlock()
 

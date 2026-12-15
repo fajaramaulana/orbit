@@ -1937,3 +1937,305 @@ func TestBracketedPastePNGInvalidAndOversizeError(t *testing.T) {
 		assertErrorNoInsert(t, m)
 	})
 }
+
+func TestUIMemoryCommandAndContextDisplay(t *testing.T) {
+	m := newTestModel(t)
+
+	// Autocomplete filter "mem" matches /memory.
+	matches := filterCommands(m.AllCommands(), "mem")
+	found := false
+	for _, c := range matches {
+		if c.Name == "/memory" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected /memory match for 'mem', got %+v", matches)
+	}
+
+	// Default memory backend is off; status bar should not show "mem".
+	if m.eng.Config().Memory.IsLocal() {
+		t.Fatal("expected memory backend off by default")
+	}
+	if v := m.View(); strings.Contains(v, "🧠 mem") {
+		t.Fatalf("did not expect mem badge when memory is off:\n%s", v)
+	}
+
+	// /memory local enables local backend and renders status badge.
+	m.runCommand("/memory local")
+	if !m.eng.Config().Memory.IsLocal() || m.snap.MemoryBackend != orchestrator.MemoryBackendLocal {
+		t.Fatalf("expected /memory local to enable local backend, got cfg=%+v snap=%q", m.eng.Config().Memory, m.snap.MemoryBackend)
+	}
+	if v := m.View(); !strings.Contains(v, "mem") {
+		t.Fatalf("expected mem badge in status bar:\n%s", v)
+	}
+
+	// /memory cap 2048 updates max_bytes.
+	m.runCommand("/memory cap 2048")
+	if m.eng.Config().Memory.MaxBytes != 2048 {
+		t.Fatalf("expected memory max_bytes=2048, got %d", m.eng.Config().Memory.MaxBytes)
+	}
+
+	// Seed memory_summary.md and run /memory show, /config, /context.
+	if _, err := orchestrator.WriteRepoMemory(m.repo, "## Facts\n- go test works", 2048); err != nil {
+		t.Fatalf("WriteRepoMemory: %v", err)
+	}
+	m.runCommand("/memory show")
+	m.runCommand("/config")
+	m.runCommand("/context")
+
+	var joined strings.Builder
+	for _, b := range m.blocks {
+		joined.WriteString(b.text)
+	}
+	out := joined.String()
+	for _, want := range []string{"go test works", "Local memory:** `local` (cap: 2048 bytes)", "Local memory (`/memory`) | `local`"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in UI output:\n%s", want, out)
+		}
+	}
+
+	// /memory clear removes memory_summary.md.
+	m.runCommand("/memory clear")
+	if _, err := orchestrator.ReadRepoMemory(m.repo, 2048); !os.IsNotExist(err) && err != orchestrator.ErrMemoryMissing {
+		t.Fatalf("expected ErrMemoryMissing after /memory clear, got %v", err)
+	}
+
+	// /memory off disables local backend and removes badge.
+	m.runCommand("/memory off")
+	if m.eng.Config().Memory.IsLocal() || m.snap.MemoryBackend != orchestrator.MemoryBackendOff {
+		t.Fatalf("expected /memory off to disable local backend")
+	}
+	if v := m.View(); strings.Contains(v, "🧠 mem") {
+		t.Fatalf("did not expect mem badge after /memory off:\n%s", v)
+	}
+}
+
+func TestTextareaMultilineAndSoftWrapVisibility(t *testing.T) {
+	t.Run("multi-newline Ctrl+J keeps all lines visible", func(t *testing.T) {
+		m := newTestModel(t)
+		m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+		m.mode = modePrompt
+		m.ta.Focus()
+
+		lines := []string{"alpha-1", "bravo-2", "charlie-3", "delta-4", "echo-5"}
+		for i, ln := range lines {
+			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(ln)})
+			if i < len(lines)-1 {
+				m.Update(tea.KeyMsg{Type: tea.KeyCtrlJ})
+			}
+		}
+
+		if m.ta.Height() != len(lines) {
+			t.Fatalf("ta.Height() = %d, want %d", m.ta.Height(), len(lines))
+		}
+		v := m.ta.View()
+		for _, ln := range lines {
+			if !strings.Contains(v, ln) {
+				t.Fatalf("expected %q visible in textarea view:\n%s", ln, v)
+			}
+		}
+	})
+
+	t.Run("soft-wrap expands height and shows all wrapped lines", func(t *testing.T) {
+		m := newTestModel(t)
+		m.Update(tea.WindowSizeMsg{Width: 46, Height: 30})
+		m.mode = modePrompt
+		m.ta.Focus()
+
+		// Inner width ~38; 3 distinct segments spanning >3 wrapped lines without '\n'.
+		longPrompt := "FIRSTWORD_AAA bbbbbbbbbbbbbbbbbbbb SECONDWORD_BBB cccccccccccccccccccc THIRDWORD_CCC"
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(longPrompt)})
+
+		wantLines := taVisualLines(m.ta.Value(), m.ta.Width())
+		if wantLines < 3 {
+			t.Fatalf("expected >=3 wrapped lines, got %d", wantLines)
+		}
+		if m.ta.Height() != wantLines {
+			t.Fatalf("ta.Height() = %d, want %d", m.ta.Height(), wantLines)
+		}
+		v := m.ta.View()
+		for _, tok := range []string{"FIRSTWORD_AAA", "SECONDWORD_BBB", "THIRDWORD_CCC"} {
+			if !strings.Contains(v, tok) {
+				t.Fatalf("expected wrapped token %q visible in textarea view:\n%s", tok, v)
+			}
+		}
+	})
+
+	t.Run("exceeding max height scrolls with indicator and cursor line visible", func(t *testing.T) {
+		m := newTestModel(t)
+		m.Update(tea.WindowSizeMsg{Width: 100, Height: 36})
+		m.mode = modePrompt
+		m.ta.Focus()
+
+		var lines []string
+		for i := 1; i <= 14; i++ {
+			lines = append(lines, "line-"+strings.Repeat("x", 3)+string(rune('A'+i-1)))
+		}
+		m.ta.SetValue(strings.Join(lines, "\n"))
+		m.ta.CursorEnd()
+		m.layout()
+
+		if m.ta.Height() != maxTextareaLines {
+			t.Fatalf("ta.Height() = %d, want cap %d", m.ta.Height(), maxTextareaLines)
+		}
+		if m.vps[m.tab].Height < 3 {
+			t.Fatalf("expected viewport height >= 3, got %d", m.vps[m.tab].Height)
+		}
+		view := m.View()
+		if !strings.Contains(view, "↕ 14/14") {
+			t.Fatalf("expected scroll indicator '↕ 14/14' in view:\n%s", view)
+		}
+		if !strings.Contains(m.ta.View(), lines[len(lines)-1]) {
+			t.Fatalf("expected cursor line %q visible in scrolled textarea:\n%s", lines[len(lines)-1], m.ta.View())
+		}
+	})
+}
+
+func TestTextareaCapViewportMinAndGoalWizard(t *testing.T) {
+	t.Run("short terminal caps textarea and preserves vh >= 3", func(t *testing.T) {
+		m := newTestModel(t)
+		m.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
+		m.mode = modePrompt
+		m.ta.Focus()
+
+		m.ta.SetValue("1\n2\n3\n4\n5\n6\n7\n8\n9\n10")
+		m.ta.CursorEnd()
+		m.layout()
+
+		if m.vps[m.tab].Height < 3 {
+			t.Fatalf("viewport height = %d, want >= 3", m.vps[m.tab].Height)
+		}
+		if gotH := lipgloss.Height(m.View()); gotH > m.height {
+			t.Fatalf("rendered height %d exceeds terminal height %d", gotH, m.height)
+		}
+	})
+
+	t.Run("goal wizard expands m.ta and shows scroll indicator", func(t *testing.T) {
+		m := newTestModel(t)
+		m.Update(tea.WindowSizeMsg{Width: 90, Height: 30})
+		m.openGoalWizard("")
+		m.layout()
+
+		m.ta.SetValue("Obj1\nObj2\nObj3\nObj4")
+		m.ta.CursorEnd()
+		m.layout()
+
+		if m.ta.Height() != 4 {
+			t.Fatalf("goal wizard ta.Height() = %d, want 4", m.ta.Height())
+		}
+		v := m.View()
+		for _, tok := range []string{"Obj1", "Obj2", "Obj3", "Obj4"} {
+			if !strings.Contains(v, tok) {
+				t.Fatalf("expected %q visible in goal wizard view:\n%s", tok, v)
+			}
+		}
+
+		// Exceed cap in goal wizard -> scroll indicator visible & vh >= 3.
+		var many []string
+		for i := 0; i < 12; i++ {
+			many = append(many, "GoalLine"+string(rune('A'+i)))
+		}
+		m.ta.SetValue(strings.Join(many, "\n"))
+		m.ta.CursorEnd()
+		m.layout()
+
+		if m.ta.Height() > maxTextareaLines {
+			t.Fatalf("goal wizard ta.Height() = %d exceeds %d", m.ta.Height(), maxTextareaLines)
+		}
+		if m.vps[m.tab].Height < 3 {
+			t.Fatalf("goal wizard viewport height = %d, want >= 3", m.vps[m.tab].Height)
+		}
+		if !strings.Contains(m.View(), "↕ 12/12") {
+			t.Fatalf("expected scroll indicator '↕ 12/12' in goal wizard view:\n%s", m.View())
+		}
+	})
+}
+
+func TestUIProviderDisplayAndGracefulCapabilities(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ORBIT_HOME", filepath.Join(home, "orbit-data"))
+	t.Setenv("ORBIT_CONFIG", filepath.Join(home, "orbit-cfg", "config.toml"))
+
+	binDir := t.TempDir()
+	gemBin := filepath.Join(binDir, "gemini")
+	if err := os.WriteFile(gemBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	repo := t.TempDir()
+	cfg := orchestrator.DefaultConfig()
+	cfg.Provider = "gemini"
+	cfg.Effort = "high" // should be hidden in status bar because gemini Capabilities().Effort == false
+	eng := orchestrator.New(repo, cfg)
+	t.Cleanup(eng.Shutdown)
+
+	m := New(eng, "0.2.0-test", "dark")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+
+	v := m.View()
+	if !strings.Contains(v, "autonomous loop · gemini") {
+		t.Fatalf("expected banner to show active provider 'gemini', got:\n%s", v)
+	}
+	if !strings.Contains(v, "◆ gemini:gemini-2.5-pro") {
+		t.Fatalf("expected status bar to show '◆ gemini:gemini-2.5-pro', got:\n%s", v)
+	}
+	if strings.Contains(v, "effort:high") {
+		t.Fatalf("expected effort pill hidden when provider does not support Effort, got:\n%s", v)
+	}
+
+	// /effort and /mcp should display graceful non-error messages.
+	m.runCommand("/effort high")
+	m.runCommand("/mcp")
+	streamView := m.View()
+	if !strings.Contains(streamView, "does not support --effort") {
+		t.Fatalf("expected graceful /effort info message, got:\n%s", streamView)
+	}
+	if !strings.Contains(streamView, "does not support MCP") {
+		t.Fatalf("expected graceful /mcp info message, got:\n%s", streamView)
+	}
+
+	// /context, /config, and /status show active provider and gate unsupported capability fields.
+	m.runCommand("/context")
+	m.runCommand("/config")
+	m.runCommand("/status")
+	var mdAll strings.Builder
+	for _, b := range m.blocks {
+		mdAll.WriteString(b.text)
+		mdAll.WriteByte('\n')
+	}
+	allText := mdAll.String()
+	for _, want := range []string{"| Provider | `gemini` |", "- **Provider:** `gemini`", "**Provider:** `gemini` · **Model:** `gemini-2.5-pro`"} {
+		if !strings.Contains(allText, want) {
+			t.Errorf("expected %q in /context, /config, /status output:\n%s", want, allText)
+		}
+	}
+	for _, forbidden := range []string{"effort:", "Coder mode", "Print timeout"} {
+		if strings.Contains(allText, forbidden) {
+			t.Errorf("expected unsupported capability field %q omitted for gemini, got:\n%s", forbidden, allText)
+		}
+	}
+
+	// /provider opens the provider picker.
+	m.runCommand("/provider")
+	if m.mode != modePicker || m.picker == nil || !strings.Contains(m.picker.title, "provider") {
+		t.Fatalf("expected /provider to open provider picker, got mode=%v picker=%+v", m.mode, m.picker)
+	}
+
+	// Switching provider via applyProvider invalidates banner block immediately without resize.
+	codexBin := filepath.Join(binDir, "codex")
+	if err := os.WriteFile(codexBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m.closePicker()
+	m.applyProvider("codex")
+	if !strings.Contains(m.blocks[0].cache, "autonomous loop · codex") {
+		t.Fatalf("expected banner block cache refreshed with new provider 'codex', got:\n%s", m.blocks[0].cache)
+	}
+	if !strings.Contains(m.blocks[0].cache, "gpt-5.4") {
+		t.Fatalf("expected banner block cache refreshed with codex default model, got:\n%s", m.blocks[0].cache)
+	}
+}

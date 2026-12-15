@@ -72,6 +72,7 @@ type Session struct {
 	ID              string            `json:"id"`
 	Name            string            `json:"name,omitempty"`
 	ParentID        string            `json:"parent_id,omitempty"`
+	Provider        string            `json:"provider,omitempty"`
 	ExecMode        ExecMode          `json:"exec_mode,omitempty"`
 	RepoCwd         string            `json:"repo_cwd"`
 	Task            string            `json:"task"`

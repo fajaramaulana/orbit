@@ -196,7 +196,7 @@ func (m *Model) handleAgentEvent(ev runner.Event) bool {
 			m.add(&block{kind: bkMarkdown, text: ev.Response, final: true, dirty: true})
 		}
 		if ev.Status != "" && !strings.EqualFold(ev.Status, "SUCCESS") {
-			m.addInfo(orchestrator.LWarn, "agy status: "+ev.Status+" "+ev.ErrorText)
+			m.addInfo(orchestrator.LWarn, m.eng.ProviderName()+" status: "+ev.Status+" "+ev.ErrorText)
 		}
 		// any tool still "running" at the end of a turn is considered finished
 		for _, b := range m.tools {
@@ -207,14 +207,14 @@ func (m *Model) handleAgentEvent(ev runner.Event) bool {
 		return true
 	case runner.KindError:
 		m.finalizeText()
-		m.addInfo(orchestrator.LError, "agy error: "+ev.ErrorText)
+		m.addInfo(orchestrator.LError, m.eng.ProviderName()+" error: "+ev.ErrorText)
 		return false
 	case runner.KindStderr:
 		t := strings.TrimSpace(ev.Text)
 		low := strings.ToLower(t)
 		if m.stderrN < 6 && (strings.HasPrefix(low, "error") || strings.HasPrefix(low, "fatal") || strings.Contains(low, "failed to start")) {
 			m.stderrN++
-			m.addInfo(orchestrator.LWarn, "agy: "+t)
+			m.addInfo(orchestrator.LWarn, m.eng.ProviderName()+": "+t)
 		}
 		return false
 	case runner.KindNonJSON:

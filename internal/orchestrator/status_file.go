@@ -24,6 +24,7 @@ type RuntimeStatus struct {
 	State         string    `json:"state"` // idle | working | waiting | paused | done | error
 	Iter          int       `json:"iter"`
 	MaxIter       int       `json:"max_iter"`
+	Provider      string    `json:"provider,omitempty"`
 	Model         string    `json:"model"`
 	PlanProgress  string    `json:"plan_progress,omitempty"`
 	UpdatedAt     time.Time `json:"updated_at"`
@@ -71,6 +72,7 @@ func BuildRuntimeStatus(pid int, snap Snapshot, repo RepoInfo) RuntimeStatus {
 		State:         RuntimeState(snap),
 		Iter:          snap.Iter,
 		MaxIter:       snap.MaxIter,
+		Provider:      snap.Provider,
 		Model:         snap.Model,
 		PlanProgress:  prog,
 		UpdatedAt:     time.Now(),

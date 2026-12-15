@@ -143,3 +143,96 @@ func TestReviewAndCommitSlashCommandsAndConfirmModal(t *testing.T) {
 		t.Fatalf("expected clean working tree after commit, got %+v", changed)
 	}
 }
+
+func TestScanSlashCommandAndPopup(t *testing.T) {
+	t.Setenv("ORBIT_HOME", t.TempDir())
+	t.Setenv("ORBIT_NO_GLOBAL_RULES", "1")
+
+	dir := initUITestGitRepo(t)
+	cfg := orchestrator.DefaultConfig()
+	cfg.AgyBin = "/usr/bin/true"
+	eng := orchestrator.New(dir, cfg)
+	t.Cleanup(eng.Shutdown)
+	m := New(eng, "0.9.8", "dark")
+	m.width, m.height, m.ready = 100, 30, true
+
+	gitStatus := func() string {
+		t.Helper()
+		cmd := exec.Command("git", "status", "--porcelain")
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git status failed: %v\n%s", err, out)
+		}
+		return string(out)
+	}
+
+	// 1. Slash popup discovers /scan on /sc
+	m.ta.SetValue("/sc")
+	m.updateSlashPopup()
+	foundScan := false
+	for _, cmd := range m.slash.matches {
+		if cmd.Name == "/scan" {
+			foundScan = true
+		}
+	}
+	if !foundScan {
+		t.Fatalf("expected /scan in slash popup matches, got %+v", m.slash.matches)
+	}
+	m.ta.Reset()
+	m.slash.active = false
+
+	// 2. /scan on clean repo renders clean status
+	m.runCommand("/scan")
+	last := m.blocks[len(m.blocks)-1].text
+	if !strings.Contains(last, "Secret scan clean") {
+		t.Fatalf("expected clean scan message, got %q", last)
+	}
+
+	// 3. Add secret file: /scan reports finding without raw secret; /scan staged is clean
+	ghKey := "ghp_1234567890abcdefghijklmnopqrstuv"
+	if err := os.WriteFile(filepath.Join(dir, "leak.go"), []byte("package main\nvar s = \""+ghKey+"\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	beforeStatus := gitStatus()
+
+	m.runCommand("/scan")
+	last = m.blocks[len(m.blocks)-1].text
+	if !strings.Contains(last, "leak.go:2") || !strings.Contains(last, "github_token") || strings.Contains(last, ghKey) {
+		t.Fatalf("unexpected /scan output: %q", last)
+	}
+
+	m.runCommand("/scan staged")
+	last = m.blocks[len(m.blocks)-1].text
+	if !strings.Contains(last, "Secret scan clean (staged diff)") {
+		t.Fatalf("expected clean staged scan, got %q", last)
+	}
+	if afterStatus := gitStatus(); afterStatus != beforeStatus {
+		t.Fatalf("/scan mutated git repo:\nbefore:\n%s\nafter:\n%s", beforeStatus, afterStatus)
+	}
+
+	// 4. Stage secret file: /scan staged reports finding without raw secret
+	cmd := exec.Command("git", "add", "leak.go")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git add failed: %v\n%s", err, out)
+	}
+	beforeStatus = gitStatus()
+
+	m.runCommand("/scan staged")
+	last = m.blocks[len(m.blocks)-1].text
+	if !strings.Contains(last, "leak.go:2") || !strings.Contains(last, "github_token") || strings.Contains(last, ghKey) {
+		t.Fatalf("unexpected /scan staged output: %q", last)
+	}
+
+	// 5. Malformed arg renders usage warning
+	m.runCommand("/scan badarg")
+	last = m.blocks[len(m.blocks)-1].text
+	if !strings.Contains(last, "Usage: /scan [staged]") {
+		t.Fatalf("expected usage warning for /scan badarg, got %q", last)
+	}
+
+	if afterStatus := gitStatus(); afterStatus != beforeStatus {
+		t.Fatalf("/scan mutated git repo:\nbefore:\n%s\nafter:\n%s", beforeStatus, afterStatus)
+	}
+}
