@@ -65,7 +65,7 @@ var builtinCommands = []CommandDef{
 	{Name: "/remember", Aliases: []string{"/rule"}, Args: "[rule|clear|edit]", Description: "Save persistent per-repo correction rules (zero repo clutter)", Category: "Extensions"},
 	{Name: "/worktree", Aliases: []string{"/wt"}, Args: "[list|add|remove]", Description: "Manage git worktrees (list, add, or remove)", Category: "Extensions"},
 	{Name: "/provider", Args: "[agy|claude|codex|gemini]", Description: "Switch active agent CLI provider", Category: "Execution"},
-	{Name: "/model", Aliases: []string{"/models"}, Args: "[heavy] [fast]", Description: "Switch heavy/fast model pair", Category: "Execution"},
+	{Name: "/model", Aliases: []string{"/models"}, Args: "[heavy] [fast] | plan|coder <model|default>", Description: "Switch heavy/fast or per-phase models", Category: "Execution"},
 	{Name: "/mode", Args: "[loop|direct|ask]", Description: "Switch execution mode (LOOP / DIRECT / ASK)", Category: "Execution"},
 	{Name: "/quick", Aliases: []string{"/q!"}, Args: "<prompt>", Description: "One-shot fast turn outside the 5-phase loop", Category: "Execution", NeedsArgs: true},
 	{Name: "/done", Description: "Finish Discovery phase and generate PLAN.md", Category: "Execution"},

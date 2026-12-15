@@ -224,6 +224,37 @@ func (e *Engine) SetModels(heavy, fast string) error {
 	return SaveConfig(cfg)
 }
 
+// SetPhaseModels updates and persists optional per-phase overrides (planner_model
+// and coder_model). Pass "" to leave a field unchanged, or "-"/"default"/"none"
+// to clear the override back to the heavy/fast default.
+func (e *Engine) SetPhaseModels(planner, coder string) error {
+	norm := func(v string) (string, bool) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return "", false
+		}
+		switch strings.ToLower(v) {
+		case "-", "default", "none", "clear":
+			return "", true
+		default:
+			return v, true
+		}
+	}
+	e.mu.Lock()
+	if p, ok := norm(planner); ok {
+		e.cfg.PlannerModel = p
+	}
+	if c, ok := norm(coder); ok {
+		e.cfg.CoderModel = c
+	}
+	e.cfg.normalize()
+	cfg := e.cfg
+	e.mu.Unlock()
+	e.resetRateLimits()
+	e.emitStatus()
+	return SaveConfig(cfg)
+}
+
 // Sessions lists resumable sessions for this repo.
 func (e *Engine) Sessions() []*Session { return ListSessions(e.Repo(), true) }
 

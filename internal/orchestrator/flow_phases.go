@@ -238,9 +238,10 @@ func (e *Engine) writeSpec(_ context.Context) error {
 func (e *Engine) planPhase(ctx context.Context, feedback string) error {
 	s := e.session()
 	cfg := e.Config()
-	title := "Phase 2 · PLAN — planner · " + cfg.HeavyModel
+	planModel := cfg.EffectivePlannerModel()
+	title := "Phase 2 · PLAN — planner · " + planModel
 	if feedback != "" {
-		title = "Phase 2 · Revising PLAN — planner · " + cfg.HeavyModel
+		title = "Phase 2 · Revising PLAN — planner · " + planModel
 	}
 	e.setPhase(PhasePlan, title)
 	e.update(func(s *Session) { s.Status = StatusPlanning })
@@ -263,8 +264,8 @@ func (e *Engine) planPhase(ctx context.Context, feedback string) error {
 	}
 	a := agentRun{
 		role:    prompts.Planner,
-		model:   cfg.HeavyModel,
-		chain:   cfg.EffectiveHeavyChain(),
+		model:   planModel,
+		chain:   cfg.EffectivePlannerChain(),
 		effort:  EffectiveEffort(cfg, prompts.Planner, false, 0, false),
 		mode:    cfg.ReadOnlyMode,
 		prompt:  full,
@@ -688,6 +689,9 @@ func (e *Engine) codeStep(ctx context.Context, iter int) error {
 	chain := cfg.EffectiveHeavyChain()
 	if isFast {
 		chain = cfg.EffectiveFastChain()
+	}
+	if cm := strings.TrimSpace(cfg.CoderModel); cm != "" && model == cm {
+		chain = buildModelChain(cm, chain)
 	}
 	isEscalated := !isFast && (s.FastFails >= 2 || s.LastFailure == "review" || s.LastFailure == "coder_error")
 	res, err := e.runAgent(ctx, agentRun{

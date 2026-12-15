@@ -872,3 +872,49 @@ func TestConfigNormalizeAutoCompactAndEconomyBackwardCompat(t *testing.T) {
 		}
 	})
 }
+
+func TestPhaseModelOverrides(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.HeavyModel = "heavy-m"
+	cfg.FastModel = "fast-m"
+	cfg.HeavyChain = []string{"heavy-m", "heavy-fallback"}
+
+	if got := cfg.EffectivePlannerModel(); got != "heavy-m" {
+		t.Fatalf("EffectivePlannerModel default = %q, want heavy-m", got)
+	}
+	cfg.SetPlannerModel("gpt-astra")
+	if got := cfg.EffectivePlannerModel(); got != "gpt-astra" {
+		t.Fatalf("EffectivePlannerModel override = %q, want gpt-astra", got)
+	}
+	chain := cfg.EffectivePlannerChain()
+	if len(chain) < 2 || chain[0] != "gpt-astra" || chain[1] != "heavy-m" {
+		t.Fatalf("EffectivePlannerChain = %v, want [gpt-astra heavy-m ...]", chain)
+	}
+
+	// CoderModel overrides PickModelForConfig even in EconomyMode or verify failure.
+	cfg.EconomyMode = true
+	cfg.SetCoderModel("hydrogen")
+	s := &Session{CompletedIter: 1, LastFailure: "verify", FastFails: 0}
+	m, reason, isFast := PickModelForConfig(s, cfg)
+	if m != "hydrogen" || isFast || reason != reasonCoderExplicit {
+		t.Fatalf("PickModelForConfig with CoderModel = (%q, %q, %v), want (hydrogen, %q, false)", m, reason, isFast, reasonCoderExplicit)
+	}
+
+	// Engine.SetPhaseModels persists and resets via "default".
+	t.Setenv("ORBIT_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
+	h := newHarness(t)
+	if err := h.e.SetPhaseModels("gpt-astra", "hydrogen"); err != nil {
+		t.Fatalf("SetPhaseModels: %v", err)
+	}
+	gotCfg := h.e.Config()
+	if gotCfg.PlannerModel != "gpt-astra" || gotCfg.CoderModel != "hydrogen" {
+		t.Fatalf("got planner=%q coder=%q, want gpt-astra / hydrogen", gotCfg.PlannerModel, gotCfg.CoderModel)
+	}
+	if err := h.e.SetPhaseModels("default", "-"); err != nil {
+		t.Fatalf("SetPhaseModels reset: %v", err)
+	}
+	gotCfg = h.e.Config()
+	if gotCfg.PlannerModel != "" || gotCfg.CoderModel != "" {
+		t.Fatalf("after reset got planner=%q coder=%q, want empty", gotCfg.PlannerModel, gotCfg.CoderModel)
+	}
+}

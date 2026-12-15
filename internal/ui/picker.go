@@ -349,3 +349,22 @@ func (m *Model) applyModels(heavy, fast string) {
 	m.blocks[0].invalidate()
 	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Models: heavy %s · fast %s (saved)", cfg.HeavyModel, cfg.FastModel))
 }
+
+func (m *Model) applyPhaseModels(planner, coder string) {
+	if err := m.eng.SetPhaseModels(planner, coder); err != nil {
+		m.addInfo(orchestrator.LWarn, "phase models updated, but failed to save config: "+err.Error())
+	}
+	cfg := m.eng.Config()
+	m.snap = m.eng.Snapshot()
+	m.blocks[0].invalidate()
+	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Phase models: planner=%s · coder=%s (saved)",
+		fallbackStr(cfg.PlannerModel, "default ("+cfg.HeavyModel+")"),
+		fallbackStr(cfg.CoderModel, "default (auto)")))
+}
+
+func fallbackStr(v, def string) string {
+	if strings.TrimSpace(v) != "" {
+		return v
+	}
+	return def
+}
