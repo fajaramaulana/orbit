@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -180,6 +181,33 @@ func TestEngineSetProviderAndSessionIsolation(t *testing.T) {
 	}
 	if gotOpts.Provider != "claude" {
 		t.Fatalf("expected Provider=claude, got %q", gotOpts.Provider)
+	}
+
+	// SetProvider while busy must fail with ErrBusy and leave engine state untouched.
+	eng.mu.Lock()
+	eng.busy = true
+	eng.directConv = "claude-dir-keep"
+	eng.rateLimited["claude-opus-4-6"] = true
+	eng.mu.Unlock()
+	if err := eng.SetProvider("agy"); !errors.Is(err, ErrBusy) {
+		t.Fatalf("SetProvider while busy = %v, want ErrBusy", err)
+	}
+	eng.mu.Lock()
+	eng.busy = false
+	if eng.provider.Name() != "claude" || eng.providerBin != claudeBin || eng.directConv != "claude-dir-keep" || !eng.rateLimited["claude-opus-4-6"] {
+		eng.mu.Unlock()
+		t.Fatalf("SetProvider while busy mutated state: prov=%q bin=%q dir=%q rl=%v", eng.provider.Name(), eng.providerBin, eng.directConv, eng.rateLimited)
+	}
+	eng.mu.Unlock()
+
+	// SetProvider must surface SaveConfig errors instead of silently ignoring them.
+	blockerFile := filepath.Join(home, "not-a-dir")
+	if err := os.WriteFile(blockerFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ORBIT_CONFIG", filepath.Join(blockerFile, "config.toml"))
+	if err := eng.SetProvider("agy"); err == nil {
+		t.Fatal("expected SaveConfig error from SetProvider when ORBIT_CONFIG parent is a file")
 	}
 }
 

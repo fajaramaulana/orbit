@@ -373,11 +373,15 @@ func (m *Model) cmdCompress(arg string) tea.Cmd {
 }
 
 func (m *Model) applyProvider(name string) {
-	if err := m.eng.SetProvider(name); err != nil {
+	err := m.eng.SetProvider(name)
+	m.snap = m.eng.Snapshot()
+	if len(m.blocks) > 0 {
+		m.blocks[0].invalidate()
+	}
+	if err != nil {
 		m.addInfo(orchestrator.LError, "✗ "+err.Error())
 		return
 	}
-	m.snap = m.eng.Snapshot()
 	cfg := m.eng.Config()
 	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Provider switched to %s (heavy=%s, fast=%s)", m.eng.ProviderName(), cfg.HeavyModel, cfg.FastModel))
 }

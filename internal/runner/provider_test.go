@@ -77,6 +77,18 @@ func TestProviderBuildArgsAndCapabilities(t *testing.T) {
 	if len(dashArgs) < 2 || dashArgs[len(dashArgs)-2] != "--" || dashArgs[len(dashArgs)-1] != "--help explain this" {
 		t.Fatalf("expected '--' separator before leading-dash prompt, got: %v", dashArgs)
 	}
+	// Plan mode must take precedence over SkipPermissions (read-only sandbox, never bypass).
+	planArgs := codex.BuildArgs(Options{Prompt: "review", Mode: " PLAN ", SkipPermissions: true})
+	if !slices.Contains(planArgs, "--sandbox") || !slices.Contains(planArgs, "read-only") {
+		t.Fatalf("expected codex plan mode to pass '--sandbox read-only', got: %v", planArgs)
+	}
+	if slices.Contains(planArgs, "--dangerously-bypass-approvals-and-sandbox") {
+		t.Fatalf("codex plan mode must not pass --dangerously-bypass-approvals-and-sandbox, got: %v", planArgs)
+	}
+	fullAutoArgs := codex.BuildArgs(Options{Prompt: "edit", Mode: "accept-edits", SkipPermissions: false})
+	if !slices.Contains(fullAutoArgs, "--full-auto") {
+		t.Fatalf("expected codex accept-edits without SkipPermissions to pass --full-auto, got: %v", fullAutoArgs)
+	}
 
 	gemini, ok := GetProvider("gemini")
 	if !ok {

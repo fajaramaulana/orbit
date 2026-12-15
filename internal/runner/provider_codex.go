@@ -58,15 +58,14 @@ func (p *codexProvider) BuildArgs(o Options) []string {
 	if o.Effort != "" {
 		args = append(args, "-c", "model_reasoning_effort="+o.Effort)
 	}
-	if o.SkipPermissions {
+	mode := strings.ToLower(strings.TrimSpace(o.Mode))
+	switch {
+	case mode == "plan":
+		args = append(args, "--sandbox", "read-only")
+	case o.SkipPermissions:
 		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
-	} else {
-		switch strings.ToLower(strings.TrimSpace(o.Mode)) {
-		case "plan":
-			args = append(args, "--sandbox", "read-only")
-		case "accept-edits", "auto":
-			args = append(args, "--full-auto")
-		}
+	case mode == "accept-edits" || mode == "auto":
+		args = append(args, "--full-auto")
 	}
 	args = append(args, o.ExtraArgs...)
 	return append(args, "--", prompt)

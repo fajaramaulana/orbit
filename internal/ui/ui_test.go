@@ -2224,4 +2224,18 @@ func TestUIProviderDisplayAndGracefulCapabilities(t *testing.T) {
 	if m.mode != modePicker || m.picker == nil || !strings.Contains(m.picker.title, "provider") {
 		t.Fatalf("expected /provider to open provider picker, got mode=%v picker=%+v", m.mode, m.picker)
 	}
+
+	// Switching provider via applyProvider invalidates banner block immediately without resize.
+	codexBin := filepath.Join(binDir, "codex")
+	if err := os.WriteFile(codexBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m.closePicker()
+	m.applyProvider("codex")
+	if !strings.Contains(m.blocks[0].cache, "autonomous loop · codex") {
+		t.Fatalf("expected banner block cache refreshed with new provider 'codex', got:\n%s", m.blocks[0].cache)
+	}
+	if !strings.Contains(m.blocks[0].cache, "gpt-5.4") {
+		t.Fatalf("expected banner block cache refreshed with codex default model, got:\n%s", m.blocks[0].cache)
+	}
 }

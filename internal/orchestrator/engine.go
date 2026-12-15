@@ -308,6 +308,9 @@ func (e *Engine) AgyBinary() (string, error) {
 // SetProvider switches the active provider, resolves its binary, updates config
 // defaults, resets cross-provider session/rate-limit state, and persists config.toml.
 func (e *Engine) SetProvider(name string) error {
+	if e.Busy() {
+		return ErrBusy
+	}
 	p, ok := runner.GetProvider(name)
 	if !ok {
 		return fmt.Errorf("unknown provider %q (available: %s)", name, strings.Join(runner.RegisteredProviders(), ", "))
@@ -317,6 +320,10 @@ func (e *Engine) SetProvider(name string) error {
 		return err
 	}
 	e.mu.Lock()
+	if e.busy {
+		e.mu.Unlock()
+		return ErrBusy
+	}
 	oldProv := ""
 	if e.provider != nil {
 		oldProv = e.provider.Name()
@@ -333,9 +340,9 @@ func (e *Engine) SetProvider(name string) error {
 	}
 	cfgCopy := e.cfg
 	e.mu.Unlock()
-	_ = SaveConfig(cfgCopy)
+	err = SaveConfig(cfgCopy)
 	e.emitStatus()
-	return nil
+	return err
 }
 
 // Busy reports whether a job is running.
