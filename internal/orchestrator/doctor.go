@@ -236,6 +236,8 @@ func RunDoctor(ctx context.Context, cwd string, customDeps *DoctorDeps) DoctorRe
 				}
 				checkModel("heavy_model", cfg.HeavyModel)
 				checkModel("fast_model", cfg.FastModel)
+				checkModel("planner_model", cfg.PlannerModel)
+				checkModel("coder_model", cfg.CoderModel)
 				for _, m := range cfg.HeavyChain {
 					if m != cfg.HeavyModel {
 						checkModel("heavy_chain", m)
