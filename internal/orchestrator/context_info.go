@@ -80,6 +80,7 @@ func ParsePlanProgress(planMD string, completedIter int) PlanProgress {
 // ContextStats summarizes active prompt/context usage for `/context` and the
 // status bar context meter.
 type ContextStats struct {
+	Provider         string
 	ActiveModel      string
 	ActiveRole       string
 	HeavyModel       string
@@ -118,6 +119,7 @@ func (e *Engine) ContextStats() ContextStats {
 	snap := e.Snapshot()
 
 	st := ContextStats{
+		Provider:        snap.Provider,
 		ActiveModel:     snap.Model,
 		ActiveRole:      snap.ActiveRole,
 		HeavyModel:      cfg.HeavyModel,

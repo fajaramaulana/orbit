@@ -58,6 +58,8 @@ type Snapshot struct {
 	ExecMode      ExecMode
 	Iter          int
 	MaxIter       int
+	Provider      string
+	Capabilities  runner.Capabilities
 	Model         string
 	ActiveRole    string
 	Heavy         string

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/fajaramaulana/orbit/internal/orchestrator"
+	"github.com/fajaramaulana/orbit/internal/runner"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -258,12 +259,13 @@ func (m *Model) openRewindPicker() {
 }
 
 func (m *Model) openModelPicker(msg modelsMsg) {
+	provName := m.eng.ProviderName()
 	if msg.err != nil || len(msg.models) == 0 {
 		e := "no models found"
 		if msg.err != nil {
 			e = msg.err.Error()
 		}
-		m.addInfo(orchestrator.LError, "✗ failed to read `agy models`: "+e+" — use /model <heavy> <fast>")
+		m.addInfo(orchestrator.LError, fmt.Sprintf("✗ failed to read %s models: %s — use /model <heavy> <fast>", provName, e))
 		return
 	}
 	cfg := m.eng.Config()
@@ -287,12 +289,12 @@ func (m *Model) openModelPicker(msg modelsMsg) {
 		return 0
 	}
 	heavyItems := mk(cfg.HeavyModel)
-	p := &picker{title: "1/2 · Select HEAVY model (discovery, plan, coder iteration 1, reviewer)", items: heavyItems}
+	p := &picker{title: fmt.Sprintf("1/2 · Select HEAVY model (%s)", provName), items: heavyItems}
 	p.cursor = cursorOf(heavyItems, cfg.HeavyModel)
 	p.offset = max(0, p.cursor-pickerRows+1)
 	p.onSelect = func(m *Model, heavy pickItem) tea.Cmd {
 		fastItems := mk(cfg.FastModel)
-		p2 := &picker{title: "2/2 · Select FAST model (minor lint/test fixes, /quick)", items: fastItems}
+		p2 := &picker{title: fmt.Sprintf("2/2 · Select FAST model (%s)", provName), items: fastItems}
 		p2.cursor = cursorOf(fastItems, cfg.FastModel)
 		p2.offset = max(0, p2.cursor-pickerRows+1)
 		p2.onSelect = func(m *Model, fast pickItem) tea.Cmd {
@@ -300,6 +302,39 @@ func (m *Model) openModelPicker(msg modelsMsg) {
 			return nil
 		}
 		m.openPicker(p2)
+		return nil
+	}
+	m.openPicker(p)
+}
+
+func (m *Model) openProviderPicker() {
+	active := m.eng.ProviderName()
+	var items []pickItem
+	cursor := 0
+	for _, name := range runner.RegisteredProviders() {
+		p, ok := runner.GetProvider(name)
+		if !ok {
+			continue
+		}
+		desc := p.DisplayName()
+		if _, err := p.FindBinary(); err != nil {
+			desc += "  (not installed)"
+		} else if name == active {
+			desc += "  (active)"
+		}
+		if name == active {
+			cursor = len(items)
+		}
+		items = append(items, pickItem{label: name, desc: desc, value: name})
+	}
+	if len(items) == 0 {
+		m.addInfo(orchestrator.LError, "✗ no providers registered")
+		return
+	}
+	p := &picker{title: "Select agent CLI provider", items: items, cursor: cursor}
+	p.offset = max(0, p.cursor-pickerRows+1)
+	p.onSelect = func(m *Model, item pickItem) tea.Cmd {
+		m.applyProvider(item.value)
 		return nil
 	}
 	m.openPicker(p)

@@ -149,9 +149,13 @@ var failStates = map[string]bool{
 	"DENIED": true, "TIMEOUT": true,
 }
 
-// ParseLine converts one stdout line into zero or more events.
+// ParseLine converts one agy stdout line into zero or more events.
 // It never returns an error: malformed input becomes KindNonJSON.
 func ParseLine(line []byte) []Event {
+	return parseAgyLine(line)
+}
+
+func parseAgyLine(line []byte) []Event {
 	trimmed := bytes.TrimSpace(line)
 	if len(trimmed) == 0 {
 		return nil

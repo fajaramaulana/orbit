@@ -21,6 +21,21 @@ type MCPServer struct {
 
 // RunMCP invokes `agy mcp <args...>` via the official CLI binary.
 func RunMCP(ctx context.Context, binary string, args ...string) (string, error) {
+	return runSubcommandMCP(ctx, &agyProvider{}, binary, args...)
+}
+
+// RunMCPForProvider invokes `<provider> mcp <args...>` when the provider supports MCP.
+func RunMCPForProvider(ctx context.Context, prov Provider, binary string, args ...string) (string, error) {
+	if prov == nil {
+		return RunMCP(ctx, binary, args...)
+	}
+	if !prov.Capabilities().MCP {
+		return "", fmt.Errorf("%s provider does not support mcp subcommand", prov.Name())
+	}
+	return prov.RunMCP(ctx, binary, args...)
+}
+
+func runSubcommandMCP(ctx context.Context, prov Provider, binary string, args ...string) (string, error) {
 	if len(args) == 0 {
 		return "", errors.New("empty mcp subcommand")
 	}
@@ -32,11 +47,11 @@ func RunMCP(ctx context.Context, binary string, args ...string) (string, error) 
 	}
 	if binary == "" {
 		var err error
-		binary, err = FindBinary()
+		binary, err = prov.FindBinary()
 		if err != nil {
 			return "", err
 		}
-	} else if err := ValidateBinary(binary); err != nil {
+	} else if err := prov.ValidateBinary(binary); err != nil {
 		return "", err
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -49,9 +64,9 @@ func RunMCP(ctx context.Context, binary string, args ...string) (string, error) 
 	text := strings.TrimSpace(string(out))
 	if err != nil {
 		if text != "" {
-			return text, fmt.Errorf("agy mcp %s: %s (%w)", args[0], text, err)
+			return text, fmt.Errorf("%s mcp %s: %s (%w)", prov.Name(), args[0], text, err)
 		}
-		return "", fmt.Errorf("agy mcp %s: %w", args[0], err)
+		return "", fmt.Errorf("%s mcp %s: %w", prov.Name(), args[0], err)
 	}
 	return text, nil
 }
@@ -59,6 +74,15 @@ func RunMCP(ctx context.Context, binary string, args ...string) (string, error) 
 // ListMCP runs `agy mcp list` and parses the configured MCP servers.
 func ListMCP(ctx context.Context, binary string) ([]MCPServer, string, error) {
 	raw, err := RunMCP(ctx, binary, "list")
+	if err != nil {
+		return nil, raw, err
+	}
+	return ParseMCPList(raw), raw, nil
+}
+
+// ListMCPForProvider runs `<provider> mcp list` and parses the configured MCP servers.
+func ListMCPForProvider(ctx context.Context, prov Provider, binary string) ([]MCPServer, string, error) {
+	raw, err := RunMCPForProvider(ctx, prov, binary, "list")
 	if err != nil {
 		return nil, raw, err
 	}

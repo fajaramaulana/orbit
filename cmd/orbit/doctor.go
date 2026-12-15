@@ -19,8 +19,9 @@ func runDoctorWithIO(args []string, stdout, stderr io.Writer, deps *orchestrator
 	fs := flag.NewFlagSet("orbit doctor", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var (
-		jsonFlag = fs.Bool("json", false, "output diagnostic report as JSON")
-		dirFlag  = fs.String("dir", "", "working directory to inspect (default: current directory)")
+		jsonFlag     = fs.Bool("json", false, "output diagnostic report as JSON")
+		dirFlag      = fs.String("dir", "", "working directory to inspect (default: current directory)")
+		providerFlag = fs.String("provider", "", "agent CLI provider to inspect (agy|claude|codex|gemini)")
 	)
 	fs.Usage = func() {
 		_, _ = fmt.Fprintf(stderr, "orbit v%s — Environment & Configuration Diagnostics\n\n", version)
@@ -44,6 +45,14 @@ func runDoctorWithIO(args []string, stdout, stderr io.Writer, deps *orchestrator
 		}
 	}
 
+	if *providerFlag != "" {
+		var merged orchestrator.DoctorDeps
+		if deps != nil {
+			merged = *deps
+		}
+		merged.ProviderOverride = *providerFlag
+		deps = &merged
+	}
 	rep := orchestrator.RunDoctor(context.Background(), cwd, deps)
 	if *jsonFlag {
 		enc := json.NewEncoder(stdout)

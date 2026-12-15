@@ -324,20 +324,38 @@ func (e *Engine) updateSessionMemory(ctx context.Context, s *Session) {
 	}
 	e.mu.Lock()
 	runFn := e.runFunc
-	agyBin := e.agyBin
+	provBin := e.providerBin
+	provName := ""
+	var caps runner.Capabilities
+	if e.provider != nil {
+		provName = e.provider.Name()
+		caps = e.provider.Capabilities()
+	}
 	e.mu.Unlock()
 	if runFn == nil {
 		return
 	}
+	if !caps.Effort {
+		eff = ""
+	}
+	roMode := cfg.ReadOnlyMode
+	if !caps.Mode {
+		roMode = ""
+	}
+	pt := timeout
+	if !caps.PrintTimeout {
+		pt = 0
+	}
 
 	res, err := runFn(mctx, runner.Options{
-		Binary:          agyBin,
+		Provider:        provName,
+		Binary:          provBin,
 		Dir:             repo.Cwd,
 		Prompt:          prompt,
 		Model:           cfg.FastModel,
 		Effort:          eff,
-		Mode:            cfg.ReadOnlyMode,
-		PrintTimeout:    timeout,
+		Mode:            roMode,
+		PrintTimeout:    pt,
 		SkipPermissions: cfg.SkipPermissions,
 	}, nil)
 	if err != nil {

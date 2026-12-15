@@ -92,33 +92,40 @@ func (m MemoryConfig) EffectiveMaxBytes() int {
 // Config is user-level configuration stored in ~/.config/orbit/config.toml
 // (never inside the target repository).
 type Config struct {
-	AgyBin          string                `toml:"agy_bin,omitempty" json:"agy_bin,omitempty"`
-	HeavyModel      string                `toml:"heavy_model" json:"heavy_model"`
-	FastModel       string                `toml:"fast_model" json:"fast_model"`
-	HeavyChain      []string              `toml:"heavy_chain,omitempty" json:"heavy_chain,omitempty"`
-	FastChain       []string              `toml:"fast_chain,omitempty" json:"fast_chain,omitempty"`
-	MaxIter         int                   `toml:"max_iter" json:"max_iter"`
-	IterDelaySec    int                   `toml:"iter_delay_sec" json:"iter_delay_sec"`
-	PrintTimeout    string                `toml:"print_timeout" json:"print_timeout"`
-	CoderMode       string                `toml:"coder_mode" json:"coder_mode"`
-	ReadOnlyMode    string                `toml:"readonly_mode" json:"readonly_mode"`
-	ResetEvery      int                   `toml:"reset_every" json:"reset_every"`
-	SkipPermissions bool                  `toml:"skip_permissions" json:"skip_permissions"`
-	Notifications   bool                  `toml:"notifications" json:"notifications"`
-	ContextWindow   int                   `toml:"context_window" json:"context_window"`
-	AutoCompactPct  int                   `toml:"auto_compact_pct" json:"auto_compact_pct"`   // auto-compact threshold (default 75)
-	Caveman         string                `toml:"caveman,omitempty" json:"caveman,omitempty"` // off | lite | full | ultra
-	TokenCompress   bool                  `toml:"token_compress" json:"token_compress"`       // RTK-style CLI output compression
-	Effort          string                `toml:"effort,omitempty" json:"effort,omitempty"`   // "" | low | medium | high | xhigh | max
-	EconomyMode     bool                  `toml:"economy_mode" json:"economy_mode"`           // prefer fast model for interview/spec/ask/iter-1
-	MouseCapture    bool                  `toml:"mouse_capture" json:"mouse_capture"`         // enable TUI mouse drag-select & wheel scroll
-	ProtectedPaths  []string              `toml:"protected_paths,omitempty" json:"protected_paths,omitempty"`
-	BlockedCommands []string              `toml:"blocked_commands,omitempty" json:"blocked_commands,omitempty"`
-	Hooks           HooksConfig           `toml:"hooks,omitempty" json:"hooks,omitempty"`
-	Telegram        TelegramConfig        `toml:"telegram,omitempty" json:"telegram,omitempty"`
-	PRWorkflow      PRWorkflowConfig      `toml:"pr_workflow,omitempty" json:"pr_workflow,omitempty"`
-	Memory          MemoryConfig          `toml:"memory,omitempty" json:"memory,omitempty"`
-	Repos           map[string]RepoConfig `toml:"repos,omitempty" json:"repos,omitempty"`
+	Provider           string                `toml:"provider,omitempty" json:"provider,omitempty"`
+	ProviderBin        string                `toml:"provider_bin,omitempty" json:"provider_bin,omitempty"`
+	AgyBin             string                `toml:"agy_bin,omitempty" json:"agy_bin,omitempty"`
+	HeavyModel         string                `toml:"heavy_model" json:"heavy_model"`
+	FastModel          string                `toml:"fast_model" json:"fast_model"`
+	HeavyChain         []string              `toml:"heavy_chain,omitempty" json:"heavy_chain,omitempty"`
+	FastChain          []string              `toml:"fast_chain,omitempty" json:"fast_chain,omitempty"`
+	heavyExplicit      bool                  `toml:"-" json:"-"`
+	fastExplicit       bool                  `toml:"-" json:"-"`
+	heavyCLI           bool                  `toml:"-" json:"-"`
+	fastCLI            bool                  `toml:"-" json:"-"`
+	providerOverridden bool                  `toml:"-" json:"-"`
+	MaxIter            int                   `toml:"max_iter" json:"max_iter"`
+	IterDelaySec       int                   `toml:"iter_delay_sec" json:"iter_delay_sec"`
+	PrintTimeout       string                `toml:"print_timeout" json:"print_timeout"`
+	CoderMode          string                `toml:"coder_mode" json:"coder_mode"`
+	ReadOnlyMode       string                `toml:"readonly_mode" json:"readonly_mode"`
+	ResetEvery         int                   `toml:"reset_every" json:"reset_every"`
+	SkipPermissions    bool                  `toml:"skip_permissions" json:"skip_permissions"`
+	Notifications      bool                  `toml:"notifications" json:"notifications"`
+	ContextWindow      int                   `toml:"context_window" json:"context_window"`
+	AutoCompactPct     int                   `toml:"auto_compact_pct" json:"auto_compact_pct"`   // auto-compact threshold (default 75)
+	Caveman            string                `toml:"caveman,omitempty" json:"caveman,omitempty"` // off | lite | full | ultra
+	TokenCompress      bool                  `toml:"token_compress" json:"token_compress"`       // RTK-style CLI output compression
+	Effort             string                `toml:"effort,omitempty" json:"effort,omitempty"`   // "" | low | medium | high | xhigh | max
+	EconomyMode        bool                  `toml:"economy_mode" json:"economy_mode"`           // prefer fast model for interview/spec/ask/iter-1
+	MouseCapture       bool                  `toml:"mouse_capture" json:"mouse_capture"`         // enable TUI mouse drag-select & wheel scroll
+	ProtectedPaths     []string              `toml:"protected_paths,omitempty" json:"protected_paths,omitempty"`
+	BlockedCommands    []string              `toml:"blocked_commands,omitempty" json:"blocked_commands,omitempty"`
+	Hooks              HooksConfig           `toml:"hooks,omitempty" json:"hooks,omitempty"`
+	Telegram           TelegramConfig        `toml:"telegram,omitempty" json:"telegram,omitempty"`
+	PRWorkflow         PRWorkflowConfig      `toml:"pr_workflow,omitempty" json:"pr_workflow,omitempty"`
+	Memory             MemoryConfig          `toml:"memory,omitempty" json:"memory,omitempty"`
+	Repos              map[string]RepoConfig `toml:"repos,omitempty" json:"repos,omitempty"`
 }
 
 // DefaultConfig returns built-in defaults.
@@ -154,6 +161,177 @@ func DefaultConfig() Config {
 		Memory: MemoryConfig{Backend: MemoryBackendOff, MaxBytes: DefaultMemoryMaxBytes},
 		Repos:  map[string]RepoConfig{},
 	}
+}
+
+// SetProviderOverride applies a CLI/env provider override, marking the config
+// so non-overridden model defaults switch cleanly to the new provider.
+func (c *Config) SetProviderOverride(name string) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return
+	}
+	if !strings.EqualFold(strings.TrimSpace(c.Provider), name) {
+		c.providerOverridden = true
+	}
+	c.Provider = name
+}
+
+// SetHeavyModel applies an explicit CLI/env heavy model override.
+func (c *Config) SetHeavyModel(model string) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return
+	}
+	c.HeavyModel = model
+	c.heavyExplicit = true
+	c.heavyCLI = true
+}
+
+// SetFastModel applies an explicit CLI/env fast model override.
+func (c *Config) SetFastModel(model string) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return
+	}
+	c.FastModel = model
+	c.fastExplicit = true
+	c.fastCLI = true
+}
+
+// EffectiveBinaryFor returns the configured provider binary path override for
+// the target provider, falling back to legacy AgyBin only when the provider is
+// empty or "agy".
+func (c Config) EffectiveBinaryFor(provider string) string {
+	if p := strings.TrimSpace(c.ProviderBin); p != "" {
+		return p
+	}
+	p := strings.ToLower(strings.TrimSpace(provider))
+	if p == "" || p == "agy" {
+		return strings.TrimSpace(c.AgyBin)
+	}
+	return ""
+}
+
+// EffectiveBinary returns the configured provider binary path override,
+// falling back to legacy AgyBin only when c.Provider is empty or "agy".
+func (c Config) EffectiveBinary() string {
+	return c.EffectiveBinaryFor(c.Provider)
+}
+
+func isBuiltInDefaultModel(model string, heavy bool) bool {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return true
+	}
+	def := DefaultConfig()
+	if heavy && model == def.HeavyModel {
+		return true
+	}
+	if !heavy && model == def.FastModel {
+		return true
+	}
+	for _, name := range runner.RegisteredProviders() {
+		p, ok := runner.GetProvider(name)
+		if !ok {
+			continue
+		}
+		ph, pf, _, _ := p.DefaultModels()
+		if heavy && model == ph {
+			return true
+		}
+		if !heavy && model == pf {
+			return true
+		}
+	}
+	return false
+}
+
+func isBuiltInDefaultChain(chain []string, heavy bool) bool {
+	if len(chain) == 0 {
+		return true
+	}
+	def := DefaultConfig()
+	if heavy && slicesEqual(chain, def.HeavyChain) {
+		return true
+	}
+	if !heavy && slicesEqual(chain, def.FastChain) {
+		return true
+	}
+	for _, name := range runner.RegisteredProviders() {
+		p, ok := runner.GetProvider(name)
+		if !ok {
+			continue
+		}
+		_, _, phc, pfc := p.DefaultModels()
+		if heavy && slicesEqual(chain, phc) {
+			return true
+		}
+		if !heavy && slicesEqual(chain, pfc) {
+			return true
+		}
+	}
+	return false
+}
+
+func slicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// ApplyProviderDefaults updates HeavyModel/FastModel/Chains to the provider's
+// defaults when the user has not explicitly overridden each model (or when
+// force is true, or when CLI --provider overrode the configured provider).
+func (c *Config) ApplyProviderDefaults(p runner.Provider, force bool) {
+	if p == nil {
+		return
+	}
+	heavy, fast, hChain, fChain := p.DefaultModels()
+	replaceHeavy := force ||
+		(c.providerOverridden && !c.heavyCLI) ||
+		(!c.heavyExplicit && (c.HeavyModel == "" || isBuiltInDefaultModel(c.HeavyModel, true)))
+	replaceFast := force ||
+		(c.providerOverridden && !c.fastCLI) ||
+		(!c.fastExplicit && (c.FastModel == "" || isBuiltInDefaultModel(c.FastModel, false)))
+
+	if replaceHeavy {
+		modelChanged := heavy != "" && c.HeavyModel != heavy
+		if heavy != "" {
+			c.HeavyModel = heavy
+		}
+		if len(hChain) > 0 && (force || c.providerOverridden || modelChanged || isBuiltInDefaultChain(c.HeavyChain, true)) {
+			c.HeavyChain = append([]string(nil), hChain...)
+		}
+	} else if len(hChain) > 0 && (c.providerOverridden || isBuiltInDefaultChain(c.HeavyChain, true)) {
+		c.HeavyChain = buildModelChain(c.HeavyModel, hChain)
+	}
+
+	if replaceFast {
+		modelChanged := fast != "" && c.FastModel != fast
+		if fast != "" {
+			c.FastModel = fast
+		}
+		if len(fChain) > 0 && (force || c.providerOverridden || modelChanged || isBuiltInDefaultChain(c.FastChain, false)) {
+			c.FastChain = append([]string(nil), fChain...)
+		}
+	} else if len(fChain) > 0 && (c.providerOverridden || isBuiltInDefaultChain(c.FastChain, false)) {
+		c.FastChain = buildModelChain(c.FastModel, fChain)
+	}
+
+	if force {
+		c.heavyExplicit = false
+		c.fastExplicit = false
+		c.heavyCLI = false
+		c.fastCLI = false
+		c.providerOverridden = false
+	}
+	c.normalize()
 }
 
 // MaxSafePrintTimeout caps per-turn agy duration below 30m (25m + 2m guard < 30m)
@@ -458,6 +636,12 @@ func LoadConfigWithErr(createIfMissing bool) (Config, error) {
 		if derr != nil {
 			decodeErr = derr
 		} else {
+			if md.IsDefined("heavy_model") && strings.TrimSpace(c.HeavyModel) != "" && !isBuiltInDefaultModel(c.HeavyModel, true) {
+				c.heavyExplicit = true
+			}
+			if md.IsDefined("fast_model") && strings.TrimSpace(c.FastModel) != "" && !isBuiltInDefaultModel(c.FastModel, false) {
+				c.fastExplicit = true
+			}
 			if !md.IsDefined("protected_paths") {
 				c.ProtectedPaths = defProtected
 			}
@@ -474,11 +658,17 @@ func LoadConfigWithErr(createIfMissing bool) (Config, error) {
 			_ = SaveConfig(c)
 		}
 	}
+	if v := strings.TrimSpace(os.Getenv("ORBIT_PROVIDER")); v != "" {
+		c.SetProviderOverride(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("ORBIT_PROVIDER_BIN")); v != "" {
+		c.ProviderBin = v
+	}
 	if v := os.Getenv("ORBIT_HEAVY"); v != "" {
-		c.HeavyModel = v
+		c.SetHeavyModel(v)
 	}
 	if v := os.Getenv("ORBIT_FAST"); v != "" {
-		c.FastModel = v
+		c.SetFastModel(v)
 	}
 	if v, err := strconv.Atoi(os.Getenv("ORBIT_MAX_ITER")); err == nil && v > 0 {
 		c.MaxIter = v

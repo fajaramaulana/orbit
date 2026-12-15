@@ -39,11 +39,12 @@ type planProgressCache struct {
 // non-blocking and safe to call from the UI goroutine; progress is reported
 // through Events().
 type Engine struct {
-	repo   RepoInfo
-	vplan  verifier.Plan
-	agyBin string
-	agyErr error
-	events chan Msg
+	repo        RepoInfo
+	vplan       verifier.Plan
+	provider    runner.Provider
+	providerBin string
+	providerErr error
+	events      chan Msg
 
 	root       context.Context
 	rootCancel context.CancelFunc
@@ -119,13 +120,74 @@ func New(cwd string, cfg Config) *Engine {
 	}
 	e.vplan = verifier.DetectWithOverride(e.repo.Cwd, cfg.VerifyCmdForRepo(e.repo))
 	e.customCmds, _ = LoadCustomCommands(CommandsDir())
-	if cfg.AgyBin != "" {
-		e.agyBin = cfg.AgyBin
-	} else {
-		e.agyBin, e.agyErr = runner.FindBinary()
-	}
+	e.resolveProviderLocked()
 	e.writeStatusFile(e.Snapshot())
 	return e
+}
+
+func (e *Engine) resolveProviderLocked() {
+	e.provider = nil
+	e.providerBin = ""
+	e.providerErr = nil
+
+	provName := strings.ToLower(strings.TrimSpace(e.cfg.Provider))
+	effBin := e.cfg.EffectiveBinaryFor(provName)
+	if effBin != "" {
+		if provName != "" {
+			if p, ok := runner.GetProvider(provName); ok {
+				e.provider = p
+				e.providerBin = effBin
+			} else {
+				e.providerErr = fmt.Errorf("unknown provider %q (available: %s)", provName, strings.Join(runner.RegisteredProviders(), ", "))
+			}
+		} else {
+			e.provider = runner.InferProviderFromBinary(effBin)
+			e.providerBin = effBin
+		}
+	} else if provName != "" {
+		if p, ok := runner.GetProvider(provName); ok {
+			e.provider = p
+			e.providerBin, e.providerErr = p.FindBinary()
+		} else {
+			e.providerErr = fmt.Errorf("unknown provider %q (available: %s)", provName, strings.Join(runner.RegisteredProviders(), ", "))
+		}
+	} else {
+		e.provider, e.providerBin, e.providerErr = runner.AutoDetectProvider()
+	}
+
+	if e.provider != nil {
+		e.cfg.ApplyProviderDefaults(e.provider, false)
+	} else {
+		if agy, ok := runner.GetProvider("agy"); ok {
+			e.provider = agy
+		}
+	}
+}
+
+func sessionHasConversations(s *Session) bool {
+	if s == nil {
+		return false
+	}
+	return s.ConvInterviewer != "" || s.ConvPlanner != "" || s.ConvCoder != "" ||
+		s.ConvDirect != "" || s.ConvAsk != ""
+}
+
+func (e *Engine) resetProviderStateLocked(newProv string) {
+	e.directConv = ""
+	e.askConv = ""
+	clear(e.rateLimited)
+	clear(e.rateLimitedUntil)
+	clear(e.rateLimitAttempts)
+	if e.sess != nil {
+		e.sess.ConvInterviewer = ""
+		e.sess.ConvPlanner = ""
+		e.sess.ConvCoder = ""
+		e.sess.ConvDirect = ""
+		e.sess.ConvAsk = ""
+		e.sess.CoderConvIter = 0
+		e.sess.Provider = newProv
+		_ = e.sess.Save()
+	}
 }
 
 // Events is the stream of UI messages.
@@ -204,11 +266,76 @@ func (e *Engine) Config() Config {
 	return e.cfg
 }
 
-// AgyBinary returns the resolved agy path (or the lookup error).
-func (e *Engine) AgyBinary() (string, error) {
+// Provider returns the active runner.Provider.
+func (e *Engine) Provider() runner.Provider {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.agyBin, e.agyErr
+	if e.provider != nil {
+		return e.provider
+	}
+	p, _ := runner.GetProvider("agy")
+	return p
+}
+
+// ProviderName returns the active provider name (e.g. "agy", "claude", "codex", "gemini").
+func (e *Engine) ProviderName() string {
+	if p := e.Provider(); p != nil {
+		return p.Name()
+	}
+	return "agy"
+}
+
+// ProviderCapabilities returns the Capabilities of the active provider.
+func (e *Engine) ProviderCapabilities() runner.Capabilities {
+	if p := e.Provider(); p != nil {
+		return p.Capabilities()
+	}
+	return runner.Capabilities{}
+}
+
+// ProviderBinary returns the resolved provider CLI path (or the lookup error).
+func (e *Engine) ProviderBinary() (string, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.providerBin, e.providerErr
+}
+
+// AgyBinary is an alias for ProviderBinary kept for backward compatibility.
+func (e *Engine) AgyBinary() (string, error) {
+	return e.ProviderBinary()
+}
+
+// SetProvider switches the active provider, resolves its binary, updates config
+// defaults, resets cross-provider session/rate-limit state, and persists config.toml.
+func (e *Engine) SetProvider(name string) error {
+	p, ok := runner.GetProvider(name)
+	if !ok {
+		return fmt.Errorf("unknown provider %q (available: %s)", name, strings.Join(runner.RegisteredProviders(), ", "))
+	}
+	bin, err := p.FindBinary()
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	oldProv := ""
+	if e.provider != nil {
+		oldProv = e.provider.Name()
+	}
+	e.provider = p
+	e.providerBin = bin
+	e.providerErr = nil
+	e.cfg.Provider = p.Name()
+	e.cfg.ProviderBin = ""
+	e.cfg.AgyBin = ""
+	e.cfg.ApplyProviderDefaults(p, true)
+	if !strings.EqualFold(oldProv, p.Name()) {
+		e.resetProviderStateLocked(p.Name())
+	}
+	cfgCopy := e.cfg
+	e.mu.Unlock()
+	_ = SaveConfig(cfgCopy)
+	e.emitStatus()
+	return nil
 }
 
 // Busy reports whether a job is running.
@@ -234,9 +361,19 @@ func (e *Engine) snapshotLocked() Snapshot {
 	if win <= 0 {
 		win = 200000
 	}
+	var provName string
+	var caps runner.Capabilities
+	if e.provider != nil {
+		provName = e.provider.Name()
+		caps = e.provider.Capabilities()
+	} else {
+		provName = "agy"
+	}
 	s := Snapshot{
 		Phase:         e.phase,
 		ExecMode:      mode,
+		Provider:      provName,
+		Capabilities:  caps,
 		Model:         e.curModel,
 		ActiveRole:    e.activeRole,
 		Heavy:         e.cfg.HeavyModel,
@@ -482,15 +619,27 @@ func (e *Engine) CustomCommands() []CustomCommand {
 	return out
 }
 
-// ReloadConfigAndCommands reloads config.toml, verifier detection, repo git
-// branch, and ~/.config/orbit/commands/*.md without restarting the TUI.
+// ReloadConfigAndCommands reloads config.toml, provider resolution, verifier
+// detection, repo git branch, and ~/.config/orbit/commands/*.md without restarting the TUI.
 func (e *Engine) ReloadConfigAndCommands() (int, error) {
 	cfg := LoadConfig()
 	cmds, cmdErr := LoadCustomCommands(CommandsDir())
 	e.mu.Lock()
+	oldProv := ""
+	if e.provider != nil {
+		oldProv = e.provider.Name()
+	}
 	e.cfg = cfg
+	e.resolveProviderLocked()
+	newProv := ""
+	if e.provider != nil {
+		newProv = e.provider.Name()
+	}
+	if oldProv != "" && newProv != "" && !strings.EqualFold(oldProv, newProv) {
+		e.resetProviderStateLocked(newProv)
+	}
 	e.repo.RefreshBranch()
-	e.vplan = verifier.DetectWithOverride(e.repo.Cwd, cfg.VerifyCmdForRepo(e.repo))
+	e.vplan = verifier.DetectWithOverride(e.repo.Cwd, e.cfg.VerifyCmdForRepo(e.repo))
 	if cmdErr == nil {
 		e.customCmds = cmds
 	}
@@ -546,8 +695,12 @@ func (e *Engine) ImmediateSteer(instruction string) error {
 	}
 	e.mu.Lock()
 	if !e.busy || e.cancel == nil {
+		provName := "agent"
+		if e.provider != nil {
+			provName = e.provider.Name()
+		}
 		e.mu.Unlock()
-		return errors.New("no active agy process running for immediate steer")
+		return fmt.Errorf("no active %s process running for immediate steer", provName)
 	}
 	e.immediateSteer = instruction
 	e.steerRequested = true
@@ -888,10 +1041,13 @@ func (e *Engine) runAgentWithConvFallback(ctx context.Context, a agentRun) (runn
 }
 
 func (e *Engine) runAgentOnce(ctx context.Context, a agentRun) (runner.Result, error) {
-	bin, binErr := e.AgyBinary()
+	bin, binErr := e.ProviderBinary()
 	if binErr != nil {
 		return runner.Result{}, binErr
 	}
+	prov := e.Provider()
+	provName := e.ProviderName()
+	caps := e.ProviderCapabilities()
 	cfg := e.Config()
 	timeout := a.timeout
 	if timeout <= 0 {
@@ -901,6 +1057,31 @@ func (e *Engine) runAgentOnce(ctx context.Context, a agentRun) (runner.Result, e
 	defer cancel()
 	guardCtx, gcancel := context.WithTimeout(runCtx, timeout+2*time.Minute)
 	defer gcancel()
+
+	e.mu.Lock()
+	if e.sess != nil {
+		sessProv := strings.TrimSpace(e.sess.Provider)
+		if sessProv == "" && (sessionHasConversations(e.sess) || a.conv != "") {
+			sessProv = "agy"
+		}
+		if sessProv != "" && !strings.EqualFold(sessProv, provName) {
+			e.resetProviderStateLocked(provName)
+			if a.fallback != "" {
+				a.prompt = a.fallback
+			}
+			a.conv = ""
+		} else if e.sess.Provider == "" {
+			e.sess.Provider = provName
+			_ = e.sess.Save()
+		}
+	}
+	e.mu.Unlock()
+	if !caps.Conversation && a.conv != "" {
+		if a.fallback != "" {
+			a.prompt = a.fallback
+		}
+		a.conv = ""
+	}
 
 	var logFile *os.File
 	var logW io.Writer
@@ -952,36 +1133,46 @@ func (e *Engine) runAgentOnce(ctx context.Context, a agentRun) (runner.Result, e
 	}
 	if redacted, n := RedactSecrets(promptText); n > 0 {
 		promptText = redacted
-		e.info(LWarn, "🔒 Redacted %d potential secret(s) from prompt before sending to agy.", n)
+		e.info(LWarn, "🔒 Redacted %d potential secret(s) from prompt before sending to %s.", n, provName)
 	}
 	eff := a.effort
 	if eff == "" {
 		eff = EffectiveEffort(cfg, a.role, false, 0, false)
 	}
-	if ModelHasEffortSuffix(a.model) {
+	if ModelHasEffortSuffix(a.model) || !caps.Effort {
 		eff = ""
+	}
+	mode := a.mode
+	if !caps.Mode {
+		mode = ""
+	}
+	printTimeout := timeout
+	if !caps.PrintTimeout {
+		printTimeout = 0
 	}
 	workDir := a.dir
 	if workDir == "" {
 		workDir = e.Repo().Cwd
 	}
 	opts := runner.Options{
+		Provider:        provName,
 		Binary:          bin,
 		Dir:             workDir,
 		Prompt:          promptText,
 		Model:           a.model,
 		Effort:          eff,
-		Mode:            a.mode,
+		Mode:            mode,
 		Conversation:    a.conv,
-		PrintTimeout:    timeout,
+		PrintTimeout:    printTimeout,
 		SkipPermissions: cfg.SkipPermissions,
 		RawLog:          logW,
 	}
+	_ = prov
 	res, err := runFn(guardCtx, opts, func(ev runner.Event) {
 		switch ev.Kind {
 		case runner.KindStderr:
 			if strings.Contains(ev.Text, "--mode") && strings.Contains(ev.Text, "not available") {
-				e.warnOnce("mode", "agy: %s", strings.TrimSpace(ev.Text))
+				e.warnOnce("mode", "%s: %s", provName, strings.TrimSpace(ev.Text))
 			}
 			switch {
 			case LooksAuthFailed(ev.Text):
@@ -1096,7 +1287,7 @@ func (e *Engine) runAgentOnce(ctx context.Context, a agentRun) (runner.Result, e
 	case errors.Is(err, runner.ErrToSGuardrail):
 		return res, err
 	case authHit.Load():
-		return res, fmt.Errorf("%w: %s (check official agy login/credentials; do not bypass auth or rotate keys)", ErrAuthFailed, shortDiag(res, err))
+		return res, fmt.Errorf("%w: %s (check official %s login/credentials; do not bypass auth or rotate keys)", ErrAuthFailed, shortDiag(res, err), provName)
 	case policyHit.Load():
 		return res, fmt.Errorf("%w: %s", ErrPolicyBlocked, shortDiag(res, err))
 	case rateHit.Load():
@@ -1110,9 +1301,9 @@ func (e *Engine) runAgentOnce(ctx context.Context, a agentRun) (runner.Result, e
 	case ctx.Err() != nil:
 		return res, ctx.Err()
 	case guardCtx.Err() == context.DeadlineExceeded:
-		return res, fmt.Errorf("agy exceeded timeout %s", timeout)
+		return res, fmt.Errorf("%s exceeded timeout %s", provName, timeout)
 	case err != nil && IsAuthFailed(res, err):
-		return res, fmt.Errorf("%w: %s (check official agy login/credentials; do not bypass auth or rotate keys)", ErrAuthFailed, shortDiag(res, err))
+		return res, fmt.Errorf("%w: %s (check official %s login/credentials; do not bypass auth or rotate keys)", ErrAuthFailed, shortDiag(res, err), provName)
 	case err != nil && IsPolicyBlocked(res, err):
 		return res, fmt.Errorf("%w: %s", ErrPolicyBlocked, shortDiag(res, err))
 	case err != nil && IsRateLimited(res, err):

@@ -388,12 +388,28 @@ func (e *Engine) Resume(id string) error {
 		return fmt.Errorf("failed to load session %s: %w", id, err)
 	}
 	e.mu.Lock()
+	activeProv := "agy"
+	if e.provider != nil {
+		activeProv = e.provider.Name()
+	}
 	e.sess = s
 	if s.ExecMode != "" {
 		e.execMode = s.ExecMode
 	}
-	e.directConv = s.ConvDirect
-	e.askConv = s.ConvAsk
+	sessProv := strings.TrimSpace(s.Provider)
+	if sessProv == "" && sessionHasConversations(s) {
+		sessProv = "agy"
+	}
+	if sessProv != "" && !strings.EqualFold(sessProv, activeProv) {
+		e.resetProviderStateLocked(activeProv)
+	} else {
+		if s.Provider == "" {
+			s.Provider = activeProv
+			_ = s.Save()
+		}
+		e.directConv = s.ConvDirect
+		e.askConv = s.ConvAsk
+	}
 	e.pinnedFiles = append([]string(nil), s.PinnedFiles...)
 	if s.Telemetry != nil {
 		e.telemetry = s.Telemetry.Clone()
