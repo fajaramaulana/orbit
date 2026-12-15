@@ -38,12 +38,15 @@ func (p *claudeProvider) Capabilities() Capabilities {
 }
 
 func (p *claudeProvider) FindBinary() (string, error) {
-	home, _ := os.UserHomeDir()
-	return findBinaryInPaths("ORBIT_CLAUDE_BIN", "claude", []string{
-		filepath.Join(home, ".local", "bin", "claude"),
-		filepath.Join(home, ".claude", "local", "claude"),
-		"/usr/local/bin/claude",
-	}, p.ValidateBinary)
+	var fallbacks []string
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		fallbacks = append(fallbacks,
+			filepath.Join(home, ".local", "bin", "claude"),
+			filepath.Join(home, ".claude", "local", "claude"),
+		)
+	}
+	fallbacks = append(fallbacks, "/usr/local/bin/claude")
+	return findBinaryInPaths("ORBIT_CLAUDE_BIN", "claude", fallbacks, p.ValidateBinary)
 }
 
 func (p *claudeProvider) ValidateBinary(bin string) error {

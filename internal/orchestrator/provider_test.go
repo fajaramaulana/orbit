@@ -126,6 +126,7 @@ func TestEngineSetProviderAndSessionIsolation(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Provider = "agy"
 	cfg.ProviderBin = agyBin
+	cfg.AgyBin = agyBin
 	eng := New(repo, cfg)
 	defer eng.Shutdown()
 
@@ -151,11 +152,23 @@ func TestEngineSetProviderAndSessionIsolation(t *testing.T) {
 	if eng.Config().HeavyModel != "claude-opus-4-6" {
 		t.Fatalf("HeavyModel = %q, want claude-opus-4-6", eng.Config().HeavyModel)
 	}
+	if eng.Config().AgyBin != agyBin {
+		t.Fatalf("SetProvider wiped AgyBin: got %q, want %q", eng.Config().AgyBin, agyBin)
+	}
 
-	// Reload config from disk to verify persistence.
+	// Reload config from disk to verify persistence and AgyBin preservation.
 	reloaded := LoadConfig()
 	if reloaded.Provider != "claude" {
 		t.Fatalf("persisted Provider = %q, want claude", reloaded.Provider)
+	}
+	if reloaded.AgyBin != agyBin {
+		t.Fatalf("persisted AgyBin = %q, want %q", reloaded.AgyBin, agyBin)
+	}
+	if got := reloaded.EffectiveBinary(); got != "" {
+		t.Fatalf("persisted EffectiveBinary() for claude = %q, want empty", got)
+	}
+	if got := reloaded.EffectiveBinaryFor("agy"); got != agyBin {
+		t.Fatalf("persisted EffectiveBinaryFor(agy) = %q, want %q", got, agyBin)
 	}
 
 	var gotOpts runner.Options

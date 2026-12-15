@@ -34,12 +34,15 @@ func (p *agyProvider) Capabilities() Capabilities {
 }
 
 func (p *agyProvider) FindBinary() (string, error) {
-	home, _ := os.UserHomeDir()
-	return findBinaryInPaths("ORBIT_AGY_BIN", "agy", []string{
-		filepath.Join(home, ".gemini", "bin", "agy"),
-		filepath.Join(home, ".local", "bin", "agy"),
-		"/usr/local/bin/agy",
-	}, p.ValidateBinary)
+	var fallbacks []string
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		fallbacks = append(fallbacks,
+			filepath.Join(home, ".gemini", "bin", "agy"),
+			filepath.Join(home, ".local", "bin", "agy"),
+		)
+	}
+	fallbacks = append(fallbacks, "/usr/local/bin/agy")
+	return findBinaryInPaths("ORBIT_AGY_BIN", "agy", fallbacks, p.ValidateBinary)
 }
 
 func (p *agyProvider) ValidateBinary(bin string) error {

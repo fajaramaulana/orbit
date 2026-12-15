@@ -38,11 +38,12 @@ func (p *geminiProvider) Capabilities() Capabilities {
 }
 
 func (p *geminiProvider) FindBinary() (string, error) {
-	home, _ := os.UserHomeDir()
-	return findBinaryInPaths("ORBIT_GEMINI_BIN", "gemini", []string{
-		filepath.Join(home, ".local", "bin", "gemini"),
-		"/usr/local/bin/gemini",
-	}, p.ValidateBinary)
+	var fallbacks []string
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		fallbacks = append(fallbacks, filepath.Join(home, ".local", "bin", "gemini"))
+	}
+	fallbacks = append(fallbacks, "/usr/local/bin/gemini")
+	return findBinaryInPaths("ORBIT_GEMINI_BIN", "gemini", fallbacks, p.ValidateBinary)
 }
 
 func (p *geminiProvider) ValidateBinary(bin string) error {

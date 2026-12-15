@@ -38,11 +38,12 @@ func (p *codexProvider) Capabilities() Capabilities {
 }
 
 func (p *codexProvider) FindBinary() (string, error) {
-	home, _ := os.UserHomeDir()
-	return findBinaryInPaths("ORBIT_CODEX_BIN", "codex", []string{
-		filepath.Join(home, ".local", "bin", "codex"),
-		"/usr/local/bin/codex",
-	}, p.ValidateBinary)
+	var fallbacks []string
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		fallbacks = append(fallbacks, filepath.Join(home, ".local", "bin", "codex"))
+	}
+	fallbacks = append(fallbacks, "/usr/local/bin/codex")
+	return findBinaryInPaths("ORBIT_CODEX_BIN", "codex", fallbacks, p.ValidateBinary)
 }
 
 func (p *codexProvider) ValidateBinary(bin string) error {

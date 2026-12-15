@@ -203,6 +203,45 @@ func TestAutoDetectAndResolveProvider(t *testing.T) {
 	}
 }
 
+func TestFindBinarySkipsHomeFallbacksWhenHomeEmpty(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	t.Setenv("HOME", "")
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("ORBIT_AGY_BIN", "")
+	t.Setenv("ORBIT_CLAUDE_BIN", "")
+	t.Setenv("ORBIT_CODEX_BIN", "")
+	t.Setenv("ORBIT_GEMINI_BIN", "")
+
+	for _, rel := range []string{
+		filepath.Join(".gemini", "bin", "agy"),
+		filepath.Join(".local", "bin", "agy"),
+		filepath.Join(".local", "bin", "claude"),
+		filepath.Join(".claude", "local", "claude"),
+		filepath.Join(".local", "bin", "codex"),
+		filepath.Join(".local", "bin", "gemini"),
+	} {
+		full := filepath.Join(cwd, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, name := range []string{"agy", "claude", "codex", "gemini"} {
+		p, ok := GetProvider(name)
+		if !ok {
+			t.Fatalf("provider %q not registered", name)
+		}
+		bin, err := p.FindBinary()
+		if err == nil && !filepath.IsAbs(bin) {
+			t.Fatalf("%s.FindBinary() resolved relative CWD fallback %q when HOME is empty", name, bin)
+		}
+	}
+}
+
 type customTestProvider struct{ agyProvider }
 
 func (c *customTestProvider) Name() string        { return "customcli" }

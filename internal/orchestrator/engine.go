@@ -333,7 +333,6 @@ func (e *Engine) SetProvider(name string) error {
 	e.providerErr = nil
 	e.cfg.Provider = p.Name()
 	e.cfg.ProviderBin = ""
-	e.cfg.AgyBin = ""
 	e.cfg.ApplyProviderDefaults(p, true)
 	if !strings.EqualFold(oldProv, p.Name()) {
 		e.resetProviderStateLocked(p.Name())
