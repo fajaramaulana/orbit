@@ -2239,3 +2239,99 @@ func TestUIProviderDisplayAndGracefulCapabilities(t *testing.T) {
 		t.Fatalf("expected banner block cache refreshed with codex default model, got:\n%s", m.blocks[0].cache)
 	}
 }
+
+func TestCodeBlockSelectionAndCopyWhitespaceCleanup(t *testing.T) {
+	// 1. cleanSelectionLine strips box borders and trailing whitespace while preserving leading indent.
+	if got := cleanSelectionLine("│     fmt.Println(1)   \t"); got != "    fmt.Println(1)" {
+		t.Fatalf("cleanSelectionLine border+indent mismatch: got %q", got)
+	}
+	if got := cleanSelectionLine("┃   return err ┃  "); got != "  return err" {
+		t.Fatalf("cleanSelectionLine heavy border mismatch: got %q", got)
+	}
+	if got := cleanSelectionLine("╭────╮"); got != "" {
+		t.Fatalf("cleanSelectionLine top border should be empty, got %q", got)
+	}
+
+	// 2. extractViewportSelection strips uniform outer margin & ANSI/padding, preserving relative indent.
+	renderedBlock := strings.Join([]string{
+		"\x1b[38;5;252m  func main() {   \x1b[0m   ",
+		"\x1b[38;5;252m      if true {   \x1b[0m",
+		"  ",
+		"\x1b[38;5;252m          fmt.Println(\"hi\")  \x1b[0m ",
+		"\x1b[38;5;252m      }\x1b[0m",
+		"\x1b[38;5;252m  }\x1b[0m  ",
+	}, "\n")
+	wantCode := "func main() {\n    if true {\n\n        fmt.Println(\"hi\")\n    }\n}"
+
+	// Drag starting at col 0.
+	gotCol0 := extractViewportSelection(renderedBlock, textSelection{
+		hasRange:  true,
+		startLine: 0, startCol: 0,
+		endLine: 5, endCol: 40,
+	})
+	if gotCol0 != wantCode {
+		t.Fatalf("extractViewportSelection(col=0) mismatch:\nwant:\n%s\n\ngot:\n%s", wantCode, gotCol0)
+	}
+
+	// Drag starting at col 2 (right after the 2-space outer margin on line 0).
+	gotCol2 := extractViewportSelection(renderedBlock, textSelection{
+		hasRange:  true,
+		startLine: 0, startCol: 2,
+		endLine: 5, endCol: 40,
+	})
+	if gotCol2 != wantCode {
+		t.Fatalf("extractViewportSelection(col=2) mismatch:\nwant:\n%s\n\ngot:\n%s", wantCode, gotCol2)
+	}
+
+	// 3. renderMarkdown strips trailing line spaces (both fallback lipgloss width padding and glamour).
+	m := newTestModel(t)
+	m.md = nil
+	fallbackOut := m.renderMarkdown("  hello world", 80)
+	for i, ln := range strings.Split(fallbackOut, "\n") {
+		if strings.HasSuffix(ln, " ") || strings.HasSuffix(ln, "\t") {
+			t.Fatalf("fallback renderMarkdown line %d has trailing whitespace: %q", i, ln)
+		}
+	}
+
+	m.width = 82
+	m.ensureRenderer()
+	mdInput := "Here is code:\n\n```go\nfunc main() {\n    fmt.Println(\"hi\")\n}\n```"
+	mdOut := m.renderMarkdown(mdInput, 80)
+	for i, ln := range strings.Split(mdOut, "\n") {
+		plain := stripANSI(ln)
+		if strings.HasSuffix(plain, " ") || strings.HasSuffix(plain, "\t") {
+			t.Fatalf("glamour renderMarkdown line %d has trailing whitespace in plain text: %q (raw=%q)", i, plain, ln)
+		}
+	}
+	// Drag-selecting the rendered glamour code block also yields clean code without outer margin.
+	mdLines := strings.Split(mdOut, "\n")
+	firstCodeLine, lastCodeLine := -1, -1
+	for i, ln := range mdLines {
+		p := stripANSI(ln)
+		if strings.Contains(p, "func main()") {
+			firstCodeLine = i
+		}
+		if strings.TrimSpace(p) == "}" {
+			lastCodeLine = i
+		}
+	}
+	if firstCodeLine < 0 || lastCodeLine <= firstCodeLine {
+		t.Fatalf("could not locate rendered code block lines in:\n%s", mdOut)
+	}
+	gotRenderedSel := extractViewportSelection(mdOut, textSelection{
+		hasRange:  true,
+		startLine: firstCodeLine, startCol: 0,
+		endLine: lastCodeLine, endCol: 40,
+	})
+	wantRenderedCode := "func main() {\n    fmt.Println(\"hi\")\n}"
+	if gotRenderedSel != wantRenderedCode {
+		t.Fatalf("extractViewportSelection on glamour output mismatch:\nwant:\n%s\n\ngot:\n%s", wantRenderedCode, gotRenderedSel)
+	}
+
+	// 4. ExtractCopyTarget strips uniform outer indent and trailing spaces, preserving relative indent.
+	indentedCodeResp := "Example:\n```go\n  func main() {   \n      fmt.Println(\"hi\")  \n  }\n```"
+	gotCopy, kind := ExtractCopyTarget(indentedCodeResp, "")
+	if kind != "last code block" || gotCopy != wantRenderedCode {
+		t.Fatalf("ExtractCopyTarget indented code block mismatch: kind=%q\nwant:\n%s\n\ngot:\n%s", kind, wantRenderedCode, gotCopy)
+	}
+}
