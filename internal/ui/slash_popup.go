@@ -60,6 +60,7 @@ var builtinCommands = []CommandDef{
 	{Name: "/compress", Aliases: []string{"/rtk"}, Args: "[on|off]", Description: "RTK-style CLI output compression before entering AI context", Category: "Optimization"},
 	{Name: "/effort", Args: "[auto|low|medium|high|xhigh|max]", Description: "Set reasoning effort (when supported by provider)", Category: "Optimization"},
 	{Name: "/economy", Args: "[on|off]", Description: "Toggle economy mode (fast model for interview/spec/ask/iter-1)", Category: "Optimization"},
+	{Name: "/budget", Args: "[tokens|off]", Description: "Show or update per-session token budget cap (0/off = unlimited)", Category: "Optimization"},
 	{Name: "/mcp", Args: "[list|add|remove|enable|disable]", Description: "Manage and connect MCP servers via provider CLI", Category: "Extensions"},
 	{Name: "/telegram", Args: "[status|test|pair]", Description: "Inspect Telegram bridge, send test ping, or generate /pair code", Category: "Extensions"},
 	{Name: "/remember", Aliases: []string{"/rule"}, Args: "[rule|clear|edit]", Description: "Save persistent per-repo correction rules (zero repo clutter)", Category: "Extensions"},

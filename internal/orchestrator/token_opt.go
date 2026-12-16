@@ -236,6 +236,20 @@ func (e *Engine) SetEconomyMode(on bool) error {
 	return SaveConfig(cfg)
 }
 
+// SetMaxSessionTokens sets the per-session token budget cap (0 = unlimited)
+// and persists config.
+func (e *Engine) SetMaxSessionTokens(tokens int) error {
+	if tokens < 0 {
+		return fmt.Errorf("invalid max session tokens %d (must be >= 0)", tokens)
+	}
+	e.mu.Lock()
+	e.cfg.MaxSessionTokens = tokens
+	cfg := e.cfg
+	e.mu.Unlock()
+	e.emitStatus()
+	return SaveConfig(cfg)
+}
+
 // ModelHasEffortSuffix reports whether a model ID already encodes an effort
 // tier in its name (e.g. gemini-4-neon-high, gemini-4-carbon-medium). Passing
 // `--effort` alongside such a model causes `agy` to reject the invocation.

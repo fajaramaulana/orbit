@@ -675,3 +675,73 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"claude hea
 		t.Fatalf("expected doctor OK=true, got %+v", rep)
 	}
 }
+
+func TestHeadlessMaxTokensFlag(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ORBIT_HOME", home)
+	cfgPath := filepath.Join(home, "config.toml")
+	t.Setenv("ORBIT_CONFIG", cfgPath)
+	t.Setenv("ORBIT_NO_GLOBAL_RULES", "1")
+	if err := os.WriteFile(cfgPath, []byte("max_session_tokens = 100\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Negative --max-tokens returns ExitError.
+	var stdout, stderr bytes.Buffer
+	code := runHeadlessWithIO(
+		[]string{"-dir", t.TempDir(), "-mode", "ask", "--max-tokens", "-1", "--output", "json", "hello"},
+		nil, true, &stdout, &stderr, nil,
+	)
+	if code != ExitError {
+		t.Fatalf("expected ExitError for --max-tokens -1, got %d", code)
+	}
+
+	// Fake agy returns 150 tokens per call; --max-tokens 100 pauses loop before iter 1.
+	callsFile := filepath.Join(t.TempDir(), "calls.log")
+	fakeAgy := filepath.Join(t.TempDir(), "fake-agy")
+	script := `#!/bin/sh
+echo "call" >> "` + callsFile + `"
+printf '%s\n' '{"event":"init","conversation_id":"conv-budget"}'
+printf '%s\n' '{"event":"step_update","step_update":{"step_type":"agent_response","state":"ACTIVE","text_delta":"ok"}}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"conv-budget","status":"SUCCESS","response":"# PLAN\n- step 1\nVERDICT: APPROVE","usage":{"input_tokens":100,"output_tokens":50,"total_tokens":150}}}'
+`
+	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ORBIT_AGY_BIN", fakeAgy)
+
+	workDir := t.TempDir()
+	stdout.Reset()
+	stderr.Reset()
+	code = runHeadlessWithIO(
+		[]string{"-dir", workDir, "-mode", "loop", "--verify", "skip", "--max-tokens", "100", "--output", "json", "implement feature"},
+		nil, true, &stdout, &stderr, nil,
+	)
+	if code != ExitRateLimited {
+		t.Fatalf("expected ExitRateLimited (%d), got %d\nstdout:\n%s\nstderr:\n%s", ExitRateLimited, code, stdout.String(), stderr.String())
+	}
+	var res HeadlessResult
+	if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, stdout.String())
+	}
+	if res.Status != "paused" {
+		t.Fatalf("expected status=paused, got %q (err=%q)", res.Status, res.Error)
+	}
+	if !strings.Contains(res.Error, "100") || !strings.Contains(res.Error, "tokens") {
+		t.Fatalf("expected error to mention budget 100 and tokens, got %q", res.Error)
+	}
+	if res.Iterations != 0 {
+		t.Fatalf("expected 0 iterations before budget pause, got %d", res.Iterations)
+	}
+
+	// --max-tokens 0 explicitly overrides TOML cap (100) back to 0 (unlimited) so loop succeeds.
+	stdout.Reset()
+	stderr.Reset()
+	code = runHeadlessWithIO(
+		[]string{"-dir", t.TempDir(), "-mode", "loop", "--verify", "skip", "--max-tokens", "0", "--output", "json", "implement feature"},
+		nil, true, &stdout, &stderr, nil,
+	)
+	if code != ExitOK {
+		t.Fatalf("expected ExitOK when --max-tokens 0 overrides TOML 100, got %d\nstdout:\n%s\nstderr:\n%s", code, stdout.String(), stderr.String())
+	}
+}

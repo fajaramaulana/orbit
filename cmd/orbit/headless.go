@@ -88,6 +88,7 @@ func runHeadlessWithIO(
 		heavyFlag      = fs.String("heavy", "", "alias for --model-heavy")
 		fastFlag       = fs.String("fast", "", "alias for --model-fast")
 		maxIterFlag    = fs.Int("max-iter", 0, "override MAX_ITER")
+		maxTokensFlag  = fs.Int("max-tokens", 0, "override max session token budget (0 = unlimited)")
 		cavemanFlag    = fs.String("caveman", "", "override caveman mode (off|lite|full|ultra)")
 		effortFlag     = fs.String("effort", "", "override reasoning effort (low|medium|high|xhigh|max)")
 		economyFlag    = fs.Bool("economy", false, "enable economy mode (fast model for interview/spec/ask/iter-1)")
@@ -106,6 +107,12 @@ func runHeadlessWithIO(
 		}
 		return ExitError
 	}
+	maxTokensSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "max-tokens" {
+			maxTokensSet = true
+		}
+	})
 
 	outFormat := strings.ToLower(strings.TrimSpace(*outputFlag))
 	if outFormat != "text" && outFormat != "json" {
@@ -125,6 +132,10 @@ func runHeadlessWithIO(
 			})
 		}
 		return ExitError
+	}
+
+	if maxTokensSet && *maxTokensFlag < 0 {
+		return emitJSONError(fmt.Sprintf("invalid --max-tokens %d (must be >= 0)", *maxTokensFlag))
 	}
 
 	piped, err := readPipedStdin(stdin, stdinIsTTY)
@@ -177,6 +188,9 @@ func runHeadlessWithIO(
 	}
 	if *maxIterFlag > 0 {
 		cfg.MaxIter = *maxIterFlag
+	}
+	if maxTokensSet {
+		cfg.MaxSessionTokens = *maxTokensFlag
 	}
 	if *cavemanFlag != "" {
 		norm, ok := orchestrator.NormalizeCaveman(*cavemanFlag)
