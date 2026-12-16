@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/fajaramaulana/orbit/internal/orchestrator"
 	"github.com/fajaramaulana/orbit/internal/runner"
@@ -300,15 +301,48 @@ func (m *Model) contentWidth() int {
 	return max(20, m.width-2)
 }
 
+func trimRenderedLineSpaces(s string) string {
+	lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	for i, ln := range lines {
+		lastNonSpace := 0
+		for j := 0; j < len(ln); {
+			if ln[j] == '\x1b' {
+				if loc := ansiStripRe.FindStringIndex(ln[j:]); loc != nil && loc[0] == 0 {
+					j += loc[1]
+					continue
+				}
+			}
+			rv, size := utf8.DecodeRuneInString(ln[j:])
+			j += size
+			if rv != ' ' && rv != '\t' {
+				lastNonSpace = j
+			}
+		}
+		if lastNonSpace == 0 {
+			lines[i] = ""
+			continue
+		}
+		tail := ln[lastNonSpace:]
+		trimmed := ln[:lastNonSpace]
+		if strings.Contains(tail, "\x1b[") {
+			trimmed += "\x1b[0m"
+		}
+		lines[i] = trimmed
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (m *Model) renderMarkdown(md string, w int) string {
 	if m.md == nil || strings.TrimSpace(md) == "" {
-		return lipgloss.NewStyle().Width(max(1, w)).Render(md)
+		out := lipgloss.NewStyle().Width(max(1, w)).Render(md)
+		return trimRenderedLineSpaces(out)
 	}
 	out, err := m.md.Render(md)
 	if err != nil {
 		return md
 	}
-	return strings.TrimRight(strings.TrimLeft(out, "\n"), "\n ")
+	out = strings.TrimRight(strings.TrimLeft(out, "\n"), "\n ")
+	return trimRenderedLineSpaces(out)
 }
 
 func (m *Model) setViewportContent(tab int, content string) {

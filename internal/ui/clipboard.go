@@ -67,14 +67,58 @@ func cleanSelectionLine(s string) string {
 	if boxTopBotRe.MatchString(trimmed) {
 		return ""
 	}
+	s = strings.TrimRight(s, " \t")
 	s = strings.TrimPrefix(s, "┃ ")
 	s = strings.TrimPrefix(s, "│ ")
 	s = strings.TrimSuffix(s, " │")
+	s = strings.TrimSuffix(s, " ┃")
 	return strings.TrimRight(s, " \t")
 }
 
-// extractViewportSelection extracts clean plain text (without ANSI escapes or
-// outer box borders) from content for the given selection range.
+func leadingSpaceCount(s string) int {
+	n := 0
+	for n < len(s) && s[n] == ' ' {
+		n++
+	}
+	return n
+}
+
+func commonLeadingSpaces(lines []string) int {
+	minIndent := -1
+	for _, ln := range lines {
+		if ln == "" {
+			continue
+		}
+		n := leadingSpaceCount(ln)
+		if minIndent == -1 || n < minIndent {
+			minIndent = n
+		}
+		if minIndent == 0 {
+			return 0
+		}
+	}
+	if minIndent < 0 {
+		return 0
+	}
+	return minIndent
+}
+
+func stripLeadingSpaces(lines []string, n int) {
+	if n <= 0 {
+		return
+	}
+	for i, ln := range lines {
+		if ln == "" {
+			continue
+		}
+		cut := min(n, leadingSpaceCount(ln))
+		lines[i] = ln[cut:]
+	}
+}
+
+// extractViewportSelection extracts clean plain text (without ANSI escapes,
+// outer box borders, or uniform outer margin) from content for the given
+// selection range, preserving relative indentation.
 func extractViewportSelection(content string, sel textSelection) string {
 	l1, c1, l2, c2, ok := sel.normalized()
 	if !ok || content == "" {
@@ -85,6 +129,8 @@ func extractViewportSelection(content string, sel textSelection) string {
 		return ""
 	}
 	var out []string
+	firstFrom := 0
+	firstSkippedAllSpaces := false
 	for i := l1; i <= l2 && i < len(lines); i++ {
 		plain := stripANSI(lines[i])
 		runes := []rune(plain)
@@ -101,8 +147,27 @@ func extractViewportSelection(content string, sel textSelection) string {
 		if to < from {
 			to = from
 		}
+		if i == l1 {
+			firstFrom = from
+			firstSkippedAllSpaces = from > 0 && strings.TrimLeft(string(runes[:from]), " ") == ""
+		}
 		seg := cleanSelectionLine(string(runes[from:to]))
 		out = append(out, seg)
+	}
+	if len(out) > 0 {
+		switch {
+		case l1 < l2 && firstFrom > 0 && firstSkippedAllSpaces:
+			restIndent := commonLeadingSpaces(out[1:])
+			margin := min(firstFrom+leadingSpaceCount(out[0]), restIndent)
+			if extra := margin - firstFrom; extra > 0 && out[0] != "" {
+				stripLeadingSpaces(out[:1], extra)
+			}
+			stripLeadingSpaces(out[1:], margin)
+		case firstFrom > 0 && !firstSkippedAllSpaces && len(out) > 1:
+			stripLeadingSpaces(out[1:], commonLeadingSpaces(out[1:]))
+		default:
+			stripLeadingSpaces(out, commonLeadingSpaces(out))
+		}
 	}
 	return strings.Trim(strings.Join(out, "\n"), "\n")
 }
@@ -186,7 +251,13 @@ func ExtractCopyTarget(resp, mode string) (content string, kind string) {
 	}
 	matches := fencedCodeRe.FindAllStringSubmatch(trimmed, -1)
 	if len(matches) > 0 {
-		return strings.TrimRight(matches[len(matches)-1][1], "\n"), "last code block"
+		raw := strings.TrimRight(matches[len(matches)-1][1], "\n")
+		lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+		for i, ln := range lines {
+			lines[i] = strings.TrimRight(ln, " \t")
+		}
+		stripLeadingSpaces(lines, commonLeadingSpaces(lines))
+		return strings.Join(lines, "\n"), "last code block"
 	}
 	return trimmed, "last response"
 }
