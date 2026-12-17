@@ -85,6 +85,8 @@ func runHeadlessWithIO(
 		outputFlag     = fs.String("output", "text", "output format: text | json")
 		modelHeavyFlag = fs.String("model-heavy", "", "override heavy model ID")
 		modelFastFlag  = fs.String("model-fast", "", "override fast model ID")
+		modelPlanFlag  = fs.String("model-plan", "", "override planner phase model ID")
+		modelCoderFlag = fs.String("model-coder", "", "override coder (execute) phase model ID")
 		heavyFlag      = fs.String("heavy", "", "alias for --model-heavy")
 		fastFlag       = fs.String("fast", "", "alias for --model-fast")
 		maxIterFlag    = fs.Int("max-iter", 0, "override MAX_ITER")
@@ -174,6 +176,12 @@ func runHeadlessWithIO(
 		cfg.SetFastModel(*modelFastFlag)
 	} else if *fastFlag != "" {
 		cfg.SetFastModel(*fastFlag)
+	}
+	if *modelPlanFlag != "" {
+		cfg.SetPlannerModel(*modelPlanFlag)
+	}
+	if *modelCoderFlag != "" {
+		cfg.SetCoderModel(*modelCoderFlag)
 	}
 	if *maxIterFlag > 0 {
 		cfg.MaxIter = *maxIterFlag

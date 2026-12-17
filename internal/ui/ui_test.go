@@ -2240,6 +2240,25 @@ func TestUIProviderDisplayAndGracefulCapabilities(t *testing.T) {
 	}
 }
 
+func TestUIPhaseModelCommands(t *testing.T) {
+	m := newTestModel(t)
+
+	m.runCommand("/model plan gpt-astra")
+	if got := m.eng.Config().PlannerModel; got != "gpt-astra" {
+		t.Fatalf("expected PlannerModel=gpt-astra, got %q", got)
+	}
+
+	m.runCommand("/model coder hydrogen")
+	if got := m.eng.Config().CoderModel; got != "hydrogen" {
+		t.Fatalf("expected CoderModel=hydrogen, got %q", got)
+	}
+
+	m.runCommand("/model reset")
+	if cfg := m.eng.Config(); cfg.PlannerModel != "" || cfg.CoderModel != "" {
+		t.Fatalf("expected phase models cleared after /model reset, got planner=%q coder=%q", cfg.PlannerModel, cfg.CoderModel)
+	}
+}
+
 func TestCodeBlockSelectionAndCopyWhitespaceCleanup(t *testing.T) {
 	// 1. cleanSelectionLine strips box borders and trailing whitespace while preserving leading indent.
 	if got := cleanSelectionLine("│     fmt.Println(1)   \t"); got != "    fmt.Println(1)" {
