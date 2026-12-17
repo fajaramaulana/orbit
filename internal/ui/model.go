@@ -818,6 +818,7 @@ func (m *Model) handlePromptKey(k tea.KeyMsg) (tea.Cmd, bool) {
 }
 
 func (m *Model) recordPromptHistory(s string) {
+	s = maskMCPCommandInput(s)
 	if n := len(m.history); n == 0 || m.history[n-1] != s {
 		m.history = append(m.history, s)
 		if len(m.history) > maxHistoryEntries {
