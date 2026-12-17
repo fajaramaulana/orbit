@@ -2135,6 +2135,186 @@ func TestReviewStepRetriesOnceOnUnknownVerdict(t *testing.T) {
 	}
 }
 
+func TestConfigMaxSessionTokensAndEnv(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	t.Setenv("ORBIT_CONFIG", cfgPath)
+	t.Setenv("ORBIT_MAX_SESSION_TOKENS", "")
+
+	// Default is 0 (unlimited).
+	cfg, err := LoadConfigWithErr(false)
+	if err != nil {
+		t.Fatalf("LoadConfigWithErr default: %v", err)
+	}
+	if cfg.MaxSessionTokens != 0 {
+		t.Fatalf("expected default MaxSessionTokens=0, got %d", cfg.MaxSessionTokens)
+	}
+
+	// TOML max_session_tokens = 12345.
+	if err := os.WriteFile(cfgPath, []byte("max_session_tokens = 12345\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = LoadConfigWithErr(false)
+	if err != nil {
+		t.Fatalf("LoadConfigWithErr toml: %v", err)
+	}
+	if cfg.MaxSessionTokens != 12345 {
+		t.Fatalf("expected MaxSessionTokens=12345, got %d", cfg.MaxSessionTokens)
+	}
+
+	// Negative TOML value normalizes to 0.
+	if err := os.WriteFile(cfgPath, []byte("max_session_tokens = -50\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = LoadConfigWithErr(false)
+	if err != nil {
+		t.Fatalf("LoadConfigWithErr negative toml: %v", err)
+	}
+	if cfg.MaxSessionTokens != 0 {
+		t.Fatalf("expected negative MaxSessionTokens normalized to 0, got %d", cfg.MaxSessionTokens)
+	}
+
+	// Env override sets positive value, ignores negative, allows 0.
+	if err := os.WriteFile(cfgPath, []byte("max_session_tokens = 999\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ORBIT_MAX_SESSION_TOKENS", "50000")
+	cfg, err = LoadConfigWithErr(false)
+	if err != nil {
+		t.Fatalf("LoadConfigWithErr env: %v", err)
+	}
+	if cfg.MaxSessionTokens != 50000 {
+		t.Fatalf("expected env MaxSessionTokens=50000, got %d", cfg.MaxSessionTokens)
+	}
+
+	t.Setenv("ORBIT_MAX_SESSION_TOKENS", "-10")
+	cfg, err = LoadConfigWithErr(false)
+	if err != nil {
+		t.Fatalf("LoadConfigWithErr neg env: %v", err)
+	}
+	if cfg.MaxSessionTokens != 999 {
+		t.Fatalf("expected negative env ignored (keep 999), got %d", cfg.MaxSessionTokens)
+	}
+
+	t.Setenv("ORBIT_MAX_SESSION_TOKENS", "0")
+	cfg, err = LoadConfigWithErr(false)
+	if err != nil {
+		t.Fatalf("LoadConfigWithErr zero env: %v", err)
+	}
+	if cfg.MaxSessionTokens != 0 {
+		t.Fatalf("expected env 0 to clear cap to 0, got %d", cfg.MaxSessionTokens)
+	}
+}
+
+func TestLoopTokenBudgetPausesAndResumes(t *testing.T) {
+	h := newHarness(t)
+	marker := filepath.Join(t.TempDir(), "hook-fail.marker")
+	h.e.mu.Lock()
+	h.e.cfg.MaxSessionTokens = 25
+	h.e.cfg.Hooks.OnFail = "touch " + marker
+	origRun := h.e.runFunc
+	h.e.runFunc = func(ctx context.Context, o runner.Options, emit func(runner.Event)) (runner.Result, error) {
+		res, err := origRun(ctx, o, emit)
+		if err == nil {
+			res.Usage = &runner.Usage{InputTokens: 6, OutputTokens: 4, TotalTokens: 10}
+		}
+		return res, err
+	}
+	h.e.mu.Unlock()
+
+	if err := h.e.StartTask("buat ok.flag"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitAwait(AwaitDiscovery)
+	if err := h.e.FinishDiscovery(); err != nil {
+		t.Fatal(err)
+	}
+	h.waitAwait(AwaitApproval)
+	// Discovery (10) + Planner (10) = 20 < 25, so iter 1 runs (coder+reviewer => >= 25), then pauses before iter 2.
+	if err := h.e.Approve(); err != nil {
+		t.Fatal(err)
+	}
+	h.waitAwait(AwaitIdle)
+	s := h.e.session()
+	if s.Status != StatusPaused {
+		t.Fatalf("expected StatusPaused, got %s (reason=%q)", s.Status, s.PauseReason)
+	}
+	if !strings.Contains(s.PauseReason, "25") || !strings.Contains(s.PauseReason, "tokens") {
+		t.Fatalf("PauseReason should mention used and budget tokens: %q", s.PauseReason)
+	}
+	if LooksRateLimited(s.PauseReason) {
+		t.Fatalf("PauseReason must not trigger LooksRateLimited: %q", s.PauseReason)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("expected HookOnFail marker created: %v", err)
+	}
+
+	// Clear budget and resume; loop should complete with StatusSuccess / VerdictApprove.
+	if err := h.e.SetMaxSessionTokens(0); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.e.Resume(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.waitAwait(AwaitIdle)
+	s = h.e.session()
+	if s.Status != StatusSuccess || s.Verdict != VerdictApprove {
+		t.Fatalf("expected StatusSuccess/VerdictApprove after resume, got status=%s verdict=%s", s.Status, s.Verdict)
+	}
+}
+
+func TestLoopTokenBudgetPausedBeforeIter1ResumesIntoLoop(t *testing.T) {
+	h := newHarness(t)
+	h.e.mu.Lock()
+	h.e.cfg.MaxSessionTokens = 15
+	origRun := h.e.runFunc
+	h.e.runFunc = func(ctx context.Context, o runner.Options, emit func(runner.Event)) (runner.Result, error) {
+		res, err := origRun(ctx, o, emit)
+		if err == nil {
+			res.Usage = &runner.Usage{InputTokens: 6, OutputTokens: 4, TotalTokens: 10}
+		}
+		return res, err
+	}
+	h.e.mu.Unlock()
+
+	if err := h.e.StartTask("buat ok.flag"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitAwait(AwaitDiscovery)
+	if err := h.e.FinishDiscovery(); err != nil {
+		t.Fatal(err)
+	}
+	h.waitAwait(AwaitApproval)
+	// Discovery (10) + Planner (10) = 20 >= 15: Approve enters loop and pauses before iter 1.
+	if err := h.e.Approve(); err != nil {
+		t.Fatal(err)
+	}
+	h.waitAwait(AwaitIdle)
+	s := h.e.session()
+	if s.Status != StatusPaused || s.CompletedIter != 0 || s.Phase != PhaseCode {
+		t.Fatalf("expected paused in PhaseCode at iter 0, got status=%s phase=%s iter=%d", s.Status, s.Phase, s.CompletedIter)
+	}
+	if strings.Contains(h.calls(), "coder ") {
+		t.Fatalf("coder should not have been called before iter 1 pause:\n%s", h.calls())
+	}
+
+	// Raise budget and resume: must go straight into loop (not re-prompt approval).
+	if err := h.e.SetMaxSessionTokens(1000); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.e.Resume(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	h.waitAwait(AwaitIdle)
+	s = h.e.session()
+	if s.Status != StatusSuccess || s.Verdict != VerdictApprove {
+		t.Fatalf("expected StatusSuccess/VerdictApprove after resume, got status=%s verdict=%s", s.Status, s.Verdict)
+	}
+	if !strings.Contains(h.calls(), "coder ") {
+		t.Fatalf("expected coder called after resume:\n%s", h.calls())
+	}
+}
+
 func TestHandoffSession(t *testing.T) {
 	t.Run("no_active_session", func(t *testing.T) {
 		h := newHarness(t)

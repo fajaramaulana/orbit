@@ -107,6 +107,7 @@ type Config struct {
 	fastCLI            bool                  `toml:"-" json:"-"`
 	providerOverridden bool                  `toml:"-" json:"-"`
 	MaxIter            int                   `toml:"max_iter" json:"max_iter"`
+	MaxSessionTokens   int                   `toml:"max_session_tokens" json:"max_session_tokens"`
 	IterDelaySec       int                   `toml:"iter_delay_sec" json:"iter_delay_sec"`
 	PrintTimeout       string                `toml:"print_timeout" json:"print_timeout"`
 	CoderMode          string                `toml:"coder_mode" json:"coder_mode"`
@@ -532,6 +533,9 @@ func (c *Config) normalize() {
 	if c.MaxIter <= 0 {
 		c.MaxIter = d.MaxIter
 	}
+	if c.MaxSessionTokens < 0 {
+		c.MaxSessionTokens = 0
+	}
 	if c.PrintTimeout == "" {
 		c.PrintTimeout = d.PrintTimeout
 	}
@@ -708,6 +712,11 @@ func LoadConfigWithErr(createIfMissing bool) (Config, error) {
 	}
 	if v, err := strconv.Atoi(os.Getenv("ORBIT_MAX_ITER")); err == nil && v > 0 {
 		c.MaxIter = v
+	}
+	if raw := strings.TrimSpace(os.Getenv("ORBIT_MAX_SESSION_TOKENS")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v >= 0 {
+			c.MaxSessionTokens = v
+		}
 	}
 	if os.Getenv("ORBIT_SKIP_PERMISSIONS") == "1" {
 		c.SkipPermissions = true

@@ -158,6 +158,8 @@ func (m *Model) runCommand(text string) tea.Cmd {
 		return m.cmdEffort(rest)
 	case "/economy":
 		return m.cmdEconomy(rest)
+	case "/budget":
+		return m.cmdBudget(rest)
 	case "/memory":
 		return m.cmdMemory(rest)
 	case "/mcp":
@@ -459,6 +461,49 @@ func (m *Model) cmdEconomy(arg string) tea.Cmd {
 		state = "ON (fast model for interview/spec/ask/iter-1; Planner & Reviewer stay heavy)"
 	}
 	m.addInfo(orchestrator.LSuccess, "⚡ Economy mode: "+state)
+	return nil
+}
+
+func (m *Model) cmdBudget(arg string) tea.Cmd {
+	trimmed := strings.TrimSpace(arg)
+	if trimmed == "" {
+		cfg := m.eng.Config()
+		snap := m.eng.Snapshot()
+		if cfg.MaxSessionTokens > 0 {
+			pct := 0
+			if cfg.MaxSessionTokens > 0 {
+				pct = snap.Tokens * 100 / cfg.MaxSessionTokens
+			}
+			m.addInfo(orchestrator.LInfo, fmt.Sprintf("💰 Token budget: %s / %s tok (%d%% used)",
+				humanInt(snap.Tokens), humanInt(cfg.MaxSessionTokens), pct))
+		} else {
+			m.addInfo(orchestrator.LInfo, fmt.Sprintf("💰 Token budget: unlimited (%s tok used)",
+				humanInt(snap.Tokens)))
+		}
+		return nil
+	}
+	var next int
+	switch strings.ToLower(trimmed) {
+	case "off", "0", "none", "unlimited":
+		next = 0
+	default:
+		n, err := strconv.Atoi(trimmed)
+		if err != nil || n <= 0 {
+			m.addInfo(orchestrator.LWarn, "usage: /budget [tokens|off]")
+			return nil
+		}
+		next = n
+	}
+	if err := m.eng.SetMaxSessionTokens(next); err != nil {
+		m.addInfo(orchestrator.LError, "✗ "+err.Error())
+		return nil
+	}
+	m.snap = m.eng.Snapshot()
+	if next == 0 {
+		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("💰 Token budget: unlimited (%s tok used)", humanInt(m.snap.Tokens)))
+	} else {
+		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("💰 Token budget set to %s tok (%s tok used)", humanInt(next), humanInt(m.snap.Tokens)))
+	}
 	return nil
 }
 
@@ -899,6 +944,10 @@ func (m *Model) showConfig() {
 	if len(capParts) > 0 {
 		capLine = "\n- " + strings.Join(capParts, " · ")
 	}
+	budgetLabel := "unlimited"
+	if cfg.MaxSessionTokens > 0 {
+		budgetLabel = humanInt(cfg.MaxSessionTokens) + " tok"
+	}
 	md := fmt.Sprintf(`### Global Configuration
 
 - **File:** `+"`%s`"+`
@@ -908,7 +957,7 @@ func (m *Model) showConfig() {
 - **Fast model / chain:** `+"`%s`"+` (%s)
 - **Phase overrides:** planner=`+"`%s`"+` · coder=`+"`%s`"+`
 - **MAX_ITER:** %d · **Delay:** %ds · **Reset every:** %d%s
-- **Economy mode:** %v · **Auto-compact:** %d%%
+- **Economy mode:** %v · **Auto-compact:** %d%% · **Token budget:** %s
 - **Local memory:** `+"`%s`"+` (cap: %d bytes)
 - **Notifications (OSC 9 / BEL / notify-send):** %v
 - **Context window:** %s tok
@@ -923,7 +972,7 @@ func (m *Model) showConfig() {
 		fallbackStr(cfg.PlannerModel, "default (heavy)"), fallbackStr(cfg.CoderModel, "default (auto)"),
 		cfg.MaxIter, cfg.IterDelaySec, cfg.ResetEvery,
 		capLine,
-		cfg.EconomyMode, cfg.AutoCompactPct,
+		cfg.EconomyMode, cfg.AutoCompactPct, budgetLabel,
 		cfg.Memory.Backend, cfg.Memory.EffectiveMaxBytes(),
 		cfg.Notifications,
 		humanInt(cfg.ContextWindow),

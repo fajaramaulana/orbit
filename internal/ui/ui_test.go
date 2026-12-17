@@ -2240,6 +2240,60 @@ func TestUIProviderDisplayAndGracefulCapabilities(t *testing.T) {
 	}
 }
 
+func TestUIBudgetCommand(t *testing.T) {
+	m := newTestModel(t)
+
+	// Autocomplete matches /budget.
+	matches := filterCommands(m.AllCommands(), "bud")
+	found := false
+	for _, c := range matches {
+		if c.Name == "/budget" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected /budget in filterCommands(\"bud\"), got %+v", matches)
+	}
+
+	// Default inspect shows unlimited.
+	m.runCommand("/budget")
+	// Set 50000.
+	m.runCommand("/budget 50000")
+	if got := m.eng.Config().MaxSessionTokens; got != 50000 {
+		t.Fatalf("expected MaxSessionTokens=50000, got %d", got)
+	}
+	// Inspect shows cap.
+	m.runCommand("/budget")
+	// /config shows Token budget.
+	m.runCommand("/config")
+	// Clear with off.
+	m.runCommand("/budget off")
+	if got := m.eng.Config().MaxSessionTokens; got != 0 {
+		t.Fatalf("expected MaxSessionTokens=0 after /budget off, got %d", got)
+	}
+	// Invalid arg emits usage warning.
+	m.runCommand("/budget bad")
+
+	var all strings.Builder
+	for _, b := range m.blocks {
+		all.WriteString(b.text)
+		all.WriteByte('\n')
+	}
+	out := all.String()
+	for _, want := range []string{
+		"Token budget: unlimited",
+		"Token budget set to 50.0k tok",
+		"0 / 50.0k tok",
+		"**Token budget:** 50.0k tok",
+		"usage: /budget [tokens|off]",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected %q in UI output:\n%s", want, out)
+		}
+	}
+}
+
 func TestUIPhaseModelCommands(t *testing.T) {
 	m := newTestModel(t)
 

@@ -329,6 +329,10 @@ func (e *Engine) loop(ctx context.Context) error {
 			e.finishMaxIter(ctx, s.MaxIter, cfg.MaxIter)
 			return nil
 		}
+		if cfg.MaxSessionTokens > 0 && s.TotalTokens >= cfg.MaxSessionTokens {
+			e.pauseTokenBudget(iter, s.TotalTokens, cfg.MaxSessionTokens)
+			return nil
+		}
 		if !first {
 			e.info(LDim, "⏱  pausing %s before iteration %d…", cfg.IterDelay(), iter)
 			if err := e.sleepFunc(ctx, cfg.IterDelay()); err != nil {
@@ -501,15 +505,29 @@ func (e *Engine) finishMaxIter(ctx context.Context, maxIter, nextExtra int) {
 	e.awaitMode(AwaitIdle, "")
 }
 
-func (e *Engine) emitPausedSummary(reason string) {
+func (e *Engine) emitPausedSummary(kind, reason string) {
 	stat := GitDiffStat(e.Repo().Cwd)
 	effMD := FormatEfficiencyMarkdown(e.SessionEfficiencyReport(), e.SessionTelemetrySnapshot())
-	summary := fmt.Sprintf("## ⏸ PAUSED — watchdog\n\n- **Reason:** %s\n\n### git diff --stat\n```\n%s\n```\n\n%s",
-		reason, stat, effMD)
+	summary := fmt.Sprintf("## ⏸ PAUSED — %s\n\n- **Reason:** %s\n\n### git diff --stat\n```\n%s\n```\n\n%s",
+		kind, reason, stat, effMD)
 	if s := e.session(); s != nil {
 		_ = s.WriteDoc("SUMMARY.md", summary)
 	}
 	e.emit(MarkdownMsg{Body: summary})
+}
+
+func (e *Engine) pauseTokenBudget(iter, used, budget int) {
+	e.update(func(s *Session) {
+		if s.Phase != PhaseCode && s.Phase != PhaseVerify && s.Phase != PhaseReview {
+			s.Phase = PhaseCode
+		}
+	})
+	reason := fmt.Sprintf("session token budget reached (%d / %d tokens) before iteration %d", used, budget, iter)
+	e.pause(StatusPaused, reason)
+	e.info(LWarn, "⏸ Token budget reached (%d / %d tokens) before iteration %d — loop PAUSED. Raise or clear with /budget <tokens|off>, then /resume.", used, budget, iter)
+	e.emitPausedSummary("token budget", reason)
+	e.runLifecycleHook(e.root, HookOnFail, StatusPaused)
+	e.awaitMode(AwaitIdle, "")
 }
 
 func (e *Engine) snapshotHashForIter(iter int) string {
@@ -581,7 +599,7 @@ func (e *Engine) handleVerifyFailure(iter int, cfg Config, rep verifier.Report) 
 		reason := fmt.Sprintf("watchdog: identical verifier error %dx (%s) — needs user guidance", sameCount, errHash)
 		e.pause(StatusPaused, reason)
 		e.info(LError, "🛑 WATCHDOG: Identical verifier error %dx in a row (hash %s). Loop PAUSED — provide guidance or /rewind then /resume.", sameCount, errHash)
-		e.emitPausedSummary(reason)
+		e.emitPausedSummary("watchdog", reason)
 		e.runLifecycleHook(e.root, HookOnFail, StatusPaused)
 		e.awaitMode(AwaitIdle, "")
 		return true
@@ -754,7 +772,7 @@ func (e *Engine) handleCoderFailure(ctx context.Context, iter int, model string,
 			reason := "watchdog: repeated tool loop 2x — needs user guidance"
 			e.pause(StatusPaused, reason)
 			e.info(LError, "🛑 WATCHDOG: Repeated tool-call loop detected %dx. Loop PAUSED — provide guidance or /rewind then /resume.", loops)
-			e.emitPausedSummary(reason)
+			e.emitPausedSummary("watchdog", reason)
 			e.runLifecycleHook(e.root, HookOnFail, StatusPaused)
 			e.awaitMode(AwaitIdle, "")
 			return errWatchdogPause
