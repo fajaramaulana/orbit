@@ -86,8 +86,8 @@ func TestProviderBuildArgsAndCapabilities(t *testing.T) {
 		t.Fatalf("codex plan mode must not pass --dangerously-bypass-approvals-and-sandbox, got: %v", planArgs)
 	}
 	fullAutoArgs := codex.BuildArgs(Options{Prompt: "edit", Mode: "accept-edits", SkipPermissions: false})
-	if !slices.Contains(fullAutoArgs, "--full-auto") {
-		t.Fatalf("expected codex accept-edits without SkipPermissions to pass --full-auto, got: %v", fullAutoArgs)
+	if !slices.Contains(fullAutoArgs, "--sandbox") || !slices.Contains(fullAutoArgs, "workspace-write") {
+		t.Fatalf("expected codex accept-edits without SkipPermissions to pass --sandbox workspace-write, got: %v", fullAutoArgs)
 	}
 
 	gemini, ok := GetProvider("gemini")

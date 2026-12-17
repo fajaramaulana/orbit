@@ -263,6 +263,11 @@ func (m *Model) runCommand(text string) tea.Cmd {
 	case "/compact":
 		report(m.eng.Compact(rest))
 		return m.switchTab(tabStream)
+	case "/handoff":
+		if _, err := m.eng.HandoffSession(rest); err != nil {
+			report(err)
+		}
+		return m.switchTab(tabStream)
 	case "/provider":
 		if len(fields) >= 2 {
 			m.applyProvider(fields[1])

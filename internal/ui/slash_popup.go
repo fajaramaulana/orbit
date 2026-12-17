@@ -37,6 +37,7 @@ var builtinCommands = []CommandDef{
 
 	// Context & Utilities
 	{Name: "/compact", Args: "[focus]", Description: "Compact context with a structured handoff", Category: "Context"},
+	{Name: "/handoff", Args: "[focus]", Description: "Spawn a fresh low-context child session with structured handoff", Category: "Context"},
 	{Name: "/context", Description: "Visual token breakdown, model, pinned files, conventions & artifacts", Category: "Context"},
 	{Name: "/pin", Args: "[file]", Description: "Pin a file so it is always included in every turn & subagent", Category: "Context"},
 	{Name: "/unpin", Args: "[file|all]", Description: "Unpin file(s) from active context", Category: "Context"},
@@ -60,7 +61,7 @@ var builtinCommands = []CommandDef{
 	{Name: "/compress", Aliases: []string{"/rtk"}, Args: "[on|off]", Description: "RTK-style CLI output compression before entering AI context", Category: "Optimization"},
 	{Name: "/effort", Args: "[auto|low|medium|high|xhigh|max]", Description: "Set reasoning effort (when supported by provider)", Category: "Optimization"},
 	{Name: "/economy", Args: "[on|off]", Description: "Toggle economy mode (fast model for interview/spec/ask/iter-1)", Category: "Optimization"},
-	{Name: "/mcp", Args: "[list|add|remove|enable|disable]", Description: "Manage and connect MCP servers via provider CLI", Category: "Extensions"},
+	{Name: "/mcp", Args: "[list|add|add-json|remove|enable|disable]", Description: "Manage and connect MCP servers via provider CLI", Category: "Extensions"},
 	{Name: "/telegram", Args: "[status|test|pair]", Description: "Inspect Telegram bridge, send test ping, or generate /pair code", Category: "Extensions"},
 	{Name: "/remember", Aliases: []string{"/rule"}, Args: "[rule|clear|edit]", Description: "Save persistent per-repo correction rules (zero repo clutter)", Category: "Extensions"},
 	{Name: "/worktree", Aliases: []string{"/wt"}, Args: "[list|add|remove]", Description: "Manage git worktrees (list, add, or remove)", Category: "Extensions"},
