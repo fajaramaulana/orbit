@@ -37,6 +37,7 @@ var builtinCommands = []CommandDef{
 
 	// Context & Utilities
 	{Name: "/compact", Args: "[focus]", Description: "Compact context with a structured handoff", Category: "Context"},
+	{Name: "/handoff", Args: "[focus]", Description: "Spawn a fresh low-context child session with structured handoff", Category: "Context"},
 	{Name: "/context", Description: "Visual token breakdown, model, pinned files, conventions & artifacts", Category: "Context"},
 	{Name: "/pin", Args: "[file]", Description: "Pin a file so it is always included in every turn & subagent", Category: "Context"},
 	{Name: "/unpin", Args: "[file|all]", Description: "Unpin file(s) from active context", Category: "Context"},

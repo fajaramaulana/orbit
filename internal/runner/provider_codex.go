@@ -66,7 +66,7 @@ func (p *codexProvider) BuildArgs(o Options) []string {
 	case o.SkipPermissions:
 		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
 	case mode == "accept-edits" || mode == "auto":
-		args = append(args, "--full-auto")
+		args = append(args, "--sandbox", "workspace-write")
 	}
 	args = append(args, o.ExtraArgs...)
 	return append(args, "--", prompt)
