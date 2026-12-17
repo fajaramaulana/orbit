@@ -2430,3 +2430,100 @@ drained:
 		t.Fatalf("expected DocsMsg (%v) and MarkdownMsg (%v) emitted", sawDocs, sawMD)
 	}
 }
+
+func TestUIMCPAddEnvAndAddJSONMasking(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ORBIT_HOME", filepath.Join(home, "orbit-data"))
+	t.Setenv("ORBIT_CONFIG", filepath.Join(home, "orbit-cfg", "config.toml"))
+
+	binDir := t.TempDir()
+	agyBin := filepath.Join(binDir, "agy")
+	if err := os.WriteFile(agyBin, []byte("#!/bin/sh\necho \"registered $@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gemBin := filepath.Join(binDir, "gemini")
+	if err := os.WriteFile(gemBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	repo := t.TempDir()
+	cfg := orchestrator.DefaultConfig()
+	cfg.Provider = "agy"
+	eng := orchestrator.New(repo, cfg)
+	t.Cleanup(eng.Shutdown)
+
+	m := New(eng, "0.2.0-test", "dark")
+	m.historyPath = filepath.Join(home, "history.jsonl")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+
+	addCmdStr := "/mcp add -e JIRA_API_TOKEN=tok123 mcp-atlassian -- docker run -i --rm -e JIRA_API_TOKEN ghcr.io/sooperset/mcp-atlassian:latest"
+	m.recordPromptHistory(addCmdStr)
+	cmd := m.runCommand(addCmdStr)
+	if cmd == nil {
+		t.Fatal("expected tea.Cmd from /mcp add")
+	}
+	msg := cmd()
+	m.Update(msg)
+
+	jsonCmdStr := `/mcp add-json {"mcpServers":{"mcp-atlassian":{"command":"docker","disabled":false,"args":["run","-i","--rm","-e","JIRA_API_TOKEN","ghcr.io/sooperset/mcp-atlassian:latest"],"env":{"JIRA_API_TOKEN":"tokjson456","READ_ONLY_MODE":"false"}}}}`
+	m.recordPromptHistory(jsonCmdStr)
+	cmd2 := m.runCommand(jsonCmdStr)
+	if cmd2 == nil {
+		t.Fatal("expected tea.Cmd from /mcp add-json")
+	}
+	msg2 := cmd2()
+	m.Update(msg2)
+
+	// Malformed env key with space must not leak secret to UI stream or history.
+	badCmdStr := `/mcp add -e "JIRA TOKEN=leakme999" srv docker`
+	m.recordPromptHistory(badCmdStr)
+	if badCmd := m.runCommand(badCmdStr); badCmd != nil {
+		t.Fatal("expected nil tea.Cmd for malformed /mcp add")
+	}
+
+	// Stream blocks must contain mcp-atlassian and ***, never raw tokens.
+	var streamText strings.Builder
+	for _, b := range m.blocks {
+		streamText.WriteString(b.text)
+		streamText.WriteByte('\n')
+	}
+	allStream := streamText.String()
+	if !strings.Contains(allStream, "mcp-atlassian") || !strings.Contains(allStream, "***") {
+		t.Fatalf("expected mcp-atlassian and *** in stream, got:\n%s", allStream)
+	}
+	for _, secret := range []string{"tok123", "tokjson456", "leakme999"} {
+		if strings.Contains(allStream, secret) {
+			t.Fatalf("secret %q leaked in UI stream:\n%s", secret, allStream)
+		}
+	}
+
+	// History in memory and history.jsonl must be structurally masked.
+	histJoined := strings.Join(m.history, "\n")
+	if !strings.Contains(histJoined, "mcp-atlassian") || !strings.Contains(histJoined, "***") {
+		t.Fatalf("expected masked entries in m.history, got:\n%s", histJoined)
+	}
+	if !strings.Contains(histJoined, `"disabled":false`) {
+		t.Fatalf("expected \"disabled\":false preserved in JSON history, got:\n%s", histJoined)
+	}
+	histFileBytes, err := os.ReadFile(m.historyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	histFile := string(histFileBytes)
+	for _, secret := range []string{"tok123", "tokjson456", "leakme999"} {
+		if strings.Contains(histJoined, secret) || strings.Contains(histFile, secret) {
+			t.Fatalf("secret %q leaked in history: mem=%q file=%q", secret, histJoined, histFile)
+		}
+	}
+
+	// Non-MCP provider (gemini) must reject /mcp add-json gracefully.
+	m.applyProvider("gemini")
+	if cmd3 := m.runCommand(jsonCmdStr); cmd3 != nil {
+		t.Fatal("expected nil tea.Cmd for gemini /mcp add-json")
+	}
+	if !strings.Contains(m.View(), "does not support MCP") {
+		t.Fatalf("expected non-MCP rejection message for gemini, got:\n%s", m.View())
+	}
+}

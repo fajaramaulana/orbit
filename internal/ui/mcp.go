@@ -35,10 +35,77 @@ func (m *Model) loadMCPListCmd() tea.Cmd {
 func (m *Model) runMCPCmd(args ...string) tea.Cmd {
 	prov := m.eng.Provider()
 	bin, _ := m.eng.ProviderBinary()
-	action := strings.Join(args, " ")
+	action := strings.Join(runner.MaskMCPArgs(args), " ")
 	return func() tea.Msg {
 		out, err := runner.RunMCPForProvider(context.Background(), prov, bin, args...)
 		return mcpActionMsg{action: action, out: out, err: err}
+	}
+}
+
+func (m *Model) addMCPServersCmd(srvs []runner.MCPServerConfig) tea.Cmd {
+	prov := m.eng.Provider()
+	bin, _ := m.eng.ProviderBinary()
+	names := make([]string, 0, len(srvs))
+	for _, s := range srvs {
+		names = append(names, s.Name)
+	}
+	action := "add " + strings.Join(names, ", ")
+	return func() tea.Msg {
+		results, err := runner.AddMCPServersForProvider(context.Background(), prov, bin, srvs)
+		if err != nil {
+			return mcpActionMsg{action: action, err: err}
+		}
+		parts := make([]string, 0, len(results))
+		for _, r := range results {
+			if r.Method == "config" && r.ConfigPath != "" {
+				parts = append(parts, fmt.Sprintf("%s (config: %s)", r.Server, r.ConfigPath))
+			} else if r.Output != "" {
+				parts = append(parts, fmt.Sprintf("%s (%s: %s)", r.Server, r.Method, oneLine(r.Output)))
+			} else {
+				parts = append(parts, fmt.Sprintf("%s (%s)", r.Server, r.Method))
+			}
+		}
+		return mcpActionMsg{action: action, out: strings.Join(parts, "; ")}
+	}
+}
+
+func splitFirstToken(s string) (string, string) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", ""
+	}
+	idx := strings.IndexAny(s, " \t\r\n")
+	if idx < 0 {
+		return s, ""
+	}
+	return s[:idx], strings.TrimSpace(s[idx+1:])
+}
+
+func maskMCPCommandInput(s string) string {
+	trim := strings.TrimSpace(s)
+	cmd, rest := splitFirstToken(trim)
+	if !strings.EqualFold(cmd, "/mcp") || rest == "" {
+		return s
+	}
+	sub, tail := splitFirstToken(rest)
+	switch strings.ToLower(sub) {
+	case "add":
+		args := orchestrator.SplitCommandArgs(rest)
+		return "/mcp " + strings.Join(runner.MaskMCPArgs(args), " ")
+	case "add-json":
+		if tail == "" {
+			return s
+		}
+		if _, err := runner.ParseMCPJSON(tail); err != nil {
+			return "/mcp add-json [redacted]"
+		}
+		masked, err := runner.MaskMCPJSON(tail)
+		if err != nil {
+			return "/mcp add-json [redacted]"
+		}
+		return "/mcp add-json " + masked
+	default:
+		return s
 	}
 }
 
@@ -48,19 +115,48 @@ func (m *Model) cmdMCP(rest string) tea.Cmd {
 		m.addInfo(orchestrator.LInfo, fmt.Sprintf("ℹ Provider %s does not support MCP management via orbit.", provName))
 		return nil
 	}
-	args := orchestrator.SplitCommandArgs(rest)
-	if len(args) == 0 || strings.EqualFold(args[0], "list") {
+	sub, tail := splitFirstToken(rest)
+	if sub == "" || strings.EqualFold(sub, "list") {
 		m.addInfo(orchestrator.LDim, fmt.Sprintf("loading MCP server list from `%s mcp list`…", provName))
 		return m.loadMCPListCmd()
 	}
-	sub := strings.ToLower(args[0])
-	switch sub {
-	case "add", "remove", "rm", "enable", "disable":
-		if sub == "rm" {
+	switch strings.ToLower(sub) {
+	case "add":
+		args := orchestrator.SplitCommandArgs(rest)
+		if len(args) < 2 {
+			m.addInfo(orchestrator.LWarn, "usage: /mcp add [--env KEY=VAL ...] <name> <cmd|url> [args...]")
+			return nil
+		}
+		srv, err := runner.ParseMCPAddArgs(args[1:])
+		if err != nil {
+			m.addInfo(orchestrator.LWarn, err.Error())
+			return nil
+		}
+		m.addInfo(orchestrator.LDim, fmt.Sprintf("⏳ Adding MCP server %s (%s)…", runner.FormatMCPServerSummary(srv), provName))
+		return m.addMCPServersCmd([]runner.MCPServerConfig{srv})
+	case "add-json":
+		if tail == "" {
+			m.addInfo(orchestrator.LWarn, `usage: /mcp add-json {"mcpServers":{"name":{"command":"...","args":[...],"env":{...}}}}`)
+			return nil
+		}
+		srvs, err := runner.ParseMCPJSON(tail)
+		if err != nil {
+			m.addInfo(orchestrator.LWarn, err.Error())
+			return nil
+		}
+		summaries := make([]string, 0, len(srvs))
+		for _, s := range srvs {
+			summaries = append(summaries, runner.FormatMCPServerSummary(s))
+		}
+		m.addInfo(orchestrator.LDim, fmt.Sprintf("⏳ Adding MCP server(s) %s (%s)…", strings.Join(summaries, ", "), provName))
+		return m.addMCPServersCmd(srvs)
+	case "remove", "rm", "enable", "disable":
+		args := orchestrator.SplitCommandArgs(rest)
+		if strings.EqualFold(args[0], "rm") {
 			args[0] = "remove"
 		}
 		if len(args) < 2 {
-			m.addInfo(orchestrator.LWarn, "usage: /mcp "+args[0]+" <name> [cmdOrUrl args...]")
+			m.addInfo(orchestrator.LWarn, "usage: /mcp "+args[0]+" <name>")
 			return nil
 		}
 		m.addInfo(orchestrator.LDim, fmt.Sprintf("⏳ Running `%s mcp %s`…", provName, strings.Join(args, " ")))
@@ -70,10 +166,11 @@ func (m *Model) cmdMCP(rest string) tea.Cmd {
 			kind: bkMarkdown,
 			text: fmt.Sprintf("### MCP Management (`%s mcp`)\n\n", provName) +
 				"- `/mcp` or `/mcp list` — open interactive MCP server picker\n" +
-				"- `/mcp add <name> <cmd|url> [args...]` — add/update an MCP server (stdio / http)\n" +
+				"- `/mcp add [-e KEY=VAL] [-H \"K: V\"] [-t stdio|http] <name> <cmd|url> [args...]` — add/update an MCP server\n" +
+				"- `/mcp add-json <json>` — import `{\"mcpServers\": {...}}` JSON config (e.g. Atlassian/Docker)\n" +
 				"- `/mcp enable <name>` / `/mcp disable <name>` — enable or disable a server\n" +
 				"- `/mcp remove <name>` — remove an MCP server\n\n" +
-				"Examples:\n```bash\n/mcp add fs npx -y @modelcontextprotocol/server-filesystem .\n/mcp add docs https://example.com/mcp\n```",
+				"Examples:\n```bash\n/mcp add -e JIRA_API_TOKEN=xxx mcp-atlassian -- docker run -i --rm -e JIRA_API_TOKEN ghcr.io/sooperset/mcp-atlassian:latest\n/mcp add-json {\"mcpServers\":{\"mcp-atlassian\":{\"command\":\"docker\",\"args\":[\"run\",\"-i\",\"--rm\",\"-e\",\"JIRA_URL\",\"ghcr.io/sooperset/mcp-atlassian:latest\"],\"env\":{\"JIRA_URL\":\"https://aplikasi.atlassian.net\"}}}}\n/mcp add docs https://example.com/mcp\n```",
 			final: true,
 		})
 		m.refreshStream(true)
