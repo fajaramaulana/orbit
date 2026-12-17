@@ -18,7 +18,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-var version = "0.9.22"
+var version = "0.9.23"
 
 func main() {
 	if len(os.Args) > 1 {
