@@ -2335,3 +2335,98 @@ func TestCodeBlockSelectionAndCopyWhitespaceCleanup(t *testing.T) {
 		t.Fatalf("ExtractCopyTarget indented code block mismatch: kind=%q\nwant:\n%s\n\ngot:\n%s", kind, wantRenderedCode, gotCopy)
 	}
 }
+
+func TestSlashHandoffCommandAndPopup(t *testing.T) {
+	m := newTestModel(t)
+
+	cmds := m.AllCommands()
+	var found bool
+	for _, c := range cmds {
+		if c.Name == "/handoff" {
+			found = true
+			if c.Args != "[focus]" || c.Category != "Context" {
+				t.Fatalf("unexpected /handoff metadata: %+v", c)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("expected /handoff registered in AllCommands")
+	}
+	if matches := filterCommands(cmds, "hand"); len(matches) == 0 || matches[0].Name != "/handoff" {
+		t.Fatalf("expected /handoff first for 'hand', got %+v", matches)
+	}
+
+	// Running /handoff with no active session reports error and switches to tabStream.
+	m.runCommand("/handoff")
+	if m.tab != tabStream {
+		t.Fatalf("expected tabStream, got %d", m.tab)
+	}
+	var errOut strings.Builder
+	for _, b := range m.blocks {
+		errOut.WriteString(b.text)
+	}
+	if !strings.Contains(errOut.String(), "no active session") {
+		t.Fatalf("expected no active session error in blocks, got %q", errOut.String())
+	}
+
+	// With active session on tabPlan, /handoff <focus> creates child and switches to tabStream.
+	s, err := orchestrator.NewSession(m.eng.Repo(), "ui handoff task", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Phase = orchestrator.PhasePlan
+	s.Status = orchestrator.StatusAwaitApprov
+	if err := s.WriteDoc("PLAN.md", "# PLAN\n- step 1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.eng.Resume(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	m.switchTab(tabPlan)
+	if m.tab != tabPlan {
+		t.Fatalf("expected tabPlan before /handoff, got %d", m.tab)
+	}
+
+	m.runCommand("/handoff narrow to parser")
+	if m.tab != tabStream {
+		t.Fatalf("expected tabStream after /handoff, got %d", m.tab)
+	}
+	snap := m.eng.Snapshot()
+	if snap.SessionID == "" || snap.SessionID == s.ID {
+		t.Fatalf("expected new active session ID != %s, got %s", s.ID, snap.SessionID)
+	}
+	child, err := orchestrator.LoadSession(m.eng.Repo(), snap.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child.ParentID != s.ID {
+		t.Fatalf("expected child.ParentID == %s, got %s", s.ID, child.ParentID)
+	}
+	if !strings.Contains(child.ReadDoc("COMPACT.md"), "narrow to parser") {
+		t.Fatalf("expected focus in child COMPACT.md, got:\n%s", child.ReadDoc("COMPACT.md"))
+	}
+
+	// Drain emitted engine messages through handleEngine to verify DocsMsg/MarkdownMsg.
+	var sawDocs, sawMD bool
+	for {
+		select {
+		case ev := <-m.eng.Events():
+			if dm, ok := ev.(orchestrator.DocsMsg); ok && strings.Contains(dm.Plan, "step 1") {
+				sawDocs = true
+			}
+			if mm, ok := ev.(orchestrator.MarkdownMsg); ok && strings.Contains(mm.Body, "Session Handoff") {
+				sawMD = true
+			}
+			_ = m.handleEngine(ev)
+		default:
+			goto drained
+		}
+	}
+drained:
+	if !sawDocs || !sawMD {
+		t.Fatalf("expected DocsMsg (%v) and MarkdownMsg (%v) emitted", sawDocs, sawMD)
+	}
+}
