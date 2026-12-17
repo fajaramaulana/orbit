@@ -265,6 +265,11 @@ func (m *Model) runCommand(text string) tea.Cmd {
 	case "/compact":
 		report(m.eng.Compact(rest))
 		return m.switchTab(tabStream)
+	case "/handoff":
+		if _, err := m.eng.HandoffSession(rest); err != nil {
+			report(err)
+		}
+		return m.switchTab(tabStream)
 	case "/provider":
 		if len(fields) >= 2 {
 			m.applyProvider(fields[1])
@@ -274,6 +279,26 @@ func (m *Model) runCommand(text string) tea.Cmd {
 		return nil
 	case "/model", "/models":
 		if len(fields) >= 2 {
+			sub := strings.ToLower(fields[1])
+			switch sub {
+			case "plan", "planner":
+				if len(fields) < 3 {
+					m.addInfo(orchestrator.LWarn, "usage: /model plan <model|default>")
+					return nil
+				}
+				m.applyPhaseModels(fields[2], "")
+				return nil
+			case "coder", "exec", "execute":
+				if len(fields) < 3 {
+					m.addInfo(orchestrator.LWarn, "usage: /model coder <model|default>")
+					return nil
+				}
+				m.applyPhaseModels("", fields[2])
+				return nil
+			case "reset":
+				m.applyPhaseModels("default", "default")
+				return nil
+			}
 			heavy := fields[1]
 			fast := ""
 			if len(fields) >= 3 {
@@ -930,6 +955,7 @@ func (m *Model) showConfig() {
 - **Provider:** `+"`%s`"+`
 - **Heavy model / chain:** `+"`%s`"+` (%s)
 - **Fast model / chain:** `+"`%s`"+` (%s)
+- **Phase overrides:** planner=`+"`%s`"+` · coder=`+"`%s`"+`
 - **MAX_ITER:** %d · **Delay:** %ds · **Reset every:** %d%s
 - **Economy mode:** %v · **Auto-compact:** %d%% · **Token budget:** %s
 - **Local memory:** `+"`%s`"+` (cap: %d bytes)
@@ -943,6 +969,7 @@ func (m *Model) showConfig() {
 		provName,
 		cfg.HeavyModel, strings.Join(cfg.EffectiveHeavyChain(), " → "),
 		cfg.FastModel, strings.Join(cfg.EffectiveFastChain(), " → "),
+		fallbackStr(cfg.PlannerModel, "default (heavy)"), fallbackStr(cfg.CoderModel, "default (auto)"),
 		cfg.MaxIter, cfg.IterDelaySec, cfg.ResetEvery,
 		capLine,
 		cfg.EconomyMode, cfg.AutoCompactPct, budgetLabel,

@@ -97,6 +97,8 @@ type Config struct {
 	AgyBin             string                `toml:"agy_bin,omitempty" json:"agy_bin,omitempty"`
 	HeavyModel         string                `toml:"heavy_model" json:"heavy_model"`
 	FastModel          string                `toml:"fast_model" json:"fast_model"`
+	PlannerModel       string                `toml:"planner_model,omitempty" json:"planner_model,omitempty"`
+	CoderModel         string                `toml:"coder_model,omitempty" json:"coder_model,omitempty"`
 	HeavyChain         []string              `toml:"heavy_chain,omitempty" json:"heavy_chain,omitempty"`
 	FastChain          []string              `toml:"fast_chain,omitempty" json:"fast_chain,omitempty"`
 	heavyExplicit      bool                  `toml:"-" json:"-"`
@@ -197,6 +199,24 @@ func (c *Config) SetFastModel(model string) {
 	c.FastModel = model
 	c.fastExplicit = true
 	c.fastCLI = true
+}
+
+// SetPlannerModel applies an explicit planner phase model override.
+func (c *Config) SetPlannerModel(model string) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return
+	}
+	c.PlannerModel = model
+}
+
+// SetCoderModel applies an explicit coder (execute) phase model override.
+func (c *Config) SetCoderModel(model string) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return
+	}
+	c.CoderModel = model
 }
 
 // EffectiveBinaryFor returns the configured provider binary path override for
@@ -453,6 +473,20 @@ func (c Config) EffectiveFastChain() []string {
 	return buildModelChain(c.FastModel, c.FastChain)
 }
 
+// EffectivePlannerModel returns PlannerModel if configured, otherwise HeavyModel.
+func (c Config) EffectivePlannerModel() string {
+	if m := strings.TrimSpace(c.PlannerModel); m != "" {
+		return m
+	}
+	return c.HeavyModel
+}
+
+// EffectivePlannerChain returns the fallback chain for the planner phase,
+// always starting with EffectivePlannerModel().
+func (c Config) EffectivePlannerChain() []string {
+	return buildModelChain(c.EffectivePlannerModel(), c.HeavyChain)
+}
+
 func buildModelChain(primary string, chain []string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -471,6 +505,8 @@ func buildModelChain(primary string, chain []string) []string {
 }
 
 func (c *Config) normalize() {
+	c.PlannerModel = strings.TrimSpace(c.PlannerModel)
+	c.CoderModel = strings.TrimSpace(c.CoderModel)
 	d := DefaultConfig()
 	if c.HeavyModel == "" {
 		if len(c.HeavyChain) > 0 && c.HeavyChain[0] != "" {

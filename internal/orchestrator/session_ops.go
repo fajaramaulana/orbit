@@ -101,6 +101,110 @@ func (e *Engine) ForkSession(name string) (*Session, error) {
 	return &dst, nil
 }
 
+// HandoffSession spawns a fresh, low-context child session seeded with a
+// structured compaction handoff and GOAL/SPEC/PLAN docs while keeping the
+// parent session intact and resumable.
+func (e *Engine) HandoffSession(focus string) (*Session, error) {
+	if e.Busy() {
+		return nil, ErrBusy
+	}
+	src := e.session()
+	if src == nil {
+		return nil, errors.New("no active session to handoff")
+	}
+
+	repo := e.Repo()
+	focusText := strings.TrimSpace(focus)
+	note := fmt.Sprintf("Session handoff from %s at %s", src.ID, time.Now().Format("15:04:05"))
+	if focusText != "" {
+		note += " · focus: " + focusText
+	}
+
+	base := src.Name
+	if base == "" {
+		base = oneLineStr(src.Task, 32)
+	}
+	handoffName := base + " (handoff)"
+
+	id := newID()
+	for id == src.ID {
+		id = newID()
+	}
+
+	repoCwd := src.RepoCwd
+	if repoCwd == "" {
+		repoCwd = repo.Cwd
+	}
+
+	now := time.Now()
+	dst := Session{
+		ID:             id,
+		Name:           handoffName,
+		ParentID:       src.ID,
+		Provider:       src.Provider,
+		ExecMode:       src.ExecMode,
+		RepoCwd:        repoCwd,
+		Task:           src.Task,
+		Phase:          src.Phase,
+		Status:         src.Status,
+		MaxIter:        src.MaxIter,
+		CompletedIter:  src.CompletedIter,
+		CurrentIter:    src.CurrentIter,
+		VerifyStatus:   src.VerifyStatus,
+		Verdict:        src.Verdict,
+		LastFailure:    src.LastFailure,
+		LastFeedback:   src.LastFeedback,
+		CompactionNote: note,
+		ForceReset:     true,
+		PinnedFiles:    slices.Clone(src.PinnedFiles),
+		Attempts:       slices.Clone(src.Attempts),
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		dir:            filepath.Join(SessionsRoot(repo), id),
+	}
+	if src.Goal != nil {
+		g := *src.Goal
+		g.SuccessCriteria = slices.Clone(src.Goal.SuccessCriteria)
+		dst.Goal = &g
+	}
+
+	handoff := BuildCompactionHandoff(&dst, repo.Cwd)
+	if err := os.MkdirAll(filepath.Join(dst.dir, "logs"), 0o755); err != nil {
+		return nil, fmt.Errorf("create handoff directory: %w", err)
+	}
+	for _, doc := range []string{"GOAL.md", "SPEC.md", "PLAN.md"} {
+		if body := src.ReadDoc(doc); body != "" {
+			if err := dst.WriteDoc(doc, body); err != nil {
+				return nil, fmt.Errorf("copy %s: %w", doc, err)
+			}
+		}
+	}
+	if err := dst.WriteDoc("COMPACT.md", handoff); err != nil {
+		return nil, fmt.Errorf("write COMPACT.md: %w", err)
+	}
+	if err := dst.Save(); err != nil {
+		return nil, fmt.Errorf("save handoff session: %w", err)
+	}
+	dst.AppendTimeline("HANDOFF from=%s (%d bytes) focus=%q", src.ID, len(handoff), focusText)
+
+	e.mu.Lock()
+	e.sess = &dst
+	e.directConv = ""
+	e.askConv = ""
+	e.lastInputTokens = 0
+	e.planCache.valid = false
+	e.pinnedFiles = slices.Clone(dst.PinnedFiles)
+	e.telemetry = SessionTelemetry{}
+	e.mu.Unlock()
+
+	e.resetRateLimits()
+	e.emit(DocsMsg{Goal: dst.ReadDoc("GOAL.md"), Spec: dst.ReadDoc("SPEC.md"), Plan: dst.ReadDoc("PLAN.md")})
+	e.emit(MarkdownMsg{Body: "## 🔀 Session Handoff\n\n" + handoff})
+	e.emitStatus()
+	e.info(LSuccess, "🔀 Handoff created: %s (%q) from parent %s", dst.ID, handoffName, src.ID)
+	return &dst, nil
+}
+
 func copyDirIfExists(srcDir, dstDir string) error {
 	ents, err := os.ReadDir(srcDir)
 	if errors.Is(err, os.ErrNotExist) {

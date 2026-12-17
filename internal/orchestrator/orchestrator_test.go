@@ -2314,3 +2314,168 @@ func TestLoopTokenBudgetPausedBeforeIter1ResumesIntoLoop(t *testing.T) {
 		t.Fatalf("expected coder called after resume:\n%s", h.calls())
 	}
 }
+
+func TestHandoffSession(t *testing.T) {
+	t.Run("no_active_session", func(t *testing.T) {
+		h := newHarness(t)
+		if _, err := h.e.HandoffSession(""); err == nil {
+			t.Fatal("expected error when no active session")
+		}
+		if h.e.session() != nil {
+			t.Fatal("expected active session to remain nil")
+		}
+	})
+
+	t.Run("busy_guard", func(t *testing.T) {
+		h := newHarness(t)
+		s, err := NewSession(h.e.Repo(), "busy handoff test", 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.e.mu.Lock()
+		h.e.sess = s
+		h.e.busy = true
+		h.e.mu.Unlock()
+		t.Cleanup(func() {
+			h.e.mu.Lock()
+			h.e.busy = false
+			h.e.mu.Unlock()
+		})
+
+		if _, err := h.e.HandoffSession("focus"); !errors.Is(err, ErrBusy) {
+			t.Fatalf("expected ErrBusy, got %v", err)
+		}
+		if h.e.session().ID != s.ID {
+			t.Fatalf("expected active session unchanged, got %s", h.e.session().ID)
+		}
+	})
+
+	t.Run("with_focus_and_parent_preserved", func(t *testing.T) {
+		h := newHarness(t)
+		src, err := NewSession(h.e.Repo(), "handoff root task", 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src.Name = "root-session"
+		src.ConvInterviewer = "conv-int"
+		src.ConvPlanner = "conv-plan"
+		src.ConvCoder = "conv-coder"
+		src.ConvDirect = "conv-dir"
+		src.ConvAsk = "conv-ask"
+		src.DirectHistory = []Message{{Role: "user", Text: "old chat"}}
+		src.LastFeedback = "verify failed on auth"
+		src.PinnedFiles = []string{"auth.go"}
+		src.Goal = &GoalContract{Objective: "Auth objective", SuccessCriteria: []string{"tests pass"}}
+		src.RecordAttempt(IterAttempt{Iter: 1, Model: "fast-m", Outcome: "verify_fail", Summary: "TestAuth failed", ErrHash: "1234567890abcdef"})
+		for name, body := range map[string]string{
+			"GOAL.md": "# GOAL\nAuth objective",
+			"SPEC.md": "# SPEC\nAuth spec",
+			"PLAN.md": "# PLAN\n- [ ] step 1",
+			"CHAT.md": "# CHAT\nold conversation log",
+		} {
+			if err := src.WriteDoc(name, body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := src.Save(); err != nil {
+			t.Fatal(err)
+		}
+
+		h.e.mu.Lock()
+		h.e.sess = src
+		h.e.directConv = "conv-dir"
+		h.e.askConv = "conv-ask"
+		h.e.mu.Unlock()
+
+		dst, err := h.e.HandoffSession("refactor auth middleware")
+		if err != nil {
+			t.Fatalf("HandoffSession failed: %v", err)
+		}
+		if dst.ID == src.ID || dst.ParentID != src.ID || !dst.ForceReset {
+			t.Fatalf("unexpected child metadata: id=%s parent=%s force=%v", dst.ID, dst.ParentID, dst.ForceReset)
+		}
+		if dst.ConvInterviewer != "" || dst.ConvPlanner != "" || dst.ConvCoder != "" || dst.ConvDirect != "" || dst.ConvAsk != "" {
+			t.Fatalf("expected all Conv* cleared on child, got %+v", dst)
+		}
+		if len(dst.DirectHistory) != 0 {
+			t.Fatalf("expected empty DirectHistory on child, got %+v", dst.DirectHistory)
+		}
+		if chat := dst.ReadDoc("CHAT.md"); chat != "" {
+			t.Fatalf("expected CHAT.md omitted from handoff child, got %q", chat)
+		}
+		for _, doc := range []string{"GOAL.md", "SPEC.md", "PLAN.md"} {
+			if dst.ReadDoc(doc) == "" {
+				t.Fatalf("expected %s copied to child", doc)
+			}
+		}
+		compact := dst.ReadDoc("COMPACT.md")
+		if !strings.Contains(compact, "Previous Failed Approaches") || !strings.Contains(compact, "refactor auth middleware") {
+			t.Fatalf("unexpected COMPACT.md:\n%s", compact)
+		}
+		tl, err := os.ReadFile(filepath.Join(dst.Dir(), "logs", "timeline.log"))
+		if err != nil || !strings.Contains(string(tl), "HANDOFF") {
+			t.Fatalf("expected HANDOFF entry in timeline.log, err=%v content=%q", err, string(tl))
+		}
+
+		var sawDocs, sawMD bool
+		deadline := time.After(2 * time.Second)
+		for !(sawDocs && sawMD) {
+			select {
+			case msg := <-h.msgs:
+				if dm, ok := msg.(DocsMsg); ok && strings.Contains(dm.Plan, "step 1") && strings.Contains(dm.Goal, "Auth objective") {
+					sawDocs = true
+				}
+				if mm, ok := msg.(MarkdownMsg); ok && strings.Contains(mm.Body, "Session Handoff") && strings.Contains(mm.Body, "refactor auth middleware") {
+					sawMD = true
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for DocsMsg (%v) and MarkdownMsg (%v)", sawDocs, sawMD)
+			}
+		}
+
+		h.e.mu.Lock()
+		dirConv, askConv := h.e.directConv, h.e.askConv
+		h.e.mu.Unlock()
+		if dirConv != "" || askConv != "" {
+			t.Fatalf("expected engine directConv/askConv cleared, got direct=%q ask=%q", dirConv, askConv)
+		}
+
+		reloadedSrc, err := LoadSession(h.e.Repo(), src.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reloadedSrc.ConvInterviewer != "conv-int" || reloadedSrc.ConvPlanner != "conv-plan" || reloadedSrc.ConvCoder != "conv-coder" || reloadedSrc.ConvDirect != "conv-dir" || reloadedSrc.ConvAsk != "conv-ask" {
+			t.Fatalf("parent Conv* mutated: %+v", reloadedSrc)
+		}
+		if len(reloadedSrc.DirectHistory) != 1 || reloadedSrc.ReadDoc("CHAT.md") == "" {
+			t.Fatalf("parent DirectHistory or CHAT.md mutated")
+		}
+
+		tree := BuildSessionTree([]*Session{dst, reloadedSrc})
+		if len(tree) != 2 || tree[0].Session.ID != src.ID || tree[0].Depth != 0 || tree[1].Session.ID != dst.ID || tree[1].Depth != 1 {
+			t.Fatalf("unexpected BuildSessionTree result: %+v", tree)
+		}
+	})
+
+	t.Run("without_focus", func(t *testing.T) {
+		h := newHarness(t)
+		src, err := NewSession(h.e.Repo(), "no focus task", 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.e.mu.Lock()
+		h.e.sess = src
+		h.e.mu.Unlock()
+
+		dst, err := h.e.HandoffSession("")
+		if err != nil {
+			t.Fatalf("HandoffSession failed: %v", err)
+		}
+		if dst.ParentID != src.ID || !dst.ForceReset {
+			t.Fatalf("unexpected child metadata: parent=%s force=%v", dst.ParentID, dst.ForceReset)
+		}
+		if compact := dst.ReadDoc("COMPACT.md"); strings.Contains(compact, "focus:") || !strings.Contains(compact, "Session handoff from "+src.ID) {
+			t.Fatalf("unexpected COMPACT.md without focus:\n%s", compact)
+		}
+	})
+}

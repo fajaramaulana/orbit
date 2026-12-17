@@ -18,7 +18,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-var version = "0.9.18"
+var version = "0.9.22"
 
 func main() {
 	if len(os.Args) > 1 {
@@ -44,6 +44,8 @@ func main() {
 		providerFlag   = flag.String("provider", "", "agent CLI provider (agy|claude|codex|gemini; auto-detected when empty)")
 		modelHeavyFlag = flag.String("model-heavy", "", "override heavy model ID")
 		modelFastFlag  = flag.String("model-fast", "", "override fast model ID")
+		modelPlanFlag  = flag.String("model-plan", "", "override planner phase model ID")
+		modelCoderFlag = flag.String("model-coder", "", "override coder (execute) phase model ID")
 		heavyFlag      = flag.String("heavy", "", "alias for --model-heavy")
 		fastFlag       = flag.String("fast", "", "alias for --model-fast")
 		maxIterFlag    = flag.Int("max-iter", 0, "override MAX_ITER (default: 5)")
@@ -102,6 +104,12 @@ func main() {
 		cfg.SetFastModel(*modelFastFlag)
 	} else if *fastFlag != "" {
 		cfg.SetFastModel(*fastFlag)
+	}
+	if *modelPlanFlag != "" {
+		cfg.SetPlannerModel(*modelPlanFlag)
+	}
+	if *modelCoderFlag != "" {
+		cfg.SetCoderModel(*modelCoderFlag)
 	}
 	if *maxIterFlag > 0 {
 		cfg.MaxIter = *maxIterFlag

@@ -2293,3 +2293,310 @@ func TestUIBudgetCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestUIPhaseModelCommands(t *testing.T) {
+	m := newTestModel(t)
+
+	m.runCommand("/model plan gpt-astra")
+	if got := m.eng.Config().PlannerModel; got != "gpt-astra" {
+		t.Fatalf("expected PlannerModel=gpt-astra, got %q", got)
+	}
+
+	m.runCommand("/model coder hydrogen")
+	if got := m.eng.Config().CoderModel; got != "hydrogen" {
+		t.Fatalf("expected CoderModel=hydrogen, got %q", got)
+	}
+
+	m.runCommand("/model reset")
+	if cfg := m.eng.Config(); cfg.PlannerModel != "" || cfg.CoderModel != "" {
+		t.Fatalf("expected phase models cleared after /model reset, got planner=%q coder=%q", cfg.PlannerModel, cfg.CoderModel)
+	}
+}
+
+func TestCodeBlockSelectionAndCopyWhitespaceCleanup(t *testing.T) {
+	// 1. cleanSelectionLine strips box borders and trailing whitespace while preserving leading indent.
+	if got := cleanSelectionLine("│     fmt.Println(1)   \t"); got != "    fmt.Println(1)" {
+		t.Fatalf("cleanSelectionLine border+indent mismatch: got %q", got)
+	}
+	if got := cleanSelectionLine("┃   return err ┃  "); got != "  return err" {
+		t.Fatalf("cleanSelectionLine heavy border mismatch: got %q", got)
+	}
+	if got := cleanSelectionLine("╭────╮"); got != "" {
+		t.Fatalf("cleanSelectionLine top border should be empty, got %q", got)
+	}
+
+	// 2. extractViewportSelection strips uniform outer margin & ANSI/padding, preserving relative indent.
+	renderedBlock := strings.Join([]string{
+		"\x1b[38;5;252m  func main() {   \x1b[0m   ",
+		"\x1b[38;5;252m      if true {   \x1b[0m",
+		"  ",
+		"\x1b[38;5;252m          fmt.Println(\"hi\")  \x1b[0m ",
+		"\x1b[38;5;252m      }\x1b[0m",
+		"\x1b[38;5;252m  }\x1b[0m  ",
+	}, "\n")
+	wantCode := "func main() {\n    if true {\n\n        fmt.Println(\"hi\")\n    }\n}"
+
+	// Drag starting at col 0.
+	gotCol0 := extractViewportSelection(renderedBlock, textSelection{
+		hasRange:  true,
+		startLine: 0, startCol: 0,
+		endLine: 5, endCol: 40,
+	})
+	if gotCol0 != wantCode {
+		t.Fatalf("extractViewportSelection(col=0) mismatch:\nwant:\n%s\n\ngot:\n%s", wantCode, gotCol0)
+	}
+
+	// Drag starting at col 2 (right after the 2-space outer margin on line 0).
+	gotCol2 := extractViewportSelection(renderedBlock, textSelection{
+		hasRange:  true,
+		startLine: 0, startCol: 2,
+		endLine: 5, endCol: 40,
+	})
+	if gotCol2 != wantCode {
+		t.Fatalf("extractViewportSelection(col=2) mismatch:\nwant:\n%s\n\ngot:\n%s", wantCode, gotCol2)
+	}
+
+	// 3. renderMarkdown strips trailing line spaces (both fallback lipgloss width padding and glamour).
+	m := newTestModel(t)
+	m.md = nil
+	fallbackOut := m.renderMarkdown("  hello world", 80)
+	for i, ln := range strings.Split(fallbackOut, "\n") {
+		if strings.HasSuffix(ln, " ") || strings.HasSuffix(ln, "\t") {
+			t.Fatalf("fallback renderMarkdown line %d has trailing whitespace: %q", i, ln)
+		}
+	}
+
+	m.width = 82
+	m.ensureRenderer()
+	mdInput := "Here is code:\n\n```go\nfunc main() {\n    fmt.Println(\"hi\")\n}\n```"
+	mdOut := m.renderMarkdown(mdInput, 80)
+	for i, ln := range strings.Split(mdOut, "\n") {
+		plain := stripANSI(ln)
+		if strings.HasSuffix(plain, " ") || strings.HasSuffix(plain, "\t") {
+			t.Fatalf("glamour renderMarkdown line %d has trailing whitespace in plain text: %q (raw=%q)", i, plain, ln)
+		}
+	}
+	// Drag-selecting the rendered glamour code block also yields clean code without outer margin.
+	mdLines := strings.Split(mdOut, "\n")
+	firstCodeLine, lastCodeLine := -1, -1
+	for i, ln := range mdLines {
+		p := stripANSI(ln)
+		if strings.Contains(p, "func main()") {
+			firstCodeLine = i
+		}
+		if strings.TrimSpace(p) == "}" {
+			lastCodeLine = i
+		}
+	}
+	if firstCodeLine < 0 || lastCodeLine <= firstCodeLine {
+		t.Fatalf("could not locate rendered code block lines in:\n%s", mdOut)
+	}
+	gotRenderedSel := extractViewportSelection(mdOut, textSelection{
+		hasRange:  true,
+		startLine: firstCodeLine, startCol: 0,
+		endLine: lastCodeLine, endCol: 40,
+	})
+	wantRenderedCode := "func main() {\n    fmt.Println(\"hi\")\n}"
+	if gotRenderedSel != wantRenderedCode {
+		t.Fatalf("extractViewportSelection on glamour output mismatch:\nwant:\n%s\n\ngot:\n%s", wantRenderedCode, gotRenderedSel)
+	}
+
+	// 4. ExtractCopyTarget strips uniform outer indent and trailing spaces, preserving relative indent.
+	indentedCodeResp := "Example:\n```go\n  func main() {   \n      fmt.Println(\"hi\")  \n  }\n```"
+	gotCopy, kind := ExtractCopyTarget(indentedCodeResp, "")
+	if kind != "last code block" || gotCopy != wantRenderedCode {
+		t.Fatalf("ExtractCopyTarget indented code block mismatch: kind=%q\nwant:\n%s\n\ngot:\n%s", kind, wantRenderedCode, gotCopy)
+	}
+}
+
+func TestSlashHandoffCommandAndPopup(t *testing.T) {
+	m := newTestModel(t)
+
+	cmds := m.AllCommands()
+	var found bool
+	for _, c := range cmds {
+		if c.Name == "/handoff" {
+			found = true
+			if c.Args != "[focus]" || c.Category != "Context" {
+				t.Fatalf("unexpected /handoff metadata: %+v", c)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("expected /handoff registered in AllCommands")
+	}
+	if matches := filterCommands(cmds, "hand"); len(matches) == 0 || matches[0].Name != "/handoff" {
+		t.Fatalf("expected /handoff first for 'hand', got %+v", matches)
+	}
+
+	// Running /handoff with no active session reports error and switches to tabStream.
+	m.runCommand("/handoff")
+	if m.tab != tabStream {
+		t.Fatalf("expected tabStream, got %d", m.tab)
+	}
+	var errOut strings.Builder
+	for _, b := range m.blocks {
+		errOut.WriteString(b.text)
+	}
+	if !strings.Contains(errOut.String(), "no active session") {
+		t.Fatalf("expected no active session error in blocks, got %q", errOut.String())
+	}
+
+	// With active session on tabPlan, /handoff <focus> creates child and switches to tabStream.
+	s, err := orchestrator.NewSession(m.eng.Repo(), "ui handoff task", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Phase = orchestrator.PhasePlan
+	s.Status = orchestrator.StatusAwaitApprov
+	if err := s.WriteDoc("PLAN.md", "# PLAN\n- step 1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.eng.Resume(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	m.switchTab(tabPlan)
+	if m.tab != tabPlan {
+		t.Fatalf("expected tabPlan before /handoff, got %d", m.tab)
+	}
+
+	m.runCommand("/handoff narrow to parser")
+	if m.tab != tabStream {
+		t.Fatalf("expected tabStream after /handoff, got %d", m.tab)
+	}
+	snap := m.eng.Snapshot()
+	if snap.SessionID == "" || snap.SessionID == s.ID {
+		t.Fatalf("expected new active session ID != %s, got %s", s.ID, snap.SessionID)
+	}
+	child, err := orchestrator.LoadSession(m.eng.Repo(), snap.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child.ParentID != s.ID {
+		t.Fatalf("expected child.ParentID == %s, got %s", s.ID, child.ParentID)
+	}
+	if !strings.Contains(child.ReadDoc("COMPACT.md"), "narrow to parser") {
+		t.Fatalf("expected focus in child COMPACT.md, got:\n%s", child.ReadDoc("COMPACT.md"))
+	}
+
+	// Drain emitted engine messages through handleEngine to verify DocsMsg/MarkdownMsg.
+	var sawDocs, sawMD bool
+	for {
+		select {
+		case ev := <-m.eng.Events():
+			if dm, ok := ev.(orchestrator.DocsMsg); ok && strings.Contains(dm.Plan, "step 1") {
+				sawDocs = true
+			}
+			if mm, ok := ev.(orchestrator.MarkdownMsg); ok && strings.Contains(mm.Body, "Session Handoff") {
+				sawMD = true
+			}
+			_ = m.handleEngine(ev)
+		default:
+			goto drained
+		}
+	}
+drained:
+	if !sawDocs || !sawMD {
+		t.Fatalf("expected DocsMsg (%v) and MarkdownMsg (%v) emitted", sawDocs, sawMD)
+	}
+}
+
+func TestUIMCPAddEnvAndAddJSONMasking(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ORBIT_HOME", filepath.Join(home, "orbit-data"))
+	t.Setenv("ORBIT_CONFIG", filepath.Join(home, "orbit-cfg", "config.toml"))
+
+	binDir := t.TempDir()
+	agyBin := filepath.Join(binDir, "agy")
+	if err := os.WriteFile(agyBin, []byte("#!/bin/sh\necho \"registered $@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gemBin := filepath.Join(binDir, "gemini")
+	if err := os.WriteFile(gemBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir)
+
+	repo := t.TempDir()
+	cfg := orchestrator.DefaultConfig()
+	cfg.Provider = "agy"
+	eng := orchestrator.New(repo, cfg)
+	t.Cleanup(eng.Shutdown)
+
+	m := New(eng, "0.2.0-test", "dark")
+	m.historyPath = filepath.Join(home, "history.jsonl")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+
+	addCmdStr := "/mcp add -e JIRA_API_TOKEN=tok123 mcp-atlassian -- docker run -i --rm -e JIRA_API_TOKEN ghcr.io/sooperset/mcp-atlassian:latest"
+	m.recordPromptHistory(addCmdStr)
+	cmd := m.runCommand(addCmdStr)
+	if cmd == nil {
+		t.Fatal("expected tea.Cmd from /mcp add")
+	}
+	msg := cmd()
+	m.Update(msg)
+
+	jsonCmdStr := `/mcp add-json {"mcpServers":{"mcp-atlassian":{"command":"docker","disabled":false,"args":["run","-i","--rm","-e","JIRA_API_TOKEN","ghcr.io/sooperset/mcp-atlassian:latest"],"env":{"JIRA_API_TOKEN":"tokjson456","READ_ONLY_MODE":"false"}}}}`
+	m.recordPromptHistory(jsonCmdStr)
+	cmd2 := m.runCommand(jsonCmdStr)
+	if cmd2 == nil {
+		t.Fatal("expected tea.Cmd from /mcp add-json")
+	}
+	msg2 := cmd2()
+	m.Update(msg2)
+
+	// Malformed env key with space must not leak secret to UI stream or history.
+	badCmdStr := `/mcp add -e "JIRA TOKEN=leakme999" srv docker`
+	m.recordPromptHistory(badCmdStr)
+	if badCmd := m.runCommand(badCmdStr); badCmd != nil {
+		t.Fatal("expected nil tea.Cmd for malformed /mcp add")
+	}
+
+	// Stream blocks must contain mcp-atlassian and ***, never raw tokens.
+	var streamText strings.Builder
+	for _, b := range m.blocks {
+		streamText.WriteString(b.text)
+		streamText.WriteByte('\n')
+	}
+	allStream := streamText.String()
+	if !strings.Contains(allStream, "mcp-atlassian") || !strings.Contains(allStream, "***") {
+		t.Fatalf("expected mcp-atlassian and *** in stream, got:\n%s", allStream)
+	}
+	for _, secret := range []string{"tok123", "tokjson456", "leakme999"} {
+		if strings.Contains(allStream, secret) {
+			t.Fatalf("secret %q leaked in UI stream:\n%s", secret, allStream)
+		}
+	}
+
+	// History in memory and history.jsonl must be structurally masked.
+	histJoined := strings.Join(m.history, "\n")
+	if !strings.Contains(histJoined, "mcp-atlassian") || !strings.Contains(histJoined, "***") {
+		t.Fatalf("expected masked entries in m.history, got:\n%s", histJoined)
+	}
+	if !strings.Contains(histJoined, `"disabled":false`) {
+		t.Fatalf("expected \"disabled\":false preserved in JSON history, got:\n%s", histJoined)
+	}
+	histFileBytes, err := os.ReadFile(m.historyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	histFile := string(histFileBytes)
+	for _, secret := range []string{"tok123", "tokjson456", "leakme999"} {
+		if strings.Contains(histJoined, secret) || strings.Contains(histFile, secret) {
+			t.Fatalf("secret %q leaked in history: mem=%q file=%q", secret, histJoined, histFile)
+		}
+	}
+
+	// Non-MCP provider (gemini) must reject /mcp add-json gracefully.
+	m.applyProvider("gemini")
+	if cmd3 := m.runCommand(jsonCmdStr); cmd3 != nil {
+		t.Fatal("expected nil tea.Cmd for gemini /mcp add-json")
+	}
+	if !strings.Contains(m.View(), "does not support MCP") {
+		t.Fatalf("expected non-MCP rejection message for gemini, got:\n%s", m.View())
+	}
+}
