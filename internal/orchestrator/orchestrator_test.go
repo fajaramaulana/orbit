@@ -846,6 +846,38 @@ func TestWatchdogRedactedFileTools(t *testing.T) {
 			t.Fatal("expected watchdog to trip on identical run_command loop")
 		}
 	})
+
+	t.Run("allows interleaved paramless exec calls across turn", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		wd := &streamWatchdog{cancel: cancel}
+
+		for i := range watchdogTotalLimit + 5 {
+			for range 2 {
+				ex := &runner.ToolCall{Name: "exec"}
+				wd.onTool(ex)
+				wd.onToolEnd(ex)
+			}
+			cmd := &runner.ToolCall{
+				Name:   "command_execution",
+				Params: map[string]any{"command": fmt.Sprintf("git show %d", i)},
+			}
+			wd.onTool(cmd)
+			wd.onToolEnd(cmd)
+		}
+		if wd.tripped() || ctx.Err() != nil {
+			t.Fatalf("watchdog falsely tripped on interleaved paramless exec calls: sig=%q", wd.signature())
+		}
+
+		for range watchdogConsecLimit {
+			ex := &runner.ToolCall{Name: "exec"}
+			wd.onTool(ex)
+			wd.onToolEnd(ex)
+		}
+		if !wd.tripped() || ctx.Err() == nil {
+			t.Fatal("expected watchdog to trip on consecutive paramless exec loop")
+		}
+	})
 }
 
 func TestAtomicWriteAndNonGitRewind(t *testing.T) {

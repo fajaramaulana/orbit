@@ -3,8 +3,13 @@ package orchestrator
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -192,6 +197,9 @@ func RunDoctor(ctx context.Context, cwd string, customDeps *DoctorDeps) DoctorRe
 			rep.add("provider_binary", CheckPass, fmt.Sprintf("%s: %s (version unavailable)", provLabel, provBin))
 		} else {
 			rep.add("provider_binary", CheckPass, fmt.Sprintf("%s: %s (%s)", provLabel, provBin, verLine))
+			if provLabel == "agy" {
+				checkAgyMinVersion(&rep, verLine)
+			}
 		}
 
 		caps := prov.Capabilities()
@@ -401,7 +409,133 @@ func RunDoctor(ctx context.Context, cwd string, customDeps *DoctorDeps) DoctorRe
 		rep.add("tos_guardrails", CheckPass, fmt.Sprintf("official %s CLI path and clean environment verified", provLabel))
 	}
 
+	// 12. Log / session bloat check
+	checkLogBloat(&rep)
+
+	// 13. Stale / orphan agy & language_server process check
+	checkStaleAgentProcs(&rep, ctx, deps)
+
 	return rep
+}
+
+var semverRe = regexp.MustCompile(`(\d+)\.(\d+)\.(\d+)`)
+
+func parseSemver3(s string) (maj, min, patch int, ok bool) {
+	m := semverRe.FindStringSubmatch(s)
+	if len(m) != 4 {
+		return 0, 0, 0, false
+	}
+	maj, _ = strconv.Atoi(m[1])
+	min, _ = strconv.Atoi(m[2])
+	patch, _ = strconv.Atoi(m[3])
+	return maj, min, patch, true
+}
+
+func semverAtLeast(maj, min, patch, reqMaj, reqMin, reqPatch int) bool {
+	if maj != reqMaj {
+		return maj > reqMaj
+	}
+	if min != reqMin {
+		return min > reqMin
+	}
+	return patch >= reqPatch
+}
+
+func checkAgyMinVersion(rep *DoctorReport, verLine string) {
+	maj, min, patch, ok := parseSemver3(verLine)
+	if !ok {
+		return
+	}
+	if !semverAtLeast(maj, min, patch, 1, 5, 32) {
+		rep.add("agy_version", CheckWarn, fmt.Sprintf("agy %d.%d.%d is below 1.5.32 (risk of LogProgress O(N^2) SSD write-amplification); run `agy update`", maj, min, patch))
+		return
+	}
+	rep.add("agy_version", CheckPass, fmt.Sprintf("agy %d.%d.%d (>= 1.5.32)", maj, min, patch))
+}
+
+func checkLogBloat(rep *DoctorReport) {
+	const (
+		warnTotalBytes = 500 << 20 // 500 MiB
+		warnFileBytes  = 50 << 20  // 50 MiB
+	)
+	var dirs []string
+	if stDir := StatusDir(); stDir != "" {
+		dirs = append(dirs, filepath.Join(filepath.Dir(stDir), "sessions"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dirs = append(dirs, filepath.Join(home, ".gemini", "antigravity-cli", "log"))
+	}
+	var total int64
+	var bigFiles []string
+	for _, dir := range dirs {
+		if _, err := os.Stat(dir); err != nil {
+			continue
+		}
+		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d == nil || d.IsDir() {
+				return nil
+			}
+			info, ierr := d.Info()
+			if ierr != nil {
+				return nil
+			}
+			sz := info.Size()
+			total += sz
+			if sz >= warnFileBytes {
+				bigFiles = append(bigFiles, fmt.Sprintf("%s (%d MiB)", filepath.Base(path), sz>>20))
+			}
+			return nil
+		})
+	}
+	if len(bigFiles) > 0 || total >= warnTotalBytes {
+		detail := fmt.Sprintf("total=%d MiB", total>>20)
+		if len(bigFiles) > 0 {
+			if len(bigFiles) > 3 {
+				bigFiles = append(bigFiles[:3], fmt.Sprintf("+%d more", len(bigFiles)-3))
+			}
+			detail += "; large files: " + strings.Join(bigFiles, ", ")
+		}
+		rep.add("log_bloat", CheckWarn, detail)
+		return
+	}
+	rep.add("log_bloat", CheckPass, fmt.Sprintf("logs/sessions %d MiB (no files >= 50 MiB)", total>>20))
+}
+
+func checkStaleAgentProcs(rep *DoctorReport, ctx context.Context, deps DoctorDeps) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	psBin, err := deps.LookPath("ps")
+	if err != nil {
+		return
+	}
+	out, err := deps.RunCmd(ctx, "", psBin, "-eo", "pid=,etimes=,comm=")
+	if err != nil || out == "" {
+		return
+	}
+	const maxAgeSec = 6 * 3600
+	selfPID := os.Getpid()
+	var stale []string
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			continue
+		}
+		pid, err1 := strconv.Atoi(fields[0])
+		etimes, err2 := strconv.Atoi(fields[1])
+		comm := strings.ToLower(fields[2])
+		if err1 != nil || err2 != nil || pid == selfPID {
+			continue
+		}
+		if (strings.Contains(comm, "agy") || strings.Contains(comm, "language_server")) && etimes >= maxAgeSec {
+			stale = append(stale, fmt.Sprintf("pid=%d (%s, %dh)", pid, fields[2], etimes/3600))
+		}
+	}
+	if len(stale) > 0 {
+		rep.add("orphan_procs", CheckWarn, "long-running agent processes (>6h): "+strings.Join(stale, ", "))
+		return
+	}
+	rep.add("orphan_procs", CheckPass, "no stale agy/language_server processes (>6h)")
 }
 
 func firstLine(s string) string {

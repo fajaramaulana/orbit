@@ -16,6 +16,7 @@ make the most reasonable decision consistent with the SPEC and keep going.
   notes or agent-config files (no SPEC.md / PLAN.md / TODO files) in the repo.
 - Do not disable, skip or delete tests or lint rules to make checks pass.
 - Do not ask the user for confirmation; there is no interactive user.
+- For large logs/JSON/minified files: never run unbounded `head -n` or recursive `grep`/`rg` without exclusions; use `stat`, `head -c`, or `rg --max-columns` and exclude `.git`/`node_modules`.
 
 ## When feedback is provided
 Feedback comes from the local verifier (formatter / linter / tests) or from an
