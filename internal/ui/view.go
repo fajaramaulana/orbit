@@ -22,6 +22,9 @@ func (m *Model) View() string {
 	if m.showSplash {
 		return m.renderSplash()
 	}
+	if m.mode == modeCopyPlain && m.copyPlain != nil {
+		return m.renderCopyPlain()
+	}
 	parts := []string{m.renderTopBar()}
 	if ps := m.renderPlanStrip(); ps != "" {
 		parts = append(parts, ps)
@@ -795,7 +798,7 @@ func (m *Model) textareaRendered() bool {
 		return false
 	}
 	switch m.mode {
-	case modeApproval, modePicker, modeCommitConfirm:
+	case modeApproval, modePicker, modeCommitConfirm, modeCopyPlain:
 		return false
 	case modeGoalWizard:
 		return m.goalWiz != nil && m.goalWizardWantsText()

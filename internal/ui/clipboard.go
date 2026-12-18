@@ -345,17 +345,15 @@ func (m *Model) copyTextToClipboard(text string) {
 	m.setToast("Copied to clipboard")
 }
 
-func (m *Model) copyLastResponse(arg string) {
-	text, kind := ExtractCopyTarget(m.currentLastAgentText(), arg)
+func (m *Model) copyWithFeedback(text, kind string) {
 	if text == "" {
-		m.addInfo(orchestrator.LWarn, "No AI response to copy yet.")
 		return
 	}
 	inTmux := os.Getenv("TMUX") != ""
 	emitTerminalSeq(m.termOut, BuildOSC52(text, inTmux))
 	if isRemoteSSH() {
 		m.setToast("Sent OSC 52 (use Alt+M or Shift+drag if paste fails)")
-		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Sent %s (%d bytes) via OSC 52 (SSH session — use Alt+M or Shift+drag if terminal ignores OSC 52).", kind, len(text)))
+		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Sent %s (%d bytes) via OSC 52 (SSH session — use /copy raw for clean long-press, or Alt+M / Shift+drag).", kind, len(text)))
 		return
 	}
 	tool, err := copyToSystemClipboard(text)
@@ -365,7 +363,20 @@ func (m *Model) copyLastResponse(arg string) {
 		return
 	}
 	m.setToast("Sent OSC 52 (use Alt+M or Shift+drag if paste fails)")
-	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Sent %s (%d bytes) via OSC 52 (local clipboard: %v).", kind, len(text), err))
+	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Sent %s (%d bytes) via OSC 52 (local clipboard: %v — use /copy raw for clean long-press).", kind, len(text), err))
+}
+
+func (m *Model) copyLastResponse(arg string) {
+	src := m.currentLastAgentText()
+	if strings.TrimSpace(src) == "" && len(m.agentResponses) > 0 {
+		src = m.agentResponses[len(m.agentResponses)-1].text
+	}
+	text, kind := ExtractCopyTarget(src, arg)
+	if text == "" {
+		m.addInfo(orchestrator.LWarn, "No AI response to copy yet.")
+		return
+	}
+	m.copyWithFeedback(text, kind)
 }
 
 // readClipboardImage checks system clipboard utilities (Linux & macOS) for image/png data.

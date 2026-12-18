@@ -42,7 +42,7 @@ var builtinCommands = []CommandDef{
 	{Name: "/pin", Args: "[file]", Description: "Pin a file so it is always included in every turn & subagent", Category: "Context"},
 	{Name: "/unpin", Args: "[file|all]", Description: "Unpin file(s) from active context", Category: "Context"},
 	{Name: "/memory", Args: "[off|local|show|clear|cap <bytes>]", Description: "Toggle local session memory (`memory_summary.md`) or inspect/clear it", Category: "Context"},
-	{Name: "/copy", Args: "[code|all]", Description: "Copy last code block / response (Alt+C, or drag-select + release)", Category: "Context"},
+	{Name: "/copy", Args: "[num|raw|code|all]", Description: "Copy AI response/code block via picker, index, or clean plain-text view", Category: "Context"},
 	{Name: "/plan", Description: "Open GOAL.md / SPEC.md / PLAN.md tab", Category: "Context"},
 	{Name: "/diff", Description: "Open live git diff tab", Category: "Context"},
 	{Name: "/review", Args: "[staged|branch <base>|pr <num>|mr <num>]", Description: "Run read-only AI code review on working, staged, branch, or PR/MR diff", Category: "Context"},
