@@ -33,6 +33,7 @@ func (m *Model) handleEngine(msg orchestrator.Msg) tea.Cmd {
 		m.add(&block{kind: bkPhase, text: e.Title, final: true})
 	case orchestrator.AgentStartMsg:
 		m.finalizeText()
+		m.curAgentRole = string(e.Role)
 		m.tools = map[int]*block{}
 		m.runText = false
 		m.stderrN = 0
@@ -45,6 +46,9 @@ func (m *Model) handleEngine(msg orchestrator.Msg) tea.Cmd {
 		needStreamRefresh = m.handleAgentEvent(e.Ev)
 	case orchestrator.AgentEndMsg:
 		m.finalizeText()
+		if m.runText {
+			m.recordAgentResponse(m.curAgentRole, m.currentLastAgentText())
+		}
 		parts := []string{fmt.Sprintf("⏱ %s", e.Duration.Round(100*time.Millisecond))}
 		if e.Usage != nil {
 			parts = append(parts, fmt.Sprintf("%s tok", humanInt(e.Usage.TotalTokens)))
@@ -90,6 +94,7 @@ func (m *Model) handleEngine(msg orchestrator.Msg) tea.Cmd {
 		}
 	case orchestrator.MarkdownMsg:
 		m.finalizeText()
+		m.recordAgentResponse("report", e.Body)
 		m.add(&block{kind: bkMarkdown, text: e.Body, final: true, dirty: true})
 	case orchestrator.DocsMsg:
 		m.goalDoc, m.spec, m.plan = e.Goal, e.Spec, e.Plan
@@ -107,9 +112,11 @@ func (m *Model) handleEngine(msg orchestrator.Msg) tea.Cmd {
 		}
 		switch e.Mode {
 		case orchestrator.AwaitApproval:
-			m.setMode(modeApproval)
+			if m.mode != modeCopyPlain {
+				m.setMode(modeApproval)
+			}
 		default:
-			if m.mode != modePicker && m.mode != modeGoalWizard && m.mode != modeCommitConfirm && m.mode != modeCommitEdit {
+			if m.mode != modePicker && m.mode != modeGoalWizard && m.mode != modeCommitConfirm && m.mode != modeCommitEdit && m.mode != modeCopyPlain {
 				m.setMode(modePrompt)
 			}
 		}
@@ -119,6 +126,11 @@ func (m *Model) handleEngine(msg orchestrator.Msg) tea.Cmd {
 		m.goalDoc, m.spec, m.plan, m.hint = "", "", "", ""
 		m.discOpts, m.discCursor, m.lastAgentText = nil, -1, ""
 		m.lastAgentBuf.Reset()
+		m.agentResponses = nil
+		m.curAgentRole = ""
+		if m.mode == modeCopyPlain {
+			extraCmd = m.closeCopyPlain()
+		}
 		m.planDirty = true
 		m.refreshPlan()
 	default:
@@ -189,12 +201,19 @@ func (m *Model) handleAgentEvent(ev runner.Event) bool {
 		return true
 	case runner.KindResult:
 		m.finalizeText()
+		hasResp := strings.TrimSpace(ev.Response) != ""
 		if ev.Response != "" {
 			m.lastAgentText = ev.Response
 			m.lastAgentBuf.Reset()
 		}
-		if !m.runText && strings.TrimSpace(ev.Response) != "" {
+		if !m.runText && hasResp {
 			m.add(&block{kind: bkMarkdown, text: ev.Response, final: true, dirty: true})
+		}
+		if hasResp {
+			m.runText = true
+		}
+		if m.runText {
+			m.recordAgentResponse(m.curAgentRole, m.currentLastAgentText())
 		}
 		if ev.Status != "" && !strings.EqualFold(ev.Status, "SUCCESS") {
 			m.addInfo(orchestrator.LWarn, m.eng.ProviderName()+" status: "+ev.Status+" "+ev.ErrorText)

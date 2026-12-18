@@ -40,6 +40,7 @@ const (
 	modeGoalWizard
 	modeCommitConfirm
 	modeCommitEdit
+	modeCopyPlain
 )
 
 type (
@@ -125,11 +126,14 @@ type Model struct {
 	repoFilesAt      time.Time
 	repoFilesLoading bool
 
-	expandTools   bool
-	lastAgentText string
-	lastAgentBuf  strings.Builder
-	discOpts      []pickItem
-	discCursor    int
+	expandTools    bool
+	lastAgentText  string
+	lastAgentBuf   strings.Builder
+	curAgentRole   string
+	agentResponses []agentResponse
+	copyPlain      *copyPlainState
+	discOpts       []pickItem
+	discCursor     int
 
 	mdStyle string
 	md      *glamour.TermRenderer
@@ -285,7 +289,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refreshDiffView()
 
 	case tea.MouseMsg:
-		if m.showSplash {
+		if m.showSplash || m.mode == modeCopyPlain {
 			break
 		}
 		cmds = append(cmds, m.handleMouse(msg))
@@ -373,7 +377,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case animTickMsg:
 		m.animFrame++
-		if m.tab == tabStream && !m.showSplash && !m.sel.active && len(m.blocks) > 0 && m.blocks[0].kind == bkBanner && m.vps[tabStream].YOffset < 25 {
+		if m.tab == tabStream && !m.showSplash && m.mode != modeCopyPlain && !m.sel.active && len(m.blocks) > 0 && m.blocks[0].kind == bkBanner && m.vps[tabStream].YOffset < 25 {
 			m.blocks[0].invalidate()
 			m.refreshStream(false)
 		}
@@ -413,6 +417,9 @@ func (m *Model) handleKey(k tea.KeyMsg) (tea.Cmd, bool) {
 			m.setToast("Quit cancelled")
 			return nil, true
 		}
+	}
+	if m.mode == modeCopyPlain {
+		return m.handleCopyPlainKey(k), true
 	}
 	if cmd, handled := m.handleDiffTabKey(k); handled {
 		return cmd, true

@@ -102,8 +102,7 @@ func (m *Model) runCommand(text string) tea.Cmd {
 		m.showContext()
 		return m.switchTab(tabStream)
 	case "/copy":
-		m.copyLastResponse(rest)
-		return nil
+		return m.cmdCopy(rest)
 	case "/reload":
 		n, err := m.eng.ReloadConfigAndCommands()
 		m.blocks[0].invalidate()
@@ -1036,7 +1035,7 @@ func (m *Model) showHotkeys() {
 | ` + "`Ctrl+R`" + ` | Reverse fuzzy search prompt history |
 | ` + "`Ctrl+G`" + ` | Edit prompt in ` + "`$EDITOR`" + ` (or edit ` + "`PLAN.md`" + ` while on Plan/Approval tab) |
 | ` + "`Ctrl+V` / `Ctrl+Shift+V`" + ` | Paste PNG image as ` + "`@path`" + ` attachment or paste single/multi-line text |
-| ` + "`Alt+C`" + ` | Copy last code block / AI response to clipboard (` + "`/copy`" + `) |
+| ` + "`Alt+C`" + ` | Copy last code block / AI response (` + "`/copy`" + ` picker, ` + "`/copy raw`" + ` plain view) |
 | ` + "`Alt+M`" + ` | Toggle mouse capture on/off (drag-select vs native terminal selection) |
 | ` + "`F5`" + ` | Retry last turn / iteration (including on ` + "`ERROR`" + ` or ` + "`PAUSED`" + `) |
 | ` + "`Ctrl+O`" + ` | Expand / collapse tool & verifier output details |

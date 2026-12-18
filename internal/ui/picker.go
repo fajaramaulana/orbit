@@ -16,12 +16,15 @@ type pickItem struct {
 }
 
 type picker struct {
-	title    string
-	items    []pickItem
-	cursor   int
-	offset   int
-	onSelect func(m *Model, it pickItem) tea.Cmd
-	onDelete func(m *Model, it pickItem) tea.Cmd
+	title       string
+	hint        string
+	numberNav   bool
+	items       []pickItem
+	cursor      int
+	offset      int
+	onSelect    func(m *Model, it pickItem) tea.Cmd
+	onSecondary func(m *Model, it pickItem) tea.Cmd
+	onDelete    func(m *Model, it pickItem) tea.Cmd
 }
 
 const pickerRows = 8
@@ -67,6 +70,19 @@ func (p *picker) handleKey(m *Model, k tea.KeyMsg) tea.Cmd {
 			return p.onSelect(m, it)
 		}
 		return nil
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		if p.numberNav {
+			idx := int(k.String()[0] - '1')
+			if idx < len(p.items) {
+				p.cursor = idx
+			}
+		}
+	case "p", "v", "r":
+		if p.onSecondary != nil && len(p.items) > 0 {
+			it := p.items[p.cursor]
+			m.closePicker()
+			return p.onSecondary(m, it)
+		}
 	case "d", "delete":
 		if p.onDelete != nil && len(p.items) > 0 {
 			it := p.items[p.cursor]
@@ -85,7 +101,9 @@ func (p *picker) view(w int) string {
 	var b strings.Builder
 	b.WriteString(sSel.Render(p.title))
 	hint := "   ↑/↓ select · Enter OK · Esc cancel"
-	if p.onDelete != nil {
+	if p.hint != "" {
+		hint = "   " + p.hint
+	} else if p.onDelete != nil {
 		hint = "   ↑/↓ select · Enter OK · d delete · Esc cancel"
 	}
 	b.WriteString(sDim.Render(hint))
