@@ -21,6 +21,7 @@ import (
 
 const (
 	clipboardTimeout = 2 * time.Second
+	maxOSC52Bytes    = 74994 // ~100KB base64 limit enforced by many terminals
 	pngDataURIPrefix = "data:image/png;base64,"
 	pngBase64Prefix  = "iVBORw0KGgo"
 )
@@ -327,22 +328,48 @@ func isRemoteSSH() bool {
 	return os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != "" || os.Getenv("SSH_CLIENT") != ""
 }
 
+func hasLocalDisplay() bool {
+	return os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != ""
+}
+
+// copyViaTmux loads text into the tmux paste buffer and forwards OSC 52 (-w)
+// without requiring `allow-passthrough on` in tmux.conf.
+func copyViaTmux(text string) bool {
+	if os.Getenv("TMUX") == "" {
+		return false
+	}
+	bin, err := exec.LookPath("tmux")
+	if err != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), clipboardTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "load-buffer", "-w", "-")
+	cmd.Stdin = strings.NewReader(text)
+	return cmd.Run() == nil
+}
+
 func (m *Model) copyTextToClipboard(text string) {
 	if text == "" {
 		return
 	}
 	inTmux := os.Getenv("TMUX") != ""
 	emitTerminalSeq(m.termOut, BuildOSC52(text, inTmux))
+	tmuxOK := copyViaTmux(text)
 	var err error
-	remote := isRemoteSSH()
-	if !remote {
+	remoteNoDisplay := isRemoteSSH() && !hasLocalDisplay()
+	if !remoteNoDisplay {
 		_, err = copyToSystemClipboard(text)
 	}
-	if remote || err != nil {
-		m.setToast("Sent OSC 52 (use Alt+M or Shift+drag if paste fails)")
+	if tmuxOK || (!remoteNoDisplay && err == nil) {
+		m.setToast("Copied to clipboard")
 		return
 	}
-	m.setToast("Copied to clipboard")
+	if len(text) > maxOSC52Bytes {
+		m.setToast("OSC 52 >75KB may drop; use Alt+M or /copy raw")
+		return
+	}
+	m.setToast("Sent OSC 52 (use Alt+M or Shift+drag if paste fails)")
 }
 
 func (m *Model) copyWithFeedback(text, kind string) {
@@ -351,19 +378,35 @@ func (m *Model) copyWithFeedback(text, kind string) {
 	}
 	inTmux := os.Getenv("TMUX") != ""
 	emitTerminalSeq(m.termOut, BuildOSC52(text, inTmux))
-	if isRemoteSSH() {
+	tmuxOK := copyViaTmux(text)
+	if !isRemoteSSH() || hasLocalDisplay() {
+		tool, err := copyToSystemClipboard(text)
+		if err == nil {
+			m.setToast("Copied to clipboard")
+			m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Copied %s (%d bytes) via %s + OSC 52.", kind, len(text), tool))
+			return
+		}
+		if tmuxOK {
+			m.setToast("Copied to clipboard")
+			m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Copied %s (%d bytes) via tmux + OSC 52.", kind, len(text)))
+			return
+		}
 		m.setToast("Sent OSC 52 (use Alt+M or Shift+drag if paste fails)")
-		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Sent %s (%d bytes) via OSC 52 (SSH session — use /copy raw for clean long-press, or Alt+M / Shift+drag).", kind, len(text)))
+		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Sent %s (%d bytes) via OSC 52 (local clipboard: %v — use /copy raw for clean long-press).", kind, len(text), err))
 		return
 	}
-	tool, err := copyToSystemClipboard(text)
-	if err == nil {
+	if tmuxOK {
 		m.setToast("Copied to clipboard")
-		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Copied %s (%d bytes) via %s + OSC 52.", kind, len(text), tool))
+		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Copied %s (%d bytes) via tmux + OSC 52.", kind, len(text)))
+		return
+	}
+	if len(text) > maxOSC52Bytes {
+		m.setToast("OSC 52 >75KB may drop; use Alt+M or /copy raw")
+		m.addInfo(orchestrator.LWarn, fmt.Sprintf("⚠ %s is %d bytes (>75KB OSC 52 limit); use /copy raw or Alt+M + Shift+drag if paste fails.", kind, len(text)))
 		return
 	}
 	m.setToast("Sent OSC 52 (use Alt+M or Shift+drag if paste fails)")
-	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Sent %s (%d bytes) via OSC 52 (local clipboard: %v — use /copy raw for clean long-press).", kind, len(text), err))
+	m.addInfo(orchestrator.LSuccess, fmt.Sprintf("✓ Sent %s (%d bytes) via OSC 52 (SSH session — use /copy raw for clean long-press, or Alt+M / Shift+drag).", kind, len(text)))
 }
 
 func (m *Model) copyLastResponse(arg string) {

@@ -454,6 +454,13 @@ func (m *Model) handleKey(k tea.KeyMsg) (tea.Cmd, bool) {
 func (m *Model) handleGlobalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 	switch k.String() {
 	case "ctrl+c":
+		if m.sel.hasRange {
+			if txt := extractViewportSelection(m.vpContent[m.tab], m.sel); txt != "" {
+				m.copyTextToClipboard(txt)
+			}
+			m.sel = textSelection{}
+			return nil, true
+		}
 		if m.diffConfirmRevert != "" {
 			m.diffConfirmRevert = ""
 			return nil, true
