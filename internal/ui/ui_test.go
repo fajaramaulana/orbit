@@ -1720,6 +1720,36 @@ func TestClipboardSSHAndMouseCaptureConfig(t *testing.T) {
 	}
 }
 
+func TestCtrlCCopiesActiveSelection(t *testing.T) {
+	t.Setenv("SSH_CONNECTION", "10.0.0.1 51234 10.0.0.2 22")
+	t.Setenv("TMUX", "")
+	cfg := orchestrator.DefaultConfig()
+	eng := orchestrator.New(t.TempDir(), cfg)
+	defer eng.Shutdown()
+
+	m := New(eng, "test", "dark")
+	var buf strings.Builder
+	m.termOut = &buf
+	m.vpContent[tabStream] = "hello orbit world"
+	m.sel = textSelection{
+		hasRange:  true,
+		startLine: 0,
+		startCol:  6,
+		endLine:   0,
+		endCol:    11,
+	}
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if m.sel.hasRange {
+		t.Fatalf("expected selection cleared after Ctrl+C copy")
+	}
+	if !strings.Contains(buf.String(), "\x1b]52;c;") {
+		t.Fatalf("expected OSC 52 sequence on Ctrl+C with active selection, got %q", buf.String())
+	}
+	if m.confirmQuit {
+		t.Fatalf("Ctrl+C with active selection must not trigger quit confirmation")
+	}
+}
+
 func testPNGBytes(t *testing.T) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 1, 1))

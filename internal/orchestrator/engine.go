@@ -1403,18 +1403,27 @@ func (w *streamWatchdog) onTool(tc *runner.ToolCall) {
 	key := toolWatchdogKey(tc)
 	displaySig := tc.Name + ":" + tc.Summary()
 	consecLimit, totalLimit := watchdogLimits(tc)
+	// Without parameters, toolWatchdogKey collapses all calls to the same tool
+	// name (e.g. "exec:") into one key, so totalCounts cannot distinguish
+	// distinct invocations across a turn. Keep consecLimit and failConsecLimit
+	// active, but skip totalCounts for paramless calls.
+	hasArgs := len(tc.Params) > 0 || tc.Summary() != ""
 	w.mu.Lock()
-	if w.totalCounts == nil {
-		w.totalCounts = map[string]int{}
+	var totalHit bool
+	if hasArgs {
+		if w.totalCounts == nil {
+			w.totalCounts = map[string]int{}
+		}
+		w.totalCounts[key]++
+		totalHit = w.totalCounts[key] >= totalLimit
 	}
-	w.totalCounts[key]++
 	if key == w.lastSig {
 		w.consecCount++
 	} else {
 		w.lastSig = key
 		w.consecCount = 1
 	}
-	hit := w.consecCount >= consecLimit || w.totalCounts[key] >= totalLimit
+	hit := w.consecCount >= consecLimit || totalHit
 	if hit && w.stuckSig == "" {
 		w.stuckSig = displaySig
 	}

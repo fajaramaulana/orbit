@@ -975,3 +975,17 @@ func TestPrintTimeoutDurationClampsAbove25m(t *testing.T) {
 		t.Fatalf("45m PrintTimeout = %v, want %v", got, MaxSafePrintTimeout)
 	}
 }
+
+func TestDoctorAgyMinVersion(t *testing.T) {
+	var oldRep DoctorReport
+	checkAgyMinVersion(&oldRep, "1.5.31")
+	if len(oldRep.Checks) != 1 || oldRep.Checks[0].Status != CheckWarn {
+		t.Fatalf("expected WARN for agy 1.5.31, got %+v", oldRep.Checks)
+	}
+
+	var okRep DoctorReport
+	checkAgyMinVersion(&okRep, "1.6.0")
+	if len(okRep.Checks) != 1 || okRep.Checks[0].Status != CheckPass {
+		t.Fatalf("expected PASS for agy 1.6.0, got %+v", okRep.Checks)
+	}
+}
