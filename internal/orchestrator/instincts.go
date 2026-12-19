@@ -245,7 +245,7 @@ func SelectInstinctsForTask(items []Instinct, task string, minConf float64) []In
 			}
 			for _, field := range []string{it.Trigger, it.Action} {
 				for tok := range strings.FieldsFuncSeq(strings.ToLower(field), func(r rune) bool {
-					return !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9') && r != '-' && r != '_'
+					return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '_'
 				}) {
 					if len(tok) >= 4 && !isSkillStopWord(tok) && strings.Contains(lowTask, tok) {
 						sc++

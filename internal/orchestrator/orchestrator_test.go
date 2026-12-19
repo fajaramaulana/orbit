@@ -2451,7 +2451,7 @@ func TestHandoffSession(t *testing.T) {
 
 		var sawDocs, sawMD bool
 		deadline := time.After(2 * time.Second)
-		for !(sawDocs && sawMD) {
+		for !sawDocs || !sawMD {
 			select {
 			case msg := <-h.msgs:
 				if dm, ok := msg.(DocsMsg); ok && strings.Contains(dm.Plan, "step 1") && strings.Contains(dm.Goal, "Auth objective") {

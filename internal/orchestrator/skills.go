@@ -404,7 +404,7 @@ func scoreSkill(sk Skill, lowTask, lowStack, combined string) int {
 	if lowTask != "" && sk.Description != "" {
 		seen := map[string]bool{}
 		for tok := range strings.FieldsFuncSeq(strings.ToLower(sk.Description), func(r rune) bool {
-			return !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9') && r != '-' && r != '_'
+			return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '_'
 		}) {
 			if len(tok) < 4 || seen[tok] || isSkillStopWord(tok) {
 				continue
