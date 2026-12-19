@@ -320,7 +320,7 @@ func VerifySHA256(filePath, checksumsContent, archiveName string) error {
 	if err != nil {
 		return fmt.Errorf("open archive for checksum: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
@@ -358,13 +358,13 @@ func ExtractBinaryFromTarGz(tarGzPath, binName, dstPath string) error {
 	if err != nil {
 		return fmt.Errorf("open archive: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	gz, err := gzip.NewReader(f)
 	if err != nil {
 		return fmt.Errorf("read gzip stream: %w", err)
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 
 	tr := tar.NewReader(gz)
 	for {
@@ -389,7 +389,7 @@ func ExtractBinaryFromZip(zipPath, binName, dstPath string) error {
 	if err != nil {
 		return fmt.Errorf("open zip archive: %w", err)
 	}
-	defer zr.Close()
+	defer func() { _ = zr.Close() }()
 
 	for _, f := range zr.File {
 		if !f.Mode().IsRegular() || path.Base(filepath.ToSlash(f.Name)) != binName {
@@ -430,7 +430,7 @@ func AtomicReplaceBinary(newBinPath, targetPath string) error {
 	if err != nil {
 		return fmt.Errorf("open new binary: %w", err)
 	}
-	defer src.Close()
+	defer func() { _ = src.Close() }()
 
 	tmp, err := os.CreateTemp(dir, ".orbit-update-*")
 	if err != nil {
@@ -565,7 +565,7 @@ func SelfUpdate(ctx context.Context, currentVersion, targetTag string, force boo
 	if err != nil {
 		return UpdateResult{}, fmt.Errorf("create temp directory: %w", err)
 	}
-	defer os.RemoveAll(tmpDir)
+	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	baseURL := fmt.Sprintf("https://github.com/%s/releases/download/%s", d.Repo, tag)
 	archivePath := filepath.Join(tmpDir, archiveName)

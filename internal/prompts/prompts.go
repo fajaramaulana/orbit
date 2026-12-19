@@ -205,7 +205,7 @@ func BuildMemorySummarizePrompt(repoName, existingSummary, rolloutDigest string,
 	b.WriteString("- Consolidate durable repository knowledge: architecture, build/test commands, conventions, recurring pitfalls, and recent decisions.\n")
 	b.WriteString("- Merge the new rollout into the existing summary, pruning stale or superseded details.\n")
 	b.WriteString("- NEVER store secrets, tokens, API keys, passwords, or raw credentials.\n")
-	b.WriteString(fmt.Sprintf("- Keep the entire output concise and strictly <= %d bytes.\n", maxBytes))
+	fmt.Fprintf(&b, "- Keep the entire output concise and strictly <= %d bytes.\n", maxBytes)
 	b.WriteString("- Output ONLY raw markdown for `memory_summary.md` without an outer code fence or preamble.\n\n")
 
 	if rn := strings.TrimSpace(repoName); rn != "" {

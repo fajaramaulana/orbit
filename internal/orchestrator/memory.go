@@ -182,12 +182,12 @@ func BuildSessionRolloutDigest(s *Session, cwd string) string {
 	b.WriteString(s.ID)
 	b.WriteString("\n- Task: ")
 	b.WriteString(oneLineStr(s.Task, 300))
-	b.WriteString(fmt.Sprintf("\n- Status: %s | Verdict: %s | Iterations: %d/%d\n", s.Status, s.Verdict, s.CompletedIter, s.MaxIter))
+	fmt.Fprintf(&b, "\n- Status: %s | Verdict: %s | Iterations: %d/%d\n", s.Status, s.Verdict, s.CompletedIter, s.MaxIter)
 
 	if len(s.Attempts) > 0 {
 		b.WriteString("\n### Iteration Attempts\n")
 		for _, a := range s.Attempts {
-			b.WriteString(fmt.Sprintf("- iter %d (%s): %s — %s\n", a.Iter, a.Model, a.Outcome, oneLineStr(a.Summary, 160)))
+			fmt.Fprintf(&b, "- iter %d (%s): %s — %s\n", a.Iter, a.Model, a.Outcome, oneLineStr(a.Summary, 160))
 		}
 	}
 	if spec := strings.TrimSpace(s.ReadDoc("SPEC.md")); spec != "" {
