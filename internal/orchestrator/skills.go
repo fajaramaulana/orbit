@@ -534,9 +534,9 @@ func (e *Engine) SetSkillsEnabled(enabled bool) error {
 	e.cfg.normalize()
 	cfg := e.cfg
 	e.mu.Unlock()
-	_ = SaveConfig(cfg)
+	err := SaveConfig(cfg)
 	e.emitStatus()
-	return nil
+	return err
 }
 
 func (e *Engine) skillsSection(task, role string) string {

@@ -528,9 +528,9 @@ func (e *Engine) SetInstinctsEnabled(enabled bool) error {
 	e.cfg.normalize()
 	cfg := e.cfg
 	e.mu.Unlock()
-	_ = SaveConfig(cfg)
+	err := SaveConfig(cfg)
 	e.emitStatus()
-	return nil
+	return err
 }
 
 // ListInstincts returns project and global instincts for the current repository.
