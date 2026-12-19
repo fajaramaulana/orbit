@@ -340,6 +340,138 @@ poll_timeout_sec = 25
    - **Approve / Cancel `PLAN.md`:** When `orbit` reaches `PLAN` approval, Telegram receives inline buttons (`✅ Approve` / `❌ Cancel`), or you can reply with revision feedback.
    - **Bot commands:** `/status` (state, phase, iter, model, tokens), `/stop` (interrupt active run), `/done` (finish `DISCOVERY` → `SPEC` + `PLAN`), `/help`.
 
+### 6. Multi-Provider Setup (`agy`, `claude`, `codex`, `gemini`)
+
+`orbit` auto-detects the first available CLI in `$PATH` in order `agy → claude → codex → gemini`. You can pin a provider via `provider` in `~/.config/orbit/config.toml`, `--provider <name>`, `ORBIT_PROVIDER`, or `/provider <name>` inside the TUI.
+
+#### Step-by-Step Setup
+
+1. **Antigravity (`agy`)**
+   - Install and sign in with the Antigravity CLI, then verify:
+     ```bash
+     agy --version
+     agy models
+     ```
+   - Binary search order: `ORBIT_PROVIDER_BIN` / `ORBIT_AGY_BIN` → `$PATH` → `~/.gemini/bin/agy`, `~/.local/bin/agy`, `/usr/local/bin/agy`.
+   - Recommended `~/.config/orbit/config.toml`:
+     ```toml
+     provider = "agy"
+     heavy_model = "gemini-4-neon-high"
+     fast_model = "gemini-helium-medium"
+     heavy_chain = ["gemini-4-neon-high", "gemini-helium-high", "gemini-4-neon-xhigh"]
+     fast_chain = ["gemini-helium-medium", "gemini-helium-low", "gemini-4-carbon-medium"]
+     ```
+
+2. **Claude Code (`claude`)**
+   - Install and authenticate Claude Code, then verify:
+     ```bash
+     claude --version
+     orbit doctor -provider claude
+     ```
+   - Binary search order: `ORBIT_PROVIDER_BIN` / `ORBIT_CLAUDE_BIN` → `$PATH` → `~/.local/bin/claude`, `~/.claude/local/claude`, `/usr/local/bin/claude`.
+   - Mode mapping: `accept-edits` → `--permission-mode acceptEdits`, `auto` → `--permission-mode bypassPermissions`, `plan` → `--permission-mode plan`.
+   - Recommended `~/.config/orbit/config.toml`:
+     ```toml
+     provider = "claude"
+     heavy_model = "claude-opus-4-6"
+     fast_model = "claude-sonnet-4-6"
+     heavy_chain = ["claude-opus-4-6", "claude-sonnet-4-6"]
+     fast_chain = ["claude-sonnet-4-6", "claude-haiku-4-5"]
+     ```
+
+3. **OpenAI Codex (`codex`)**
+   - Install and authenticate Codex CLI, then verify:
+     ```bash
+     codex --version
+     orbit doctor -provider codex
+     ```
+   - Binary search order: `ORBIT_PROVIDER_BIN` / `ORBIT_CODEX_BIN` → `$PATH` → `~/.local/bin/codex`, `/usr/local/bin/codex`.
+   - Sandbox & mode mapping: `plan` → `--sandbox read-only`; `skip_permissions = true` → `--dangerously-bypass-approvals-and-sandbox`; `accept-edits` / `auto` → `--sandbox workspace-write`. Effort is passed as `-c model_reasoning_effort=<level>`.
+   - Recommended `~/.config/orbit/config.toml`:
+     ```toml
+     provider = "codex"
+     heavy_model = "gpt-5.4"
+     fast_model = "gpt-5.4-mini"
+     heavy_chain = ["gpt-5.4", "o3"]
+     fast_chain = ["gpt-5.4-mini", "o4-mini"]
+     ```
+
+4. **Gemini CLI (`gemini`)**
+   - Install and authenticate Gemini CLI, then verify:
+     ```bash
+     gemini --version
+     orbit doctor -provider gemini
+     ```
+   - Binary search order: `ORBIT_PROVIDER_BIN` / `ORBIT_GEMINI_BIN` → `$PATH` → `~/.local/bin/gemini`, `/usr/local/bin/gemini`.
+   - Permission flag: `skip_permissions = true` passes `--yolo`.
+   - Recommended `~/.config/orbit/config.toml`:
+     ```toml
+     provider = "gemini"
+     heavy_model = "gemini-2.5-pro"
+     fast_model = "gemini-2.5-flash"
+     heavy_chain = ["gemini-2.5-pro", "gemini-2.5-flash"]
+     fast_chain = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+     ```
+
+#### Provider Compatibility & Limitations
+
+| Provider | Effort | Modes (`accept-edits` / `plan`) | Session Resume | Live `ListModels` | MCP (`/mcp`) | Subagents | Self-Update | Print Timeout | Notes / Limitations |
+|---|---|---|---|---|---|---|---|---|---|
+| **`agy`** | Yes (`--effort`) | Yes (`--mode`) | Yes (`--conversation`) | Yes (`agy models`) | Yes | Yes | Yes | Yes (`--print-timeout`) | `--effort` is auto-omitted for models with built-in effort suffix (`-low`, `-medium`, `-high`, `-xhigh`, `-max`) |
+| **`claude`** | Yes (`--effort`) | Yes (`--permission-mode`) | Yes (`--resume`) | Built-in list | Yes | Yes | No | No | Built-in model list includes `claude-opus-4-6`, `claude-sonnet-4-6`, `claude-haiku-4-5`, and `opus` / `sonnet` / `haiku` aliases |
+| **`codex`** | Yes (`-c model_reasoning_effort=...`) | Yes (`--sandbox`) | No | Built-in list | Yes | No | No | No | No session resume (`reset_every` / `--conversation` not used); `add` with HTTP headers/env falls back to `~/.codex/config.toml` |
+| **`gemini`** | No | No | Yes (`--resume`) | Built-in list | No | No | No | No | No `/effort`, `/mode`, subagents, or `/mcp` via `orbit`; uses `--yolo` when `skip_permissions = true` |
+
+### 7. MCP (Model Context Protocol) Guide
+
+`orbit` integrates with each provider's MCP configuration via `/mcp` in the TUI (available for `agy`, `claude`, and `codex`).
+
+#### Commands
+
+```text
+/mcp                                              # list servers & open interactive picker
+/mcp list                                         # list configured MCP servers
+/mcp add [-e KEY=VAL] [-H "K: V"] [-t stdio|http] <name> <cmd|url> [args...]
+/mcp add-json <json>                              # import {"mcpServers": {...}} payload
+/mcp enable <name>                                # enable a configured server
+/mcp disable <name>                               # disable a configured server
+/mcp remove <name>                                # remove a configured server
+```
+
+#### Examples
+
+```bash
+# Add a stdio MCP server (Docker) with environment secret
+/mcp add -e JIRA_API_TOKEN=xxx mcp-atlassian -- docker run -i --rm -e JIRA_API_TOKEN ghcr.io/sooperset/mcp-atlassian:latest
+
+# Add a remote HTTP MCP server with auth header
+/mcp add -t http -H "Authorization: Bearer xxx" docs https://example.com/mcp
+
+# Bulk-import standard mcpServers JSON
+/mcp add-json {"mcpServers":{"mcp-atlassian":{"command":"docker","args":["run","-i","--rm","-e","JIRA_URL","ghcr.io/sooperset/mcp-atlassian:latest"],"env":{"JIRA_URL":"https://example.atlassian.net"}}}}
+```
+
+#### How Config Fallback & Secret Masking Work
+
+- `orbit` invokes `<provider> mcp ...` (15-second timeout) first.
+- For `add` / `add-json`, if the provider CLI rejects a flag/subcommand or cannot represent all fields (for example `disabled: true`, or Codex HTTP `headers` / `env`), `orbit` automatically writes the entry to the provider's native config file:
+  - `agy`: `~/.gemini/config/mcp_config.json` (`mcpServers` JSON)
+  - `claude`: `~/.claude.json` (`mcpServers` JSON)
+  - `codex`: `~/.codex/config.toml` (`[mcp_servers.<name>]` TOML)
+  - `gemini`: Not supported via `orbit` (`/mcp` returns an unsupported-provider error).
+- Secret values passed via `-e`, `-H`, or `add-json` `env` / `headers` are masked (`***`) in TUI logs and error messages.
+
+### 8. Troubleshooting (Provider CLI & MCP)
+
+| Symptom | Cause & Fix |
+|---|---|
+| `no supported agent CLI found in PATH` | Install `agy`, `claude`, `codex`, or `gemini`, add its bin directory to `$PATH`, or set `provider_bin` in `config.toml` / `ORBIT_PROVIDER_BIN` / `ORBIT_<PROVIDER>_BIN`. Run `orbit doctor` to verify. |
+| `orbit doctor` `[FAIL]` on `provider_auth` | Sign in or refresh credentials in the native CLI (`agy`, `claude`, `codex`, or `gemini`), then re-run `orbit doctor -provider <name>`. |
+| `agy` rejects `--effort` with model error | Use `/effort auto` (empty `effort = ""` in `config.toml`) so `orbit` omits `--effort` when the selected model already ends in `-low`, `-medium`, `-high`, `-xhigh`, or `-max`. |
+| `gemini provider does not support mcp subcommand` | `gemini` has `MCP: false` in `orbit`. Switch to `agy`, `claude`, or `codex`, or manage Gemini CLI MCP config directly outside `orbit`. |
+| `/mcp add` fails on malformed existing config | Check syntax in `~/.gemini/config/mcp_config.json` (`agy`), `~/.claude.json` (`claude`), or `~/.codex/config.toml` (`codex`); config fallback parses existing files before updating. |
+| `/mcp` times out after 15s | Verify the target CLI responds to `<provider> mcp list` directly in your shell without interactive prompts. |
+
 ---
 
 ## Reference
@@ -456,6 +588,9 @@ Scans `~/.local/share/orbit/sessions/*/*` across all repositories, filters by re
 | `ORBIT_PROVIDER` | Override active agent CLI provider (`agy` \| `claude` \| `codex` \| `gemini`) |
 | `ORBIT_PROVIDER_BIN` | Override active provider binary path |
 | `ORBIT_AGY_BIN` | Override `agy` binary path (legacy/agy-specific) |
+| `ORBIT_CLAUDE_BIN` | Override `claude` binary path |
+| `ORBIT_CODEX_BIN` | Override `codex` binary path |
+| `ORBIT_GEMINI_BIN` | Override `gemini` binary path |
 | `ORBIT_HEAVY` | Override `heavy_model` |
 | `ORBIT_FAST` | Override `fast_model` |
 | `ORBIT_MAX_ITER` | Override `max_iter` (positive integer) |
