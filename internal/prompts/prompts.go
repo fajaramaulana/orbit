@@ -229,6 +229,51 @@ func BuildMemorySummarizePrompt(repoName, existingSummary, rolloutDigest string,
 	return b.String()
 }
 
+// BuildInstinctDistillPrompt builds a read-only prompt that distills atomic
+// confidence-scored instincts from a finished session rollout as a JSON array.
+func BuildInstinctDistillPrompt(repoName, stackLabel, existingJSON, rolloutDigest string) string {
+	var b strings.Builder
+	b.WriteString("# CONTINUOUS LEARNING — INSTINCT DISTILLATION (READ-ONLY)\n")
+	b.WriteString("You are extracting durable, atomic engineering instincts from a finished session rollout.\n")
+	b.WriteString("NEVER create, edit, or delete any file, and NEVER run shell or git commands.\n\n")
+	b.WriteString("Rules:\n")
+	b.WriteString("- Output ONLY a raw JSON array (no markdown fences or commentary). Return `[]` if nothing durable was learned.\n")
+	b.WriteString("- Each element must be an object with:\n")
+	b.WriteString("  - `trigger` (string): concise condition/context when this applies\n")
+	b.WriteString("  - `action` (string): concrete, actionable behavior or fix\n")
+	b.WriteString("  - `domain` (string): short category (e.g. `go`, `testing`, `git`, `ui`, `general`)\n")
+	b.WriteString("  - `scope` (string): `project` (repo-specific) or `global` (cross-repo)\n")
+	b.WriteString("  - `confidence` (number): 0.3 to 0.9 (use ~0.55 for first observation, higher when strongly evidenced)\n")
+	b.WriteString("  - `evidence` (string): brief 1-line justification from the rollout\n")
+	b.WriteString("- Reinforce existing instincts if the rollout confirms them; avoid trivial or one-off noise.\n")
+	b.WriteString("- NEVER store secrets, tokens, API keys, passwords, or raw credentials.\n\n")
+
+	if rn := strings.TrimSpace(repoName); rn != "" {
+		b.WriteString("# REPOSITORY\n")
+		b.WriteString(rn)
+		b.WriteString("\n\n")
+	}
+	if st := strings.TrimSpace(stackLabel); st != "" {
+		b.WriteString("# DETECTED STACK\n")
+		b.WriteString(st)
+		b.WriteString("\n\n")
+	}
+	if ex := strings.TrimSpace(existingJSON); ex != "" {
+		exFence := markdownFence(ex)
+		b.WriteString("# EXISTING INSTINCTS\n")
+		b.WriteString(exFence + "json\n")
+		b.WriteString(ex)
+		b.WriteString("\n" + exFence + "\n\n")
+	}
+	digest := strings.TrimSpace(rolloutDigest)
+	rolloutFence := markdownFence(digest)
+	b.WriteString("# SESSION ROLLOUT\n")
+	b.WriteString(rolloutFence + "markdown\n")
+	b.WriteString(digest)
+	b.WriteString("\n" + rolloutFence + "\n")
+	return b.String()
+}
+
 func markdownFence(content string) string {
 	maxRun := 2
 	run := 0

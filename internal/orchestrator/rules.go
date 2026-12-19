@@ -23,6 +23,12 @@ func RepoRulesPath(r RepoInfo) string {
 	return filepath.Join(RulesDir(), r.Hash+".md")
 }
 
+// GlobalEvolvedRulesPath returns ~/.config/orbit/rules/global-evolved.md,
+// auto-discovered by discoverGlobalRules() via global-*.md.
+func GlobalEvolvedRulesPath() string {
+	return filepath.Join(RulesDir(), "global-evolved.md")
+}
+
 // LoadRepoRules reads persistent per-repo correction rules stored via /remember.
 func LoadRepoRules(r RepoInfo) string {
 	b, err := os.ReadFile(RepoRulesPath(r))
@@ -38,28 +44,74 @@ func LoadRepoRules(r RepoInfo) string {
 
 // AddRepoRule appends a persistent correction rule for the repository.
 func AddRepoRule(r RepoInfo, rule string) error {
+	_, err := AddRepoRuleDedup(r, rule)
+	return err
+}
+
+// AddRepoRuleDedup appends a persistent correction rule for the repository,
+// returning added=false when an identical rule line already exists.
+func AddRepoRuleDedup(r RepoInfo, rule string) (bool, error) {
+	header := fmt.Sprintf("# Rules for %s (%s)\n\n", r.Name, r.Cwd)
+	return appendRuleToFile(RepoRulesPath(r), header, rule)
+}
+
+// AddGlobalRule appends a persistent global rule to global-evolved.md,
+// skipping exact duplicate lines.
+func AddGlobalRule(rule string) error {
+	_, err := AddGlobalRuleDedup(rule)
+	return err
+}
+
+// AddGlobalRuleDedup appends a persistent global rule to global-evolved.md,
+// returning added=false when an identical rule line already exists.
+func AddGlobalRuleDedup(rule string) (bool, error) {
+	return appendRuleToFile(GlobalEvolvedRulesPath(), "# Global Evolved Rules (/evolve)\n\n", rule)
+}
+
+func appendRuleToFile(path, header, rule string) (bool, error) {
 	rule = strings.TrimSpace(rule)
 	if rule == "" {
-		return errors.New("empty rule")
+		return false, errors.New("empty rule")
 	}
-	p := RepoRulesPath(r)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return fmt.Errorf("create rules directory: %w", err)
+	line := rule
+	if !strings.HasPrefix(line, "- ") {
+		line = "- " + line
 	}
-	existing, _ := os.ReadFile(p)
+	existing, _ := os.ReadFile(path)
+	if hasExactRuleLine(string(existing), line) {
+		return false, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return false, fmt.Errorf("create rules directory: %w", err)
+	}
 	var b strings.Builder
 	if trimmed := strings.TrimSpace(string(existing)); trimmed != "" {
 		b.WriteString(trimmed)
 		b.WriteByte('\n')
 	} else {
-		fmt.Fprintf(&b, "# Rules for %s (%s)\n\n", r.Name, r.Cwd)
+		b.WriteString(header)
 	}
-	if !strings.HasPrefix(rule, "- ") {
-		b.WriteString("- ")
-	}
-	b.WriteString(rule)
+	b.WriteString(line)
 	b.WriteByte('\n')
-	return writeFileAtomic(p, []byte(b.String()))
+	if err := writeFileAtomic(path, []byte(b.String())); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func hasExactRuleLine(content, targetLine string) bool {
+	want := strings.TrimSpace(targetLine)
+	wantBare := strings.TrimSpace(strings.TrimPrefix(want, "- "))
+	for ln := range strings.SplitSeq(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
+		trim := strings.TrimSpace(ln)
+		if trim == "" {
+			continue
+		}
+		if trim == want || strings.TrimSpace(strings.TrimPrefix(trim, "- ")) == wantBare {
+			return true
+		}
+	}
+	return false
 }
 
 // ClearRepoRules removes persistent rules for the repository.

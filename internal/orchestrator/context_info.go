@@ -91,6 +91,11 @@ type ContextStats struct {
 	EconomyMode      bool
 	MemoryBackend    string
 	MemoryBytes      int
+	SkillsEnabled    bool
+	SkillsCount      int
+	InstinctsEnabled bool
+	InstinctsCount   int
+	InstinctsBytes   int
 	SavedTokens      int
 	AutoCompactPct   int
 	EstimatedTokens  int
@@ -119,22 +124,25 @@ func (e *Engine) ContextStats() ContextStats {
 	snap := e.Snapshot()
 
 	st := ContextStats{
-		Provider:        snap.Provider,
-		ActiveModel:     snap.Model,
-		ActiveRole:      snap.ActiveRole,
-		HeavyModel:      cfg.HeavyModel,
-		FastModel:       cfg.FastModel,
-		Caveman:         cfg.Caveman,
-		Effort:          cfg.Effort,
-		TokenCompress:   cfg.TokenCompress,
-		EconomyMode:     cfg.EconomyMode,
-		MemoryBackend:   cfg.Memory.Backend,
-		SavedTokens:     snap.SavedTokens,
-		AutoCompactPct:  cfg.AutoCompactPct,
-		ContextWindow:   cfg.ContextWindow,
-		ConventionFiles: RepoConventionFiles(repo),
-		GlobalRuleFiles: GlobalRuleFiles(),
-		PinnedFiles:     e.PinnedFiles(),
+		Provider:         snap.Provider,
+		ActiveModel:      snap.Model,
+		ActiveRole:       snap.ActiveRole,
+		HeavyModel:       cfg.HeavyModel,
+		FastModel:        cfg.FastModel,
+		Caveman:          cfg.Caveman,
+		Effort:           cfg.Effort,
+		TokenCompress:    cfg.TokenCompress,
+		EconomyMode:      cfg.EconomyMode,
+		MemoryBackend:    cfg.Memory.Backend,
+		SkillsEnabled:    cfg.Skills.IsEnabled(),
+		SkillsCount:      len(e.Skills()),
+		InstinctsEnabled: cfg.Instincts.Enabled,
+		SavedTokens:      snap.SavedTokens,
+		AutoCompactPct:   cfg.AutoCompactPct,
+		ContextWindow:    cfg.ContextWindow,
+		ConventionFiles:  RepoConventionFiles(repo),
+		GlobalRuleFiles:  GlobalRuleFiles(),
+		PinnedFiles:      e.PinnedFiles(),
 	}
 	if st.ContextWindow <= 0 {
 		st.ContextWindow = 200000
@@ -158,6 +166,19 @@ func (e *Engine) ContextStats() ContextStats {
 		if mem, err := LoadRepoMemorySection(repo, cfg.Memory.EffectiveMaxBytes()); err == nil && mem != "" {
 			st.MemoryBytes = len(mem)
 			artifactBytes += st.MemoryBytes
+		}
+	}
+	if proj, glob, err := e.ListInstincts(); err == nil {
+		st.InstinctsCount = len(proj) + len(glob)
+	}
+	if cfg.Instincts.Enabled {
+		task := ""
+		if s != nil {
+			task = s.Task
+		}
+		if inst := e.instinctsSection(task); inst != "" {
+			st.InstinctsBytes = len(inst)
+			artifactBytes += st.InstinctsBytes
 		}
 	}
 	e.mu.Lock()

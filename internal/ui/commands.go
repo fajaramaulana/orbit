@@ -167,6 +167,12 @@ func (m *Model) runCommand(text string) tea.Cmd {
 		return m.cmdTelegram(rest)
 	case "/remember", "/rule":
 		return m.cmdRemember(rest)
+	case "/skills":
+		return m.cmdSkills(rest)
+	case "/instincts":
+		return m.cmdInstincts(rest)
+	case "/evolve":
+		return m.cmdEvolve(rest)
 	case "/subagent", "/sa":
 		return m.cmdSubagent(rest)
 	case "/parallel", "/par":
@@ -606,6 +612,206 @@ func (m *Model) cmdRemember(arg string) tea.Cmd {
 	}
 }
 
+func (m *Model) cmdSkills(arg string) tea.Cmd {
+	fields := strings.Fields(strings.TrimSpace(arg))
+	sub := ""
+	if len(fields) > 0 {
+		sub = strings.ToLower(fields[0])
+	}
+	switch sub {
+	case "", "list":
+		cfg := m.eng.Config()
+		skills := m.eng.Skills()
+		state := "enabled"
+		if !cfg.Skills.IsEnabled() {
+			state = "disabled"
+		}
+		if len(skills) == 0 {
+			m.addInfo(orchestrator.LInfo, fmt.Sprintf("🧩 Skills: `%s` (0 loaded · drop ECC `<name>/SKILL.md` packs in `%s`)", state, tildify(orchestrator.SkillsDir())))
+			return nil
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "### On-Demand Skills (`%s` · %d loaded)\n\nPath: `%s`\n\n| Name | Origin | Roles | Description |\n|---|---|---|---|\n",
+			state, len(skills), tildify(orchestrator.SkillsDir()))
+		for _, sk := range skills {
+			origin := sk.Origin
+			if origin == "" {
+				origin = "-"
+			}
+			roles := "all"
+			if len(sk.Roles) > 0 {
+				roles = strings.Join(sk.Roles, ", ")
+			}
+			fmt.Fprintf(&b, "| `%s` | %s | %s | %s |\n", sk.Name, origin, roles, sk.Description)
+		}
+		m.add(&block{kind: bkMarkdown, text: b.String(), final: true})
+		m.refreshStream(true)
+		return m.switchTab(tabStream)
+	case "show":
+		if len(fields) < 2 {
+			m.addInfo(orchestrator.LWarn, "usage: /skills show <name>")
+			return nil
+		}
+		target := strings.ToLower(strings.TrimSpace(fields[1]))
+		for _, sk := range m.eng.Skills() {
+			if strings.EqualFold(sk.Name, target) {
+				md := fmt.Sprintf("### Skill: `%s`\n\n- **File:** `%s`\n- **Description:** %s\n- **Tags:** %s\n- **Triggers:** %s\n- **Roles:** %s\n\n%s",
+					sk.Name, tildify(sk.FilePath), sk.Description,
+					strings.Join(sk.Tags, ", "), strings.Join(sk.Triggers, ", "), strings.Join(sk.Roles, ", "),
+					sk.Body)
+				m.add(&block{kind: bkMarkdown, text: md, final: true})
+				m.refreshStream(true)
+				return m.switchTab(tabStream)
+			}
+		}
+		m.addInfo(orchestrator.LWarn, "Skill not found: "+target)
+		return nil
+	case "on", "off":
+		enabled := sub == "on"
+		if err := m.eng.SetSkillsEnabled(enabled); err != nil {
+			m.addInfo(orchestrator.LError, "✗ "+err.Error())
+			return nil
+		}
+		m.snap = m.eng.Snapshot()
+		label := "disabled"
+		if enabled {
+			label = "enabled"
+		}
+		m.addInfo(orchestrator.LSuccess, "🧩 On-demand skills: "+label+" (saved to config.toml)")
+		return nil
+	case "reload":
+		n, err := m.eng.ReloadSkills()
+		if err != nil {
+			m.addInfo(orchestrator.LError, "✗ "+err.Error())
+			return nil
+		}
+		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("🧩 Reloaded %d skill(s) from %s", n, tildify(orchestrator.SkillsDir())))
+		return nil
+	default:
+		m.addInfo(orchestrator.LWarn, "usage: /skills [list|show <name>|on|off|reload]")
+		return nil
+	}
+}
+
+func (m *Model) cmdInstincts(arg string) tea.Cmd {
+	trimmed := strings.TrimSpace(arg)
+	fields := strings.Fields(trimmed)
+	sub := ""
+	if len(fields) > 0 {
+		sub = strings.ToLower(fields[0])
+	}
+	switch sub {
+	case "", "list":
+		cfg := m.eng.Config()
+		proj, glob, err := m.eng.ListInstincts()
+		if err != nil {
+			m.addInfo(orchestrator.LError, "✗ "+err.Error())
+			return nil
+		}
+		state := "off"
+		if cfg.Instincts.Enabled {
+			state = "on"
+		}
+		all := append(append([]orchestrator.Instinct(nil), proj...), glob...)
+		if len(all) == 0 {
+			m.addInfo(orchestrator.LInfo, fmt.Sprintf("🧬 Instincts: `%s` (0 stored · add with `/instincts add <when> => <do>`)", state))
+			return nil
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "### Learned Instincts (`%s` · %d project, %d global)\n\n| Scope | Conf | Hits | When | Do | Promoted |\n|---|---|---|---|---|---|\n",
+			state, len(proj), len(glob))
+		for _, it := range all {
+			prom := it.PromotedTo
+			if prom == "" {
+				prom = "-"
+			}
+			fmt.Fprintf(&b, "| `%s` | %.2f | %d | %s | %s | %s |\n", it.Scope, it.Confidence, it.Hits, it.Trigger, it.Action, prom)
+		}
+		m.add(&block{kind: bkMarkdown, text: b.String(), final: true})
+		m.refreshStream(true)
+		return m.switchTab(tabStream)
+	case "on", "off":
+		enabled := sub == "on"
+		if err := m.eng.SetInstinctsEnabled(enabled); err != nil {
+			m.addInfo(orchestrator.LError, "✗ "+err.Error())
+			return nil
+		}
+		m.snap = m.eng.Snapshot()
+		label := "off"
+		if enabled {
+			label = "on"
+		}
+		m.addInfo(orchestrator.LSuccess, "🧬 Instincts: "+label+" (saved to config.toml)")
+		return nil
+	case "add":
+		body := strings.TrimSpace(trimmed[len(fields[0]):])
+		when, do, ok := strings.Cut(body, "=>")
+		if !ok || strings.TrimSpace(when) == "" || strings.TrimSpace(do) == "" {
+			m.addInfo(orchestrator.LWarn, "usage: /instincts add <when> => <do>")
+			return nil
+		}
+		inst, err := m.eng.AddManualInstinct(orchestrator.InstinctScopeProject, when, do, 0.7)
+		if err != nil {
+			m.addInfo(orchestrator.LError, "✗ "+err.Error())
+			return nil
+		}
+		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("🧬 Saved instinct `%s` (conf %.2f, hits %d)", inst.ID, inst.Confidence, inst.Hits))
+		return nil
+	case "clear":
+		scope := "all"
+		if len(fields) >= 2 {
+			scope = fields[1]
+		}
+		if err := m.eng.ClearInstincts(scope); err != nil {
+			m.addInfo(orchestrator.LWarn, "✗ "+err.Error())
+			return nil
+		}
+		m.addInfo(orchestrator.LSuccess, "🧬 Cleared instincts ("+scope+").")
+		return nil
+	default:
+		m.addInfo(orchestrator.LWarn, "usage: /instincts [list|on|off|add <when> => <do>|clear [project|global]]")
+		return nil
+	}
+}
+
+func (m *Model) cmdEvolve(arg string) tea.Cmd {
+	fields := strings.Fields(strings.TrimSpace(arg))
+	sub := "rules"
+	if len(fields) > 0 {
+		sub = strings.ToLower(fields[0])
+	}
+	switch sub {
+	case "rules":
+		n, err := m.eng.EvolveToRules()
+		if err != nil {
+			m.addInfo(orchestrator.LError, "✗ "+err.Error())
+			return nil
+		}
+		if n == 0 {
+			m.addInfo(orchestrator.LInfo, fmt.Sprintf("🧬 No unpromoted instincts met evolve confidence (≥ %.2f).", m.eng.Config().Instincts.EffectiveEvolveConfidence()))
+			return nil
+		}
+		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("🧬 Promoted %d instinct(s) to persistent rules (%s / %s).",
+			n, tildify(orchestrator.RepoRulesPath(m.repo)), tildify(orchestrator.GlobalEvolvedRulesPath())))
+		return nil
+	case "skill":
+		if len(fields) < 2 {
+			m.addInfo(orchestrator.LWarn, "usage: /evolve skill <name>")
+			return nil
+		}
+		p, n, err := m.eng.EvolveToSkill(fields[1])
+		if err != nil {
+			m.addInfo(orchestrator.LError, "✗ "+err.Error())
+			return nil
+		}
+		m.addInfo(orchestrator.LSuccess, fmt.Sprintf("🧩 Promoted %d instinct(s) into skill `%s` (%s)", n, fields[1], tildify(p)))
+		return nil
+	default:
+		m.addInfo(orchestrator.LWarn, "usage: /evolve [rules|skill <name>]")
+		return nil
+	}
+}
+
 func (m *Model) tryRunCustomCommand(cmd, rest string) bool {
 	name := strings.TrimPrefix(cmd, "/")
 	for _, cc := range m.eng.CustomCommands() {
@@ -864,6 +1070,14 @@ func (m *Model) showContext() {
 	if st.ActiveRole != "" {
 		roleInfo += " (" + st.ActiveRole + ")"
 	}
+	skillsState := "disabled"
+	if st.SkillsEnabled {
+		skillsState = "enabled"
+	}
+	instState := "off"
+	if st.InstinctsEnabled {
+		instState = "on"
+	}
 	md := fmt.Sprintf(
 		"### Context Breakdown\n\n"+
 			"`[%s]` **%d%%** · **%s / %s tok** (auto-compact: %d%%)\n\n"+
@@ -878,6 +1092,8 @@ func (m *Model) showContext() {
 			"| `/remember` rules | %d bytes |\n"+
 			"| Pinned files (`/pin`) | %s (%d bytes) |\n"+
 			"| Local memory (`/memory`) | `%s` (%d bytes) |\n"+
+			"| Skills (`/skills`) | `%s` (%d loaded) |\n"+
+			"| Instincts (`/instincts`) | `%s` (%d stored · %d bytes) |\n"+
 			"| `GOAL.md` / `SPEC.md` / `PLAN.md` | %d / %d / %d bytes |\n"+
 			"| `COMPACT.md` / Feedback / `!bash` | %d / %d / %d bytes |\n\n"+
 			"> Use `/pin <file>` to lock important files into context, or `/compact [focus]` to summarize manually.",
@@ -890,6 +1106,8 @@ func (m *Model) showContext() {
 		st.RulesBytes,
 		pins, st.PinnedBytes,
 		st.MemoryBackend, st.MemoryBytes,
+		skillsState, st.SkillsCount,
+		instState, st.InstinctsCount, st.InstinctsBytes,
 		st.GoalBytes, st.SpecBytes, st.PlanBytes,
 		st.CompactBytes, st.FeedbackBytes, st.BashBytes)
 	m.add(&block{kind: bkMarkdown, text: md, final: true})
@@ -958,6 +1176,8 @@ func (m *Model) showConfig() {
 - **MAX_ITER:** %d · **Delay:** %ds · **Reset every:** %d%s
 - **Economy mode:** %v · **Auto-compact:** %d%% · **Token budget:** %s
 - **Local memory:** `+"`%s`"+` (cap: %d bytes)
+- **On-demand skills:** %v (max: %d skills / %d bytes · `+"`%s`"+`)
+- **Instincts:** %v (min_conf: %.2f · evolve_conf: %.2f · `+"`%s`"+`)
 - **Notifications (OSC 9 / BEL / notify-send):** %v
 - **Context window:** %s tok
 - **Per-repo overrides:** %d repo(s)
@@ -973,6 +1193,8 @@ func (m *Model) showConfig() {
 		capLine,
 		cfg.EconomyMode, cfg.AutoCompactPct, budgetLabel,
 		cfg.Memory.Backend, cfg.Memory.EffectiveMaxBytes(),
+		cfg.Skills.IsEnabled(), cfg.Skills.EffectiveMaxSkills(), cfg.Skills.EffectiveMaxBytes(), tildify(orchestrator.SkillsDir()),
+		cfg.Instincts.Enabled, cfg.Instincts.EffectiveMinConfidence(), cfg.Instincts.EffectiveEvolveConfidence(), tildify(orchestrator.InstinctsDir()),
 		cfg.Notifications,
 		humanInt(cfg.ContextWindow),
 		len(cfg.Repos))
