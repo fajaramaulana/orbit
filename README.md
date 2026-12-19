@@ -8,7 +8,41 @@
 [![License: MIT](https://img.shields.io/github/license/fajaramaulana/orbit)](LICENSE)
 ![Clean-ToS](https://img.shields.io/badge/Clean--ToS-Official%20Agent%20CLIs-2ea44f)
 
-[Why orbit?](#why-orbit) · [How It Works](#how-it-works) · [Quick Start](#60-second-quick-start) · [Core Features](#core-features) · [Workflow Recipes](#workflow-recipes) · [Reference](#reference)
+## Table of Contents
+
+- **Overview**
+  - [Why orbit?](#why-orbit)
+  - [How It Works](#how-it-works) (5-Phase Loop & Terminal UI Preview)
+  - [Core Features](#core-features)
+- **How to Install**
+  - [Prerequisites](#prerequisites)
+  - [Linux (One-Line Installer & `.deb` / `.rpm` / `.apk`)](#linux-one-line-installer--deb--rpm--apk)
+  - [macOS (Apple Silicon & Intel)](#macos-apple-silicon--intel)
+  - [Windows (WSL2 & Native PowerShell)](#windows-wsl2--native-powershell)
+  - [Go Install & Build From Source](#go-install--build-from-source-go-124)
+  - [Verify, First Launch & Self-Update](#verify-first-launch--self-update)
+- **How to Use `orbit`**
+  - [1. Choosing an Execution Mode (`LOOP`, `DIRECT`, `ASK`, `/quick`)](#1-choosing-an-execution-mode-loop-direct-ask-quick)
+  - [2. Running the 5-Phase Autonomous Loop & Selective Revert](#2-running-the-5-phase-autonomous-loop--selective-revert)
+  - [3. Context, Subagents, Skills & Instincts](#3-context-subagents-skills--instincts)
+  - [4. Git Workflows (`orbit review` & `orbit commit`)](#4-git-workflows-orbit-review--orbit-commit)
+  - [5. Headless CI / Automation (`orbit run`)](#5-headless-ci--automation-orbit-run)
+- **Workflows & Optimization**
+  - [Safety Guardrails & Lifecycle Hooks](#safety-guardrails--lifecycle-hooks)
+  - [Monorepo & Token Optimization](#monorepo--token-optimization)
+- **Integrations & Troubleshooting**
+  - [Telegram Bridge (Remote Control & Approvals)](#telegram-bridge-remote-control--approvals)
+  - [Multi-Provider Setup (`agy`, `claude`, `codex`, `gemini`)](#multi-provider-setup-agy-claude-codex-gemini)
+  - [MCP (Model Context Protocol) Guide](#mcp-model-context-protocol-guide)
+  - [Troubleshooting (Provider CLI & MCP)](#troubleshooting-provider-cli--mcp)
+- **Reference**
+  - [CLI Subcommands & Flags](#cli-subcommands--flags) (`orbit`, `run`, `review`, `commit`, `doctor`, `stats`, `sessions`, `update`)
+  - [Configuration (`config.toml` & Environment Variables)](#configuration-configtoml--environment-variables)
+  - [Slash Commands & Custom Commands](#slash-commands--custom-commands)
+  - [Keyboard Shortcuts](#keyboard-shortcuts)
+  - [Storage Paths & Auto-Loaded Rules](#storage-paths--auto-loaded-rules)
+- **Project**
+  - [Development & Contributing](#development--contributing) · [License](#license)
 
 ---
 
@@ -80,96 +114,122 @@ flowchart LR
 
 ---
 
-## 60-Second Quick Start
+## How to Install
 
 ### Prerequisites
 
-- **At least one supported official agent CLI** installed and signed in: **Antigravity (`agy`)**, **Claude Code (`claude`)**, **OpenAI Codex (`codex`)**, or **Gemini CLI (`gemini`)**. When `provider` is unset, `orbit` auto-detects the first available binary in `$PATH` (`agy → claude → codex → gemini`), or you can select one explicitly with `--provider`, `ORBIT_PROVIDER`, or `/provider`.
-- **Modern Terminal (Recommended for Copy/Paste)** — use a terminal with OSC 52 & bracketed-paste support (e.g., **Ghostty**, **Kitty**, **WezTerm**, **Alacritty**, **iTerm2**, **Windows Terminal**, **foot**, or **VS Code** integrated terminal) so mouse drag-select, `/copy`, `Alt+C`, and `Ctrl+V` work seamlessly (especially over SSH). On Linux, install `wl-clipboard` (Wayland) or `xclip`/`xsel` (X11) for local clipboard & image paste; in `tmux`, enable `set -g set-clipboard on` (and `allow-passthrough on` for tmux 3.3+). If your terminal ignores OSC 52 (e.g., macOS Terminal.app), press `Alt+M` or hold `Shift+drag` for native selection.
-- **Git** (recommended for `/diff`, `/rewind`, `/revert`, Post-Turn Git Guard, monorepo change detection, and `/worktree`; outside a git repository, `orbit` runs gracefully with git-dependent features skipped)
-- *(No Go toolchain required for prebuilt binaries, `install.sh`, or `.deb`/`.rpm` packages — Go 1.24+ is only needed if building from source.)*
+1. **At least one supported official agent CLI** installed and signed in:
+   - **Antigravity (`agy`)**, **Claude Code (`claude`)**, **OpenAI Codex (`codex`)**, or **Gemini CLI (`gemini`)**.
+   - When `provider` is unset in `config.toml`, `orbit` auto-detects the first available binary in `$PATH` (`agy → claude → codex → gemini`). You can also choose explicitly via `--provider`, `ORBIT_PROVIDER`, or `/provider`.
+   - See [Multi-Provider Setup](#multi-provider-setup-agy-claude-codex-gemini) for provider-specific login and config details.
+2. **Modern Terminal (Recommended for Copy/Paste & Image Paste):**
+   - Use a terminal with OSC 52 & bracketed-paste support (**Ghostty**, **Kitty**, **WezTerm**, **Alacritty**, **iTerm2**, **Windows Terminal**, **foot**, or **VS Code** integrated terminal) so mouse drag-select, `/copy`, `Alt+C`, and `Ctrl+V` work seamlessly (including over SSH).
+   - **Linux clipboard tools:** install `wl-clipboard` (Wayland) or `xclip`/`xsel` (X11) for local clipboard & image paste.
+   - **`tmux` users:** enable `set -g set-clipboard on` (and `set -g allow-passthrough on` for tmux 3.3+).
+   - **Fallback:** if your terminal ignores OSC 52 (e.g., macOS Terminal.app), press `Alt+M` or hold `Shift+drag` for native selection.
+3. **Git** (recommended for `/diff`, `/rewind`, `/revert`, Post-Turn Git Guard, monorepo change detection, `orbit review`, `orbit commit`, and `/worktree`; outside a git repository, `orbit` runs gracefully with git-dependent features skipped).
+4. *(Optional)* **Go 1.24+** — only needed if building from source or installing via `go install`. Prebuilt binaries and packages do **not** require Go.
 
-### Install
+### Linux (One-Line Installer & `.deb` / `.rpm` / `.apk`)
 
-#### Ubuntu / Linux (No Go Required)
-
-**One-line installer** (downloads the latest prebuilt binary from GitHub Releases, verifies SHA-256 `checksums.txt`, and installs to `~/.local/bin/orbit`; override with `ORBIT_INSTALL_DIR=/usr/local/bin` or `ORBIT_VERSION=v0.9.2`):
+**Option A — One-line installer (Recommended):**
+Downloads the latest prebuilt binary from GitHub Releases, verifies SHA-256 `checksums.txt`, and installs to `~/.local/bin/orbit` (or `/usr/local/bin` when run as `root`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/fajaramaulana/orbit/main/install.sh | sh
 ```
 
-If `~/.local/bin` is not in your `PATH`:
+Optional installer overrides:
+- `ORBIT_INSTALL_DIR=/usr/local/bin` — install to a custom directory.
+- `ORBIT_VERSION=v0.10.0` — pin a specific release tag instead of `latest`.
+
+If `~/.local/bin` is not in your `PATH`, add it to your shell profile:
 
 ```bash
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
-source ~/.bashrc
+# Bash
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc
+
+# Zsh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
 ```
 
-**Or install via native package (`.deb` / `.rpm` / `.apk`)** from [GitHub Releases](https://github.com/fajaramaulana/orbit/releases) (replace `0.9.2` with the latest version and `amd64` with `arm64` on ARM64):
+**Option B — Native package (`.deb` / `.rpm` / `.apk`) or tarball:**
+Download from [GitHub Releases](https://github.com/fajaramaulana/orbit/releases) (replace `0.10.0` with the latest version and `amd64` with `arm64` on ARM64):
 
 ```bash
 # Ubuntu / Debian / Pop!_OS
-curl -fsSLO https://github.com/fajaramaulana/orbit/releases/download/v0.9.2/orbit_0.9.2_linux_amd64.deb
-sudo apt install ./orbit_0.9.2_linux_amd64.deb
+curl -fsSLO https://github.com/fajaramaulana/orbit/releases/download/v0.10.0/orbit_0.10.0_linux_amd64.deb
+sudo apt install ./orbit_0.10.0_linux_amd64.deb
 
 # Fedora / RHEL
-curl -fsSLO https://github.com/fajaramaulana/orbit/releases/download/v0.9.2/orbit_0.9.2_linux_amd64.rpm
-sudo dnf install ./orbit_0.9.2_linux_amd64.rpm
+curl -fsSLO https://github.com/fajaramaulana/orbit/releases/download/v0.10.0/orbit_0.10.0_linux_amd64.rpm
+sudo dnf install ./orbit_0.10.0_linux_amd64.rpm
+
+# Alpine
+curl -fsSLO https://github.com/fajaramaulana/orbit/releases/download/v0.10.0/orbit_0.10.0_linux_amd64.apk
+sudo apk add --allow-untrusted ./orbit_0.10.0_linux_amd64.apk
 ```
 
-#### macOS / Apple (Apple Silicon & Intel, No Go Required)
+### macOS (Apple Silicon & Intel)
 
-**One-line installer** (auto-detects `darwin` `arm64` / `amd64`, verifies SHA-256 `checksums.txt`, and installs to `~/.local/bin/orbit`):
+**Option A — One-line installer (Recommended):**
+Auto-detects `darwin` `arm64` (Apple Silicon) or `amd64` (Intel), verifies SHA-256 `checksums.txt`, and installs to `~/.local/bin/orbit`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/fajaramaulana/orbit/main/install.sh | sh
 ```
 
-If `~/.local/bin` is not in your `PATH`, add it to `~/.zshrc`:
+Add `~/.local/bin` to your `PATH` if needed:
 
 ```bash
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
-source ~/.zshrc
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
 ```
 
-*(Alternatively, download `orbit_<version>_darwin_arm64.tar.gz` for Apple Silicon or `orbit_<version>_darwin_amd64.tar.gz` for Intel from [GitHub Releases](https://github.com/fajaramaulana/orbit/releases), extract it, and move `orbit` into `/usr/local/bin` or `~/.local/bin`.)*
+**Option B — Manual tarball:**
+Download `orbit_<version>_darwin_arm64.tar.gz` (Apple Silicon) or `orbit_<version>_darwin_amd64.tar.gz` (Intel) from [GitHub Releases](https://github.com/fajaramaulana/orbit/releases), extract it, and move `orbit` into `/usr/local/bin` or `~/.local/bin`.
 
-#### Windows
+### Windows (WSL2 & Native PowerShell)
 
-Prebuilt release binaries target Linux and macOS. On Windows, choose one of the following:
+Prebuilt release binaries target Linux and macOS. On Windows, choose one of:
 
-- **WSL2 (Recommended):** Install [WSL2](https://learn.microsoft.com/windows/wsl/install) with Ubuntu, ensure at least one supported CLI (`agy`, `claude`, `codex`, or `gemini`) is available inside WSL2, and run the **Ubuntu / Linux** one-line installer above.
+- **WSL2 (Recommended):** Install [WSL2](https://learn.microsoft.com/windows/wsl/install) with Ubuntu, install at least one supported CLI (`agy`, `claude`, `codex`, or `gemini`) inside WSL2, and run the **Linux** one-line installer above.
 - **Native PowerShell (Go 1.24+ Required):** Install [Go 1.24+](https://go.dev/dl/) and run in **Windows Terminal** (PowerShell):
 
   ```powershell
   go install github.com/fajaramaulana/orbit/cmd/orbit@latest
   ```
 
-  Ensure `%USERPROFILE%\go\bin` (from `go env GOPATH`) is in your `PATH` and your chosen agent CLI (`agy`, `claude`, `codex`, or `gemini`) is accessible from PowerShell.
+  Ensure `%USERPROFILE%\go\bin` (from `go env GOPATH`) is in your `PATH` and your chosen agent CLI is accessible from PowerShell.
 
-#### Go Install & Build From Source (Go 1.24+)
+### Go Install & Build From Source (Go 1.24+)
 
 ```bash
-# Install directly with Go
+# Install latest release directly with Go
 go install github.com/fajaramaulana/orbit/cmd/orbit@latest
 ```
 
 ```bash
-# Or build from source (Linux / macOS)
+# Or clone and build from source (Linux / macOS)
 git clone https://github.com/fajaramaulana/orbit.git
 cd orbit
 make install
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-### Verify & Launch
+### Verify, First Launch & Self-Update
 
 ```bash
-orbit --version
-orbit doctor
-cd /path/to/your/repo
-orbit
+orbit --version          # Check installed binary version
+orbit doctor             # Run 10-point environment & provider CLI diagnostics
+cd /path/to/your/repo    # Move into any project directory
+orbit                    # Launch the interactive TUI
+```
+
+Keep `orbit` up to date anytime using the built-in self-updater:
+
+```bash
+orbit update --check     # Check if a newer GitHub release is available
+orbit update             # Download, verify checksum, and replace binary in place
 ```
 
 ---
@@ -189,13 +249,25 @@ orbit
 | **Monorepo Verifier (0 AI Quota)** | Auto-detects Go, Rust, Laravel, PHP, Node (`npm`/`pnpm`/`yarn`/`bun`), Python, and `Makefile`. In multi-module repos (`go.mod`, `package.json`, `composer.json`, `pyproject.toml`), verifies only modules touched in `git diff`. |
 | **Live Subagents & Fan-Out** | Spawn dedicated `research`, `review`, or `coder` subagents (`/subagent`) or concurrent read-only workers (`/parallel t1 ;; t2`) with a live status strip above the editor (`/agents`). |
 | **Token Optimization & Telemetry** | RTK-style CLI output compressor (`/compress` / `/rtk`), Caveman output mode (`/caveman`), reasoning effort (`/effort`), per-role/model telemetry (`/stats`, `orbit stats`), and cross-repo browser (`orbit sessions`). |
-| **Context & Extensions** | Smart mentions (`@file`, `@diff`, `@staged`, `@verify`), `/pin`, `/remember` per-repo rules, inline shell (`!cmd` attaches to context, `!!cmd` stays local), `/mcp`, `/worktree`, and `herdr`/`tmux` status JSON. |
+| **Context, Skills & Instincts** | Smart mentions (`@file`, `@diff`, `@staged`, `@verify`), `/pin`, `/remember` per-repo rules, on-demand ECC `/skills` (`SKILL.md`), opt-in `/instincts` + `/evolve`, inline shell (`!cmd` / `!!cmd`), `/mcp`, `/worktree`, and `herdr`/`tmux` status JSON. |
+| **Git Review & Selective Commit** | Run `orbit review` (staged, branch, GitHub PR, GitLab MR) and `orbit commit` (AI commit message, `--agent-only` session snapshot filter, `protected_paths` exclusion) directly from the terminal. |
 
 ---
 
-## Workflow Recipes
+## How to Use `orbit`
 
-### 1. Interactive Autonomous Loop & Selective Revert
+### 1. Choosing an Execution Mode (`LOOP`, `DIRECT`, `ASK`, `/quick`)
+
+Inside the TUI, press `Shift+Tab` (or run `/mode`) to switch between modes depending on your task:
+
+| Mode | Best For | Behaviour |
+|---|---|---|
+| **`LOOP`** *(default)* | Multi-file features, bug fixes, refactors | Runs full 5-phase `DISCOVERY → PLAN → CODE → VERIFY → REVIEW` cycle with approval gate and local verification. |
+| **`DIRECT`** | Small, well-defined edits | Edits directly in the current session without `DISCOVERY` or `PLAN` gates. |
+| **`ASK`** | Codebase Q&A, architecture review, debugging | Strictly read-only — answers questions without modifying files. |
+| **`/quick <prompt>`** | One-off fast edit or question mid-session | Runs a single fast-model turn outside the 5-phase loop. |
+
+### 2. Running the 5-Phase Autonomous Loop & Selective Revert
 
 Start a scoped goal in the TUI, inspect the plan and diff, and undo a single unwanted file without losing the rest of the iteration:
 
@@ -210,11 +282,40 @@ Inside `orbit`:
 /guided-goal Add JWT refresh token rotation with unit tests
 ```
 
-1. Answer the discovery questions (or press `Alt+1`..`Alt+5` on quick-reply options, then `/done` when ready).
-2. Press `Tab` to review `GOAL.md`, `SPEC.md`, and `PLAN.md` in the **Plan** tab (`Ctrl+G` opens `PLAN.md` in `$EDITOR`), then press `y` to approve or `r` to revise.
-3. Switch to the **Diff** tab (`Tab`) to inspect changes. Use `↑`/`↓` (`j`/`k`) and press `r` or `x` to revert one file, run `/revert path/to/file`, or roll back the entire iteration with `/rewind`.
+1. **Discovery:** Answer the clarifying questions (or press `Alt+1`..`Alt+5` on quick-reply options, then type `/done` when ready to plan).
+2. **Plan & Approval Gate:** Press `Tab` to review `GOAL.md`, `SPEC.md`, and `PLAN.md` in the **Plan** tab (`Ctrl+G` opens `PLAN.md` in `$EDITOR`). Press `y` to approve, `r` to revise with feedback, or `c` to cancel.
+3. **Code, Verify & Review:** `orbit` runs `CODE`, checks `protected_paths` via the Post-Turn Git Guard, runs local zero-AI-quota verification (`VERIFY`), and passes the diff to an independent `REVIEW` gate.
+4. **Inspect & Selective Revert:** Switch to the **Diff** tab (`Tab`) to inspect changes. Use `↑`/`↓` (`j`/`k`) and press `r` or `x` to revert a single file, run `/revert path/to/file`, or roll back the entire iteration with `/rewind`.
 
-### 2. Headless CI / Automation Pipeline
+> **Tip:** While the agent is working, type a correction and press `Alt+S` (`/steer`) to interrupt immediately and redirect the current turn.
+
+### 3. Context, Subagents, Skills & Instincts
+
+- **Attach context inline:** Use `@file` (fuzzy file picker), `@diff`, `@staged`, or `@verify` in your prompt. Lock critical files across all turns with `/pin <file>`.
+- **Run shell commands:** Prefix with `!cmd` to run a command and attach its output to the next AI prompt, or `!!cmd` to run locally without sending output to the AI.
+- **Spawn subagents:** Use `/subagent research <task>` (or `review` / `coder`) for isolated work, `/parallel <task1> ;; <task2>` to fan out concurrent read-only workers, and `/agents` to inspect live progress.
+- **On-demand Skills (`/skills`):** Drop ECC `SKILL.md` packs into `~/.config/orbit/skills/<name>/SKILL.md` (or `<name>.md`). `orbit` automatically matches and injects relevant skills per task/role. Manage with `/skills list`, `/skills show <name>`, `/skills on|off`, and `/skills reload`.
+- **Continuous-Learning Instincts (`/instincts` & `/evolve`):** Enable opt-in session learning with `/instincts on` (or add manually via `/instincts add <when> => <do>`). High-confidence patterns can be promoted into permanent rules (`/evolve rules`) or a reusable skill pack (`/evolve skill <name>`).
+- **Persistent Repo Rules (`/remember`):** Save repo-specific corrections with `/remember <rule>` (stored in `~/.config/orbit/rules/<repo-hash>.md` with zero repo clutter).
+
+### 4. Git Workflows (`orbit review` & `orbit commit`)
+
+Run git-aware AI code review and selective commits directly from your shell:
+
+```bash
+# Review staged changes, a branch diff, a GitHub PR, or a GitLab MR
+orbit review --staged
+orbit review --branch main
+orbit review --pr 42
+orbit review --mr 18 --json
+
+# Commit with AI-generated message (auto-excludes protected_paths)
+orbit commit --all
+orbit commit --agent-only --yes       # Commit only files touched by the latest orbit session
+orbit commit -m "fix(auth): validate token expiry" internal/auth/jwt.go
+```
+
+### 5. Headless CI / Automation (`orbit run`)
 
 Pipe git diffs or logs over non-TTY stdin (up to `512 KiB`) and parse a single machine-readable JSON object from `stdout` (all streaming progress goes to `stderr`):
 
@@ -254,7 +355,11 @@ Deterministic exit codes:
 | `2` | `ExitUnverified` | `max_iter` reached, verification failed, or not approved |
 | `3` | `ExitRateLimited` | Rate-limited or paused (e.g. watchdog pause) |
 
-### 3. Safety Guardrails & Lifecycle Hooks
+---
+
+## Workflows & Optimization
+
+### Safety Guardrails & Lifecycle Hooks
 
 Keep sensitive paths untouchable and wire project-specific shell hooks in `~/.config/orbit/config.toml` — without adding any files to the repo:
 
@@ -284,7 +389,7 @@ pre_verify = "go generate ./..."
 - `protected_paths` and `blocked_commands` merge global + per-repo lists; per-repo `[repos."...".hooks]` overrides matching global hook events.
 - Any non-zero exit from `pre_verify` fails the verification gate and feeds the hook output back to the coder.
 
-### 4. Monorepo & Token Optimization
+### Monorepo & Token Optimization
 
 In multi-module repositories containing nested `go.mod`, `package.json`, `composer.json`, or `pyproject.toml` manifests (scanned up to depth 4), `orbit` inspects `git diff` and runs verifiers **only for changed sub-modules**. If a root config file changes (`Makefile`, `go.work`, `turbo.json`, `.github/*`, etc.) or you run outside git, it falls back to root verification cleanly.
 
@@ -303,7 +408,11 @@ Check cross-session savings from the terminal anytime:
 orbit stats --json | jq '.global'
 ```
 
-### 5. Telegram Bridge (Remote Control & Approvals)
+---
+
+## Integrations & Troubleshooting
+
+### Telegram Bridge (Remote Control & Approvals)
 
 Monitor `orbit` state transitions, reply to Discovery questions, approve `PLAN.md` via inline buttons, and send prompts from Telegram — using `curl` long-polling (`getUpdates`, no webhook/public IP required, zero `net/http` imports).
 
@@ -340,14 +449,148 @@ poll_timeout_sec = 25
    - **Approve / Cancel `PLAN.md`:** When `orbit` reaches `PLAN` approval, Telegram receives inline buttons (`✅ Approve` / `❌ Cancel`), or you can reply with revision feedback.
    - **Bot commands:** `/status` (state, phase, iter, model, tokens), `/stop` (interrupt active run), `/done` (finish `DISCOVERY` → `SPEC` + `PLAN`), `/help`.
 
+### Multi-Provider Setup (`agy`, `claude`, `codex`, `gemini`)
+
+`orbit` auto-detects the first available CLI in `$PATH` in order `agy → claude → codex → gemini`. You can pin a provider via `provider` in `~/.config/orbit/config.toml`, `--provider <name>`, `ORBIT_PROVIDER`, or `/provider <name>` inside the TUI.
+
+#### Step-by-Step Setup
+
+1. **Antigravity (`agy`)**
+   - Install and sign in with the Antigravity CLI, then verify:
+     ```bash
+     agy --version
+     agy models
+     ```
+   - Binary search order: `ORBIT_PROVIDER_BIN` / `ORBIT_AGY_BIN` → `$PATH` → `~/.gemini/bin/agy`, `~/.local/bin/agy`, `/usr/local/bin/agy`.
+   - Recommended `~/.config/orbit/config.toml`:
+     ```toml
+     provider = "agy"
+     heavy_model = "gemini-4-neon-high"
+     fast_model = "gemini-helium-medium"
+     heavy_chain = ["gemini-4-neon-high", "gemini-helium-high", "gemini-4-neon-xhigh"]
+     fast_chain = ["gemini-helium-medium", "gemini-helium-low", "gemini-4-carbon-medium"]
+     ```
+
+2. **Claude Code (`claude`)**
+   - Install and authenticate Claude Code, then verify:
+     ```bash
+     claude --version
+     orbit doctor -provider claude
+     ```
+   - Binary search order: `ORBIT_PROVIDER_BIN` / `ORBIT_CLAUDE_BIN` → `$PATH` → `~/.local/bin/claude`, `~/.claude/local/claude`, `/usr/local/bin/claude`.
+   - Mode mapping: `accept-edits` → `--permission-mode acceptEdits`, `auto` → `--permission-mode bypassPermissions`, `plan` → `--permission-mode plan`.
+   - Recommended `~/.config/orbit/config.toml`:
+     ```toml
+     provider = "claude"
+     heavy_model = "claude-opus-4-6"
+     fast_model = "claude-sonnet-4-6"
+     heavy_chain = ["claude-opus-4-6", "claude-sonnet-4-6"]
+     fast_chain = ["claude-sonnet-4-6", "claude-haiku-4-5"]
+     ```
+
+3. **OpenAI Codex (`codex`)**
+   - Install and authenticate Codex CLI, then verify:
+     ```bash
+     codex --version
+     orbit doctor -provider codex
+     ```
+   - Binary search order: `ORBIT_PROVIDER_BIN` / `ORBIT_CODEX_BIN` → `$PATH` → `~/.local/bin/codex`, `/usr/local/bin/codex`.
+   - Sandbox & mode mapping: `plan` → `--sandbox read-only`; `skip_permissions = true` → `--dangerously-bypass-approvals-and-sandbox`; `accept-edits` / `auto` → `--sandbox workspace-write`. Effort is passed as `-c model_reasoning_effort=<level>`.
+   - Recommended `~/.config/orbit/config.toml`:
+     ```toml
+     provider = "codex"
+     heavy_model = "gpt-5.4"
+     fast_model = "gpt-5.4-mini"
+     heavy_chain = ["gpt-5.4", "o3"]
+     fast_chain = ["gpt-5.4-mini", "o4-mini"]
+     ```
+
+4. **Gemini CLI (`gemini`)**
+   - Install and authenticate Gemini CLI, then verify:
+     ```bash
+     gemini --version
+     orbit doctor -provider gemini
+     ```
+   - Binary search order: `ORBIT_PROVIDER_BIN` / `ORBIT_GEMINI_BIN` → `$PATH` → `~/.local/bin/gemini`, `/usr/local/bin/gemini`.
+   - Permission flag: `skip_permissions = true` passes `--yolo`.
+   - Recommended `~/.config/orbit/config.toml`:
+     ```toml
+     provider = "gemini"
+     heavy_model = "gemini-2.5-pro"
+     fast_model = "gemini-2.5-flash"
+     heavy_chain = ["gemini-2.5-pro", "gemini-2.5-flash"]
+     fast_chain = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+     ```
+
+#### Provider Compatibility & Limitations
+
+| Provider | Effort | Modes (`accept-edits` / `plan`) | Session Resume | Live `ListModels` | MCP (`/mcp`) | Subagents | Self-Update | Print Timeout | Notes / Limitations |
+|---|---|---|---|---|---|---|---|---|---|
+| **`agy`** | Yes (`--effort`) | Yes (`--mode`) | Yes (`--conversation`) | Yes (`agy models`) | Yes | Yes | Yes | Yes (`--print-timeout`) | `--effort` is auto-omitted for models with built-in effort suffix (`-low`, `-medium`, `-high`, `-xhigh`, `-max`) |
+| **`claude`** | Yes (`--effort`) | Yes (`--permission-mode`) | Yes (`--resume`) | Built-in list | Yes | Yes | No | No | Built-in model list includes `claude-opus-4-6`, `claude-sonnet-4-6`, `claude-haiku-4-5`, and `opus` / `sonnet` / `haiku` aliases |
+| **`codex`** | Yes (`-c model_reasoning_effort=...`) | Yes (`--sandbox`) | No | Built-in list | Yes | No | No | No | No session resume (`reset_every` / `--conversation` not used); `add` with HTTP headers/env falls back to `~/.codex/config.toml` |
+| **`gemini`** | No | No | Yes (`--resume`) | Built-in list | No | No | No | No | No `/effort`, `/mode`, subagents, or `/mcp` via `orbit`; uses `--yolo` when `skip_permissions = true` |
+
+### MCP (Model Context Protocol) Guide
+
+`orbit` integrates with each provider's MCP configuration via `/mcp` in the TUI (available for `agy`, `claude`, and `codex`).
+
+#### Commands
+
+```text
+/mcp                                              # list servers & open interactive picker
+/mcp list                                         # list configured MCP servers
+/mcp add [-e KEY=VAL] [-H "K: V"] [-t stdio|http] <name> <cmd|url> [args...]
+/mcp add-json <json>                              # import {"mcpServers": {...}} payload
+/mcp enable <name>                                # enable a configured server
+/mcp disable <name>                               # disable a configured server
+/mcp remove <name>                                # remove a configured server
+```
+
+#### Examples
+
+```bash
+# Add a stdio MCP server (Docker) with environment secret
+/mcp add -e JIRA_API_TOKEN=xxx mcp-atlassian -- docker run -i --rm -e JIRA_API_TOKEN ghcr.io/sooperset/mcp-atlassian:latest
+
+# Add a remote HTTP MCP server with auth header
+/mcp add -t http -H "Authorization: Bearer xxx" docs https://example.com/mcp
+
+# Bulk-import standard mcpServers JSON
+/mcp add-json {"mcpServers":{"mcp-atlassian":{"command":"docker","args":["run","-i","--rm","-e","JIRA_URL","ghcr.io/sooperset/mcp-atlassian:latest"],"env":{"JIRA_URL":"https://example.atlassian.net"}}}}
+```
+
+#### How Config Fallback & Secret Masking Work
+
+- `orbit` invokes `<provider> mcp ...` (15-second timeout) first.
+- For `add` / `add-json`, if the provider CLI rejects a flag/subcommand or cannot represent all fields (for example `disabled: true`, or Codex HTTP `headers` / `env`), `orbit` automatically writes the entry to the provider's native config file:
+  - `agy`: `~/.gemini/config/mcp_config.json` (`mcpServers` JSON)
+  - `claude`: `~/.claude.json` (`mcpServers` JSON)
+  - `codex`: `~/.codex/config.toml` (`[mcp_servers.<name>]` TOML)
+  - `gemini`: Not supported via `orbit` (`/mcp` returns an unsupported-provider error).
+- Secret values passed via `-e`, `-H`, or `add-json` `env` / `headers` are masked (`***`) in TUI logs and error messages.
+
+### Troubleshooting (Provider CLI & MCP)
+
+| Symptom | Cause & Fix |
+|---|---|
+| `no supported agent CLI found in PATH` | Install `agy`, `claude`, `codex`, or `gemini`, add its bin directory to `$PATH`, or set `provider_bin` in `config.toml` / `ORBIT_PROVIDER_BIN` / `ORBIT_<PROVIDER>_BIN`. Run `orbit doctor` to verify. |
+| `orbit doctor` `[FAIL]` on `provider_auth` | Sign in or refresh credentials in the native CLI (`agy`, `claude`, `codex`, or `gemini`), then re-run `orbit doctor -provider <name>`. |
+| `agy` rejects `--effort` with model error | Use `/effort auto` (empty `effort = ""` in `config.toml`) so `orbit` omits `--effort` when the selected model already ends in `-low`, `-medium`, `-high`, `-xhigh`, or `-max`. |
+| `gemini provider does not support mcp subcommand` | `gemini` has `MCP: false` in `orbit`. Switch to `agy`, `claude`, or `codex`, or manage Gemini CLI MCP config directly outside `orbit`. |
+| `/mcp add` fails on malformed existing config | Check syntax in `~/.gemini/config/mcp_config.json` (`agy`), `~/.claude.json` (`claude`), or `~/.codex/config.toml` (`codex`); config fallback parses existing files before updating. |
+| `/mcp` times out after 15s | Verify the target CLI responds to `<provider> mcp list` directly in your shell without interactive prompts. |
+
 ---
 
 ## Reference
 
+### CLI Subcommands & Flags
+
 <details>
 <summary><strong>CLI Subcommands & Flags</strong></summary>
 
-### `orbit` — Interactive TUI
+#### `orbit` — Interactive TUI
 
 ```text
 orbit [flags] [initial task prompt]
@@ -363,7 +606,7 @@ orbit [flags] [initial task prompt]
 | `-resume <session-id>` | `""` | Resume a saved session on startup |
 | `-version` | `false` | Print `orbit` version and exit |
 
-### `orbit run` — Headless / CI Runner
+#### `orbit run` — Headless / CI Runner
 
 ```text
 orbit run [flags] [prompt]
@@ -386,7 +629,23 @@ cat context.txt | orbit run [flags] [prompt]
 | `-verify <cmd>` | auto | Custom verification command (or `skip`) |
 | `-auto-approve` | `true` | Auto-approve `PLAN.md` in headless `loop` mode |
 
-### `orbit doctor` — Environment & Config Diagnostics
+#### `orbit review` — Git-Aware AI Code Review
+
+```text
+orbit review [--json] [-dir <path>] [-provider <name>] [--staged|--branch <base>|--pr <num>|--mr <num>]
+```
+
+Reviews uncommitted changes (default), `--staged` changes, `--branch <base>` diff, GitHub PR (`--pr <num>` via `gh`), or GitLab MR (`--mr <num>` via `glab`).
+
+#### `orbit commit` — Selective AI Commit
+
+```text
+orbit commit [--all|--agent-only] [-m <msg>] [--yes] [--json] [-dir <path>] [-provider <name>] [-session <id>] [paths...]
+```
+
+Generates an AI commit message (or uses `-m`) and commits either explicit `paths...`, `--all` changed files, or `--agent-only` files touched by the latest/specified `orbit` session — automatically excluding `protected_paths`.
+
+#### `orbit doctor` — Environment & Config Diagnostics
 
 ```text
 orbit doctor [--json] [-dir <path>] [-provider <name>]
@@ -394,7 +653,7 @@ orbit doctor [--json] [-dir <path>] [-provider <name>]
 
 Runs 10 checks (`config`, `provider_binary`, `provider_auth`, `models`, `git`, `editor`, `optional_utils`, `git_repo`, `verifier`, `local_rules`). Exits `0` when zero `[FAIL]` checks occur, `1` otherwise.
 
-### `orbit stats` — Token & Cost Telemetry
+#### `orbit stats` — Token & Cost Telemetry
 
 ```text
 orbit stats [--json] [-dir <path>] [-session <id>]
@@ -402,7 +661,7 @@ orbit stats [--json] [-dir <path>] [-session <id>]
 
 Displays per-role and per-model call counts, input/output/thinking/total tokens, duration, and RTK/Caveman savings for the latest (or specified) session plus global totals from `~/.local/share/orbit/stats.json`.
 
-### `orbit sessions` — Cross-Repo Session Browser
+#### `orbit sessions` — Cross-Repo Session Browser
 
 ```text
 orbit sessions [--json] [filter query]
@@ -410,12 +669,22 @@ orbit sessions [--json] [filter query]
 
 Scans `~/.local/share/orbit/sessions/*/*` across all repositories, filters by repo path, session ID, status, or goal, and prints copy-pasteable resume commands.
 
+#### `orbit update` — Self-Updater
+
+```text
+orbit update [--check] [--force] [--version <tag>] [--json]
+```
+
+Checks GitHub Releases (`--check`) or downloads, verifies SHA-256 `checksums.txt`, and replaces the current `orbit` binary in place.
+
 </details>
+
+### Configuration (`config.toml` & Environment Variables)
 
 <details>
 <summary><strong>Configuration (<code>~/.config/orbit/config.toml</code>) & Environment Variables</strong></summary>
 
-### TOML Keys & Built-In Defaults
+#### TOML Keys & Built-In Defaults
 
 | Key | Default | Description |
 |---|---|---|
@@ -442,10 +711,12 @@ Scans `~/.local/share/orbit/sessions/*/*` across all repositories, filters by re
 | `protected_paths` | `[".env", ".env.*", "secrets/**"]` | Glob patterns protected from coder edits (auto-reverted by Git Guard) |
 | `blocked_commands` | `["rm -rf /", "DROP TABLE", "terraform apply", "kubectl delete"]` | Shell commands forbidden in prompts and flagged in `PLAN.md` |
 | `[hooks]` | `{}` | Global shell hooks: `pre_verify`, `post_code`, `on_done`, `on_fail` |
+| `[skills]` | `{enabled = true, max_skills = 3, max_bytes = 8192}` | On-demand `SKILL.md` loading from `~/.config/orbit/skills/` |
+| `[instincts]` | `{enabled = false, max_bytes = 2048, min_confidence = 0.6, evolve_confidence = 0.8}` | Opt-in continuous-learning instincts & `/evolve` thresholds |
 | `[telegram]` | `{enabled = false}` | Telegram Bot API bridge (`enabled`, `token`, `allowed_chat_ids`, `poll_timeout_sec`) |
 | `[repos."<path>"]` | `{}` | Per-repo overrides: `verify_cmd`, `protected_paths`, `blocked_commands`, `[repos."<path>".hooks]` |
 
-### Environment Variables
+#### Environment Variables
 
 | Variable | Effect |
 |---|---|
@@ -456,6 +727,9 @@ Scans `~/.local/share/orbit/sessions/*/*` across all repositories, filters by re
 | `ORBIT_PROVIDER` | Override active agent CLI provider (`agy` \| `claude` \| `codex` \| `gemini`) |
 | `ORBIT_PROVIDER_BIN` | Override active provider binary path |
 | `ORBIT_AGY_BIN` | Override `agy` binary path (legacy/agy-specific) |
+| `ORBIT_CLAUDE_BIN` | Override `claude` binary path |
+| `ORBIT_CODEX_BIN` | Override `codex` binary path |
+| `ORBIT_GEMINI_BIN` | Override `gemini` binary path |
 | `ORBIT_HEAVY` | Override `heavy_model` |
 | `ORBIT_FAST` | Override `fast_model` |
 | `ORBIT_MAX_ITER` | Override `max_iter` (positive integer) |
@@ -468,10 +742,12 @@ Scans `~/.local/share/orbit/sessions/*/*` across all repositories, filters by re
 
 </details>
 
+### Slash Commands & Custom Commands
+
 <details>
 <summary><strong>Slash Commands Reference</strong></summary>
 
-### Built-In Commands
+#### Built-In Commands
 
 | Category | Command | Aliases | Description |
 |---|---|---|---|
@@ -513,6 +789,9 @@ Scans `~/.local/share/orbit/sessions/*/*` across all repositories, filters by re
 | **Extensions** | `/mcp [list\|add\|remove\|enable\|disable]` | — | Manage MCP servers (when supported by active provider) |
 | **Extensions** | `/telegram [status\|test\|pair]` | — | Inspect Telegram bridge, send test ping, or generate one-time `/pair` code |
 | **Extensions** | `/remember [rule\|edit\|clear]` | `/rule` | Manage persistent per-repo correction rules (stored outside repo) |
+| **Extensions** | `/skills [list\|show <name>\|on\|off\|reload]` | — | Inspect, toggle, or reload on-demand ECC `SKILL.md` packs |
+| **Extensions** | `/instincts [list\|on\|off\|add <when> => <do>\|clear [project\|global]]` | — | Manage continuous-learning confidence-scored instincts |
+| **Extensions** | `/evolve [rules\|skill <name>]` | — | Promote high-confidence instincts into persistent rules or a `SKILL.md` pack |
 | **Extensions** | `/worktree [list\|add\|remove]` | `/wt` | List, create, or remove git worktrees |
 | **System** | `/stats` | — | Show session & global token/call/duration telemetry + RTK/Caveman savings |
 | **System** | `/commands` | — | List all built-in and custom slash commands |
@@ -522,11 +801,13 @@ Scans `~/.local/share/orbit/sessions/*/*` across all repositories, filters by re
 | **System** | `/hotkeys` | — | Display keyboard shortcuts table |
 | **System** | `/help` | `/h`, `/?` | Display full command and mode help |
 
-### Custom Slash Commands
+#### Custom Slash Commands
 
 Drop Markdown prompt templates in `~/.config/orbit/commands/<name>.md` (supports `$ARGUMENTS`, `$1`, and optional frontmatter for `description`, `mode`, and `model`), then run `/reload`.
 
 </details>
+
+### Keyboard Shortcuts
 
 <details>
 <summary><strong>Keyboard Shortcuts</strong></summary>
@@ -558,24 +839,28 @@ Drop Markdown prompt templates in `~/.config/orbit/commands/<name>.md` (supports
 
 </details>
 
+### Storage Paths & Auto-Loaded Rules
+
 <details>
 <summary><strong>Storage Paths & Auto-Loaded Rules</strong></summary>
 
-### Out-of-Repo Storage Layout (XDG Compliant)
+#### Out-of-Repo Storage Layout (XDG Compliant)
 
 | Purpose | Default Path |
 |---|---|
 | Global configuration | `~/.config/orbit/config.toml` |
 | Custom slash commands | `~/.config/orbit/commands/*.md` |
-| Global Orbit rules | `~/.config/orbit/rules/global.md` and `global-*.md` |
+| On-demand skill packs | `~/.config/orbit/skills/<name>/SKILL.md` (or `<name>.md`) |
+| Global Orbit rules | `~/.config/orbit/rules/global.md` and `global-*.md` (incl. `global-evolved.md`) |
 | Per-repo `/remember` rules | `~/.config/orbit/rules/<repo-hash>.md` |
+| Learned instincts | `~/.local/share/orbit/instincts/projects/<repo-hash>.json` & `global.json` |
 | Sessions & artifacts (`GOAL.md`, `SPEC.md`, `PLAN.md`, `COMPACT.md`, NDJSON logs, `attachments/`) | `~/.local/share/orbit/sessions/<repo-hash>/<session-id>/` |
 | Global token & cost telemetry | `~/.local/share/orbit/stats.json` |
 | Persistent prompt history | `~/.local/share/orbit/history.jsonl` |
 | Markdown session exports | `~/.local/share/orbit/exports/` |
 | Runtime status JSON (`herdr` / `tmux`) | `~/.local/share/orbit/status/<pid>.json` |
 
-### Auto-Loaded Conventions & Local User Rules
+#### Auto-Loaded Conventions & Local User Rules
 
 `orbit` automatically injects project conventions and local machine rules into planner, coder, and reviewer turns (set `ORBIT_NO_GLOBAL_RULES=1` to skip local user rules):
 

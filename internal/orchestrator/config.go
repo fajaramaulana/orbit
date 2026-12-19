@@ -66,6 +66,97 @@ func (p PRWorkflowConfig) IsEnabled() bool {
 	return p.Enabled == nil || *p.Enabled
 }
 
+const (
+	DefaultSkillsMaxSkills = 3
+	MaxSkillsLimit         = 10
+	DefaultSkillsMaxBytes  = 8192
+	MinSkillsMaxBytes      = 512
+
+	DefaultInstinctsMaxBytes         = 2048
+	MinInstinctsMaxBytes             = 256
+	DefaultInstinctsMinConfidence    = 0.6
+	DefaultInstinctsEvolveConfidence = 0.8
+)
+
+// SkillsConfig configures on-demand ECC SKILL.md loading ([skills] in config.toml).
+type SkillsConfig struct {
+	Enabled   *bool `toml:"enabled,omitempty" json:"enabled,omitempty"`
+	MaxSkills int   `toml:"max_skills,omitempty" json:"max_skills,omitempty"`
+	MaxBytes  int   `toml:"max_bytes,omitempty" json:"max_bytes,omitempty"`
+}
+
+// IsEnabled reports whether on-demand skill loading is enabled (defaults to true).
+func (s SkillsConfig) IsEnabled() bool {
+	return s.Enabled == nil || *s.Enabled
+}
+
+// EffectiveMaxSkills returns the maximum number of matched skills per prompt, clamped to [1, 10].
+func (s SkillsConfig) EffectiveMaxSkills() int {
+	if s.MaxSkills <= 0 {
+		return DefaultSkillsMaxSkills
+	}
+	if s.MaxSkills > MaxSkillsLimit {
+		return MaxSkillsLimit
+	}
+	return s.MaxSkills
+}
+
+// EffectiveMaxBytes returns the byte budget for injected skills, at least MinSkillsMaxBytes.
+func (s SkillsConfig) EffectiveMaxBytes() int {
+	if s.MaxBytes <= 0 {
+		return DefaultSkillsMaxBytes
+	}
+	if s.MaxBytes < MinSkillsMaxBytes {
+		return MinSkillsMaxBytes
+	}
+	return s.MaxBytes
+}
+
+// InstinctsConfig configures opt-in continuous-learning instincts ([instincts] in config.toml).
+type InstinctsConfig struct {
+	Enabled          bool    `toml:"enabled,omitempty" json:"enabled,omitempty"`
+	MaxBytes         int     `toml:"max_bytes,omitempty" json:"max_bytes,omitempty"`
+	MinConfidence    float64 `toml:"min_confidence,omitempty" json:"min_confidence,omitempty"`
+	EvolveConfidence float64 `toml:"evolve_confidence,omitempty" json:"evolve_confidence,omitempty"`
+}
+
+// EffectiveMaxBytes returns the byte budget for injected instincts, at least MinInstinctsMaxBytes.
+func (ic InstinctsConfig) EffectiveMaxBytes() int {
+	if ic.MaxBytes <= 0 {
+		return DefaultInstinctsMaxBytes
+	}
+	if ic.MaxBytes < MinInstinctsMaxBytes {
+		return MinInstinctsMaxBytes
+	}
+	return ic.MaxBytes
+}
+
+// EffectiveMinConfidence returns the minimum confidence threshold for prompt injection, clamped to [0.3, 0.9].
+func (ic InstinctsConfig) EffectiveMinConfidence() float64 {
+	if ic.MinConfidence <= 0 {
+		return DefaultInstinctsMinConfidence
+	}
+	return clampInstinctConfidence(ic.MinConfidence)
+}
+
+// EffectiveEvolveConfidence returns the minimum confidence threshold for /evolve promotion, clamped to [0.3, 0.9].
+func (ic InstinctsConfig) EffectiveEvolveConfidence() float64 {
+	if ic.EvolveConfidence <= 0 {
+		return DefaultInstinctsEvolveConfidence
+	}
+	return clampInstinctConfidence(ic.EvolveConfidence)
+}
+
+func clampInstinctConfidence(v float64) float64 {
+	if v < 0.3 {
+		return 0.3
+	}
+	if v > 0.9 {
+		return 0.9
+	}
+	return v
+}
+
 // MemoryConfig configures opt-in local session memory ([memory] in config.toml).
 type MemoryConfig struct {
 	Backend  string `toml:"backend,omitempty" json:"backend,omitempty"`
@@ -128,6 +219,8 @@ type Config struct {
 	Telegram           TelegramConfig        `toml:"telegram,omitempty" json:"telegram,omitempty"`
 	PRWorkflow         PRWorkflowConfig      `toml:"pr_workflow,omitempty" json:"pr_workflow,omitempty"`
 	Memory             MemoryConfig          `toml:"memory,omitempty" json:"memory,omitempty"`
+	Skills             SkillsConfig          `toml:"skills,omitempty" json:"skills,omitempty"`
+	Instincts          InstinctsConfig       `toml:"instincts,omitempty" json:"instincts,omitempty"`
 	Repos              map[string]RepoConfig `toml:"repos,omitempty" json:"repos,omitempty"`
 }
 
@@ -162,7 +255,14 @@ func DefaultConfig() Config {
 			CIPollIntervalSec: 10,
 		},
 		Memory: MemoryConfig{Backend: MemoryBackendOff, MaxBytes: DefaultMemoryMaxBytes},
-		Repos:  map[string]RepoConfig{},
+		Skills: SkillsConfig{MaxSkills: DefaultSkillsMaxSkills, MaxBytes: DefaultSkillsMaxBytes},
+		Instincts: InstinctsConfig{
+			Enabled:          false,
+			MaxBytes:         DefaultInstinctsMaxBytes,
+			MinConfidence:    DefaultInstinctsMinConfidence,
+			EvolveConfidence: DefaultInstinctsEvolveConfidence,
+		},
+		Repos: map[string]RepoConfig{},
 	}
 }
 
@@ -575,6 +675,11 @@ func (c *Config) normalize() {
 	if c.Memory.MaxBytes <= 0 {
 		c.Memory.MaxBytes = DefaultMemoryMaxBytes
 	}
+	c.Skills.MaxSkills = c.Skills.EffectiveMaxSkills()
+	c.Skills.MaxBytes = c.Skills.EffectiveMaxBytes()
+	c.Instincts.MaxBytes = c.Instincts.EffectiveMaxBytes()
+	c.Instincts.MinConfidence = c.Instincts.EffectiveMinConfidence()
+	c.Instincts.EvolveConfidence = c.Instincts.EffectiveEvolveConfidence()
 	if c.Repos == nil {
 		c.Repos = map[string]RepoConfig{}
 	}
@@ -620,6 +725,16 @@ func CommandsDir() string {
 // RulesDir returns ~/.config/orbit/rules (per-repo persistent correction rules).
 func RulesDir() string {
 	return filepath.Join(ConfigDir(), "rules")
+}
+
+// SkillsDir returns ~/.config/orbit/skills (on-demand ECC SKILL.md packs).
+func SkillsDir() string {
+	return filepath.Join(ConfigDir(), "skills")
+}
+
+// InstinctsDir returns ~/.local/share/orbit/instincts.
+func InstinctsDir() string {
+	return filepath.Join(DataDir(), "instincts")
 }
 
 // HistoryPath returns ~/.local/share/orbit/history.jsonl.
@@ -730,8 +845,25 @@ func LoadConfigWithErr(createIfMissing bool) (Config, error) {
 			c.Memory.Backend = b
 		}
 	}
+	if b, ok := parseBoolEnv(os.Getenv("ORBIT_SKILLS")); ok {
+		c.Skills.Enabled = &b
+	}
+	if b, ok := parseBoolEnv(os.Getenv("ORBIT_INSTINCTS")); ok {
+		c.Instincts.Enabled = b
+	}
 	c.normalize()
 	return c, decodeErr
+}
+
+func parseBoolEnv(s string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "1", "true", "on", "yes":
+		return true, true
+	case "0", "false", "off", "no":
+		return false, true
+	default:
+		return false, false
+	}
 }
 
 // SaveConfig persists c to ~/.config/orbit/config.toml.
