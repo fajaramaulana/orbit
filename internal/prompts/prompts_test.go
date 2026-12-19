@@ -157,3 +157,22 @@ func TestBuildMemorySummarizePrompt(t *testing.T) {
 		t.Fatalf("expected default 4096 byte cap hint:\n%s", noPrev)
 	}
 }
+
+func TestBuildInstinctDistillPrompt(t *testing.T) {
+	rollout := "## Session\n```go\nfunc TestFoo(t *testing.T) {}\n```"
+	out := BuildInstinctDistillPrompt("orbit", "Go", `[{"trigger":"t","action":"a"}]`, rollout)
+	for _, want := range []string{
+		"READ-ONLY",
+		"NEVER create, edit, or delete any file",
+		"raw JSON array",
+		"NEVER store secrets",
+		"# REPOSITORY\norbit",
+		"# DETECTED STACK\nGo",
+		"# EXISTING INSTINCTS\n```json\n",
+		"# SESSION ROLLOUT\n````markdown\n" + rollout + "\n````\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("BuildInstinctDistillPrompt missing %q:\n%s", want, out)
+		}
+	}
+}

@@ -59,6 +59,7 @@ type Engine struct {
 	lastDirectPrompt  string
 	lastDirectModel   string
 	customCmds        []CustomCommand
+	skills            []Skill
 	phase             Phase
 	busy              bool
 	job               string
@@ -91,6 +92,7 @@ type Engine struct {
 	prDeps            *PRWorkflowDeps
 	planCache         planProgressCache
 	memoryTimeout     time.Duration
+	instinctTimeout   time.Duration
 	sleepFunc         func(ctx context.Context, d time.Duration) error
 	runFunc           func(ctx context.Context, o runner.Options, onEvent func(runner.Event)) (runner.Result, error)
 	listenerMu        sync.RWMutex
@@ -120,6 +122,7 @@ func New(cwd string, cfg Config) *Engine {
 	}
 	e.vplan = verifier.DetectWithOverride(e.repo.Cwd, cfg.VerifyCmdForRepo(e.repo))
 	e.customCmds, _ = LoadCustomCommands(CommandsDir())
+	e.skills, _ = LoadSkills(SkillsDir())
 	e.resolveProviderLocked()
 	e.writeStatusFile(e.Snapshot())
 	return e
@@ -376,34 +379,36 @@ func (e *Engine) snapshotLocked() Snapshot {
 		provName = "agy"
 	}
 	s := Snapshot{
-		Phase:         e.phase,
-		ExecMode:      mode,
-		Provider:      provName,
-		Capabilities:  caps,
-		Model:         e.curModel,
-		ActiveRole:    e.activeRole,
-		Heavy:         e.cfg.HeavyModel,
-		Fast:          e.cfg.FastModel,
-		Verify:        e.verify,
-		Verdict:       e.verdict,
-		Busy:          e.busy,
-		Job:           e.job,
-		MaxIter:       e.cfg.MaxIter,
-		Tokens:        e.tokens,
-		ContextTokens: e.lastInputTokens,
-		ContextWindow: win,
-		QueueLen:      len(e.steerQueue),
-		BashCount:     len(e.bashCtxs),
-		PinnedCount:   len(e.pinnedFiles),
-		Caveman:       e.cfg.Caveman,
-		TokenCompress: e.cfg.TokenCompress,
-		Effort:        e.cfg.Effort,
-		EconomyMode:   e.cfg.EconomyMode,
-		MemoryBackend: e.cfg.Memory.Backend,
-		SavedTokens:   e.savedBytes / 4,
-		Agents:        append([]AgentActivity(nil), e.agents...),
-		Await:         e.await,
-		Status:        "idle",
+		Phase:            e.phase,
+		ExecMode:         mode,
+		Provider:         provName,
+		Capabilities:     caps,
+		Model:            e.curModel,
+		ActiveRole:       e.activeRole,
+		Heavy:            e.cfg.HeavyModel,
+		Fast:             e.cfg.FastModel,
+		Verify:           e.verify,
+		Verdict:          e.verdict,
+		Busy:             e.busy,
+		Job:              e.job,
+		MaxIter:          e.cfg.MaxIter,
+		Tokens:           e.tokens,
+		ContextTokens:    e.lastInputTokens,
+		ContextWindow:    win,
+		QueueLen:         len(e.steerQueue),
+		BashCount:        len(e.bashCtxs),
+		PinnedCount:      len(e.pinnedFiles),
+		Caveman:          e.cfg.Caveman,
+		TokenCompress:    e.cfg.TokenCompress,
+		Effort:           e.cfg.Effort,
+		EconomyMode:      e.cfg.EconomyMode,
+		MemoryBackend:    e.cfg.Memory.Backend,
+		SkillsEnabled:    e.cfg.Skills.IsEnabled(),
+		InstinctsEnabled: e.cfg.Instincts.Enabled,
+		SavedTokens:      e.savedBytes / 4,
+		Agents:           append([]AgentActivity(nil), e.agents...),
+		Await:            e.await,
+		Status:           "idle",
 	}
 	if e.busy {
 		s.StartedAt = e.jobStart
@@ -626,10 +631,11 @@ func (e *Engine) CustomCommands() []CustomCommand {
 }
 
 // ReloadConfigAndCommands reloads config.toml, provider resolution, verifier
-// detection, repo git branch, and ~/.config/orbit/commands/*.md without restarting the TUI.
+// detection, repo git branch, ~/.config/orbit/commands/*.md, and ~/.config/orbit/skills without restarting the TUI.
 func (e *Engine) ReloadConfigAndCommands() (int, error) {
 	cfg := LoadConfig()
 	cmds, cmdErr := LoadCustomCommands(CommandsDir())
+	skills, skillErr := LoadSkills(SkillsDir())
 	e.mu.Lock()
 	oldProv := ""
 	if e.provider != nil {
@@ -648,6 +654,9 @@ func (e *Engine) ReloadConfigAndCommands() (int, error) {
 	e.vplan = verifier.DetectWithOverride(e.repo.Cwd, e.cfg.VerifyCmdForRepo(e.repo))
 	if cmdErr == nil {
 		e.customCmds = cmds
+	}
+	if skillErr == nil {
+		e.skills = skills
 	}
 	n := len(e.customCmds)
 	e.mu.Unlock()

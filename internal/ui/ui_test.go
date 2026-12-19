@@ -2630,3 +2630,65 @@ func TestUIMCPAddEnvAndAddJSONMasking(t *testing.T) {
 		t.Fatalf("expected non-MCP rejection message for gemini, got:\n%s", m.View())
 	}
 }
+
+func TestSkillsInstinctsAndEvolveSlashCommands(t *testing.T) {
+	m := newTestModel(t)
+
+	// Seed an ECC SKILL.md pack and reload via /skills reload.
+	skillDir := filepath.Join(orchestrator.SkillsDir(), "go-style")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skillMD := "---\nname: go-style\ndescription: Go style rules\norigin: ECC\ntags: [go]\n---\nKeep functions small and cohesive.\n"
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skillMD), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m.runCommand("/skills reload")
+	m.runCommand("/skills")
+	m.runCommand("/skills show go-style")
+
+	// Enable instincts, add manual instinct, list, and evolve to rules & skill.
+	m.runCommand("/instincts on")
+	if !m.eng.Config().Instincts.Enabled || !m.snap.InstinctsEnabled {
+		t.Fatalf("expected /instincts on to enable instincts, got cfg=%+v snap=%v", m.eng.Config().Instincts, m.snap.InstinctsEnabled)
+	}
+	m.runCommand("/instincts add editing ui => keep handlers concise")
+	m.runCommand("/instincts")
+
+	// Add a high-confidence instinct for /evolve.
+	if _, err := m.eng.AddManualInstinct(orchestrator.InstinctScopeProject, "testing ui", "assert rendered markdown", 0.85); err != nil {
+		t.Fatal(err)
+	}
+	m.runCommand("/evolve rules")
+
+	if _, err := m.eng.AddManualInstinct(orchestrator.InstinctScopeProject, "writing skills", "use ECC frontmatter", 0.88); err != nil {
+		t.Fatal(err)
+	}
+	m.runCommand("/evolve skill my-pack")
+
+	m.runCommand("/context")
+	m.runCommand("/config")
+
+	var joined strings.Builder
+	for _, b := range m.blocks {
+		joined.WriteString(b.text)
+		joined.WriteByte('\n')
+	}
+	out := joined.String()
+	for _, want := range []string{
+		"go-style",
+		"Keep functions small and cohesive.",
+		"keep handlers concise",
+		"Promoted 1 instinct(s) to persistent rules",
+		"Promoted 1 instinct(s) into skill `my-pack`",
+		"Skills (`/skills`)",
+		"Instincts (`/instincts`)",
+		"On-demand skills:",
+		"Instincts:",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in UI output:\n%s", want, out)
+		}
+	}
+}

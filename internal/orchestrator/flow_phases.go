@@ -253,10 +253,12 @@ func (e *Engine) planPhase(ctx context.Context, feedback string) error {
 	guardrails := cfg.EffectiveGuardrails(e.Repo())
 	guardSec := FormatGuardrailsPrompt(guardrails)
 	memSec := e.memorySection()
-	full := prompts.Compose(prompts.Planner, e.repoContext(), conventions, guardSec, memSec,
+	skillSec := e.skillsSection(s.Task, string(prompts.Planner))
+	instSec := e.instinctsSection(s.Task)
+	full := prompts.Compose(prompts.Planner, e.repoContext(), conventions, guardSec, memSec, skillSec, instSec,
 		goalSec, "# SPEC.md\n"+runner.TruncateMiddle(spec, capSpec))
 	if feedback != "" {
-		full = prompts.Compose(prompts.Planner, e.repoContext(), conventions, guardSec, memSec,
+		full = prompts.Compose(prompts.Planner, e.repoContext(), conventions, guardSec, memSec, skillSec, instSec,
 			goalSec,
 			"# SPEC.md\n"+runner.TruncateMiddle(spec, capSpec),
 			"# PREVIOUS PLAN\n"+runner.TruncateMiddle(prevPlan, capPlan),
@@ -499,6 +501,7 @@ func (e *Engine) finishMaxIter(ctx context.Context, maxIter, nextExtra int) {
 	if s := e.session(); s != nil {
 		_ = s.WriteDoc("SUMMARY.md", summary)
 		e.updateSessionMemory(ctx, s)
+		e.distillSessionInstincts(ctx, s)
 	}
 	e.emit(MarkdownMsg{Body: summary})
 	e.runLifecycleHook(e.root, HookOnFail, StatusMaxIter)
@@ -686,6 +689,8 @@ func (e *Engine) codeStep(ctx context.Context, iter int) error {
 		}
 		prompt = prompts.Compose(prompts.Coder, e.repoContext(), conventions, guardSec,
 			e.memorySection(),
+			e.skillsSection(s.Task, string(prompts.Coder)),
+			e.instinctsSection(s.Task),
 			e.pinnedFilesSection(),
 			e.consumeBashContexts(),
 			goalSec,
@@ -825,6 +830,8 @@ func (e *Engine) condensedCoderPrompt(s *Session, iter int, spec, plan, bashCtx 
 	}
 	return prompts.Compose(prompts.Coder, e.repoContext(), LoadRepoConventionsForTask(e.Repo(), s.Task), guardSec,
 		e.memorySection(),
+		e.skillsSection(s.Task, string(prompts.Coder)),
+		e.instinctsSection(s.Task),
 		e.pinnedFilesSection(),
 		bashCtx,
 		goalSection(s),
@@ -887,6 +894,8 @@ func (e *Engine) reviewStep(ctx context.Context, iter int) (string, string, erro
 	guardSec := FormatGuardrailsPrompt(cfg.EffectiveGuardrails(repo))
 	specDoc := runner.TruncateMiddle(s.ReadDoc("SPEC.md"), capSpec)
 	prompt := prompts.Compose(prompts.Reviewer, e.repoContext(), LoadRepoConventionsForTask(repo, s.Task), guardSec,
+		e.skillsSection(s.Task, string(prompts.Reviewer)),
+		e.instinctsSection(s.Task),
 		e.pinnedFilesSection(),
 		goalSec,
 		originalTaskSection(s),
@@ -1080,6 +1089,7 @@ func (e *Engine) success(ctx context.Context, iter int, prRes *PRWorkflowResult)
 	_ = s.WriteDoc("SUMMARY.md", summary)
 	s.AppendTimeline("SUCCESS iter=%d", iter)
 	e.updateSessionMemory(ctx, s)
+	e.distillSessionInstincts(ctx, s)
 	e.runLifecycleHook(e.root, HookOnDone, StatusSuccess)
 	e.emit(MarkdownMsg{Body: summary})
 	e.awaitMode(AwaitIdle, "")
