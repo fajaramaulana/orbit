@@ -33,10 +33,12 @@ type HooksConfig struct {
 // RepoConfig holds per-repository overrides stored in global config.toml
 // so the target repository stays 100% clutter-free.
 type RepoConfig struct {
-	VerifyCmd       string      `toml:"verify_cmd" json:"verify_cmd,omitempty"`
-	ProtectedPaths  []string    `toml:"protected_paths,omitempty" json:"protected_paths,omitempty"`
-	BlockedCommands []string    `toml:"blocked_commands,omitempty" json:"blocked_commands,omitempty"`
-	Hooks           HooksConfig `toml:"hooks,omitempty" json:"hooks,omitempty"`
+	VerifyCmd              string      `toml:"verify_cmd" json:"verify_cmd,omitempty"`
+	ProtectedPaths         []string    `toml:"protected_paths,omitempty" json:"protected_paths,omitempty"`
+	BlockedCommands        []string    `toml:"blocked_commands,omitempty" json:"blocked_commands,omitempty"`
+	ExcludeProtectedPaths  []string    `toml:"exclude_protected_paths,omitempty" json:"exclude_protected_paths,omitempty"`
+	ExcludeBlockedCommands []string    `toml:"exclude_blocked_commands,omitempty" json:"exclude_blocked_commands,omitempty"`
+	Hooks                  HooksConfig `toml:"hooks,omitempty" json:"hooks,omitempty"`
 }
 
 // TelegramConfig configures the optional Telegram Bot API bridge ([telegram] in config.toml).
@@ -506,38 +508,58 @@ func (c Config) VerifyCmdForRepo(r RepoInfo) string {
 	return ""
 }
 
-// EffectiveGuardrails merges global and per-repo protected_paths and blocked_commands.
+// EffectiveGuardrails merges global and per-repo protected_paths and
+// blocked_commands, removing global rules listed in per-repo
+// exclude_protected_paths / exclude_blocked_commands (trimmed,
+// case-insensitive exact match). Explicit per-repo rules always win.
 func (c Config) EffectiveGuardrails(r RepoInfo) Guardrails {
-	var paths, cmds []string
-	seenP := map[string]bool{}
-	seenC := map[string]bool{}
-	addP := func(items []string) {
-		for _, it := range items {
-			it = strings.TrimSpace(it)
-			if it != "" && !seenP[it] {
-				seenP[it] = true
-				paths = append(paths, it)
+	rc, hasRepo := c.repoConfigFor(r)
+
+	exclP := map[string]bool{}
+	exclC := map[string]bool{}
+	if hasRepo {
+		for _, it := range rc.ExcludeProtectedPaths {
+			if k := strings.ToLower(strings.TrimSpace(it)); k != "" {
+				exclP[k] = true
+			}
+		}
+		for _, it := range rc.ExcludeBlockedCommands {
+			if k := strings.ToLower(strings.TrimSpace(it)); k != "" {
+				exclC[k] = true
 			}
 		}
 	}
-	addC := func(items []string) {
-		for _, it := range items {
+
+	merge := func(global, local []string, exclude map[string]bool) []string {
+		var out []string
+		seen := map[string]bool{}
+		add := func(it string) {
 			it = strings.TrimSpace(it)
-			if it != "" && !seenC[it] {
-				seenC[it] = true
-				cmds = append(cmds, it)
+			if it == "" {
+				return
 			}
+			key := strings.ToLower(it)
+			if seen[key] {
+				return
+			}
+			seen[key] = true
+			out = append(out, it)
 		}
+		for _, it := range global {
+			if k := strings.ToLower(strings.TrimSpace(it)); k != "" && exclude[k] {
+				continue
+			}
+			add(it)
+		}
+		for _, it := range local {
+			add(it)
+		}
+		return out
 	}
-	addP(c.ProtectedPaths)
-	addC(c.BlockedCommands)
-	if rc, ok := c.repoConfigFor(r); ok {
-		addP(rc.ProtectedPaths)
-		addC(rc.BlockedCommands)
-	}
+
 	return Guardrails{
-		ProtectedPaths:  paths,
-		BlockedCommands: cmds,
+		ProtectedPaths:  merge(c.ProtectedPaths, rc.ProtectedPaths, exclP),
+		BlockedCommands: merge(c.BlockedCommands, rc.BlockedCommands, exclC),
 	}
 }
 
