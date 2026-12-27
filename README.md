@@ -381,12 +381,14 @@ on_fail = "echo \"failed ($ORBIT_STATUS) in $ORBIT_REPO\""
 verify_cmd = "make lint ;; make test"
 protected_paths = ["infra/prod/**"]
 blocked_commands = ["helm uninstall"]
+exclude_protected_paths = [".env.*"]
+exclude_blocked_commands = ["kubectl delete"]
 
 [repos."/path/to/my-monorepo".hooks]
 pre_verify = "go generate ./..."
 ```
 
-- `protected_paths` and `blocked_commands` merge global + per-repo lists; per-repo `[repos."...".hooks]` overrides matching global hook events.
+- `protected_paths` and `blocked_commands` merge global + per-repo lists; per-repo `exclude_protected_paths` and `exclude_blocked_commands` remove matching global rules (trimmed, case-insensitive exact match). Explicit per-repo `protected_paths`/`blocked_commands` always win, and unknown exclude entries are ignored without error. Per-repo `[repos."...".hooks]` overrides matching global hook events.
 - Any non-zero exit from `pre_verify` fails the verification gate and feeds the hook output back to the coder.
 
 ### Monorepo & Token Optimization
@@ -714,7 +716,7 @@ Checks GitHub Releases (`--check`) or downloads, verifies SHA-256 `checksums.txt
 | `[skills]` | `{enabled = true, max_skills = 3, max_bytes = 8192}` | On-demand `SKILL.md` loading from `~/.config/orbit/skills/` |
 | `[instincts]` | `{enabled = false, max_bytes = 2048, min_confidence = 0.6, evolve_confidence = 0.8}` | Opt-in continuous-learning instincts & `/evolve` thresholds |
 | `[telegram]` | `{enabled = false}` | Telegram Bot API bridge (`enabled`, `token`, `allowed_chat_ids`, `poll_timeout_sec`) |
-| `[repos."<path>"]` | `{}` | Per-repo overrides: `verify_cmd`, `protected_paths`, `blocked_commands`, `[repos."<path>".hooks]` |
+| `[repos."<path>"]` | `{}` | Per-repo overrides: `verify_cmd`, `protected_paths`, `blocked_commands`, `exclude_protected_paths`, `exclude_blocked_commands`, `[repos."<path>".hooks]` |
 
 #### Environment Variables
 
